@@ -310,6 +310,7 @@ export default function CadDesigner() {
   const [profileName, setProfileName] = useState<string>(PRESET_TUSCAN_PEDESTAL.name);
   const [partMm, setPartMm] = useState<number>(10);
   const [moduleParts, setModuleParts] = useState<12 | 18>(12);
+  const [scaleSizeTarget, setScaleSizeTarget] = useState<'part' | 'module'>('part');
   const [unitMode, setUnitMode] = useState<UnitMode>('parts');
   const [startXParts, setStartXParts] = useState<number>(PRESET_TUSCAN_PEDESTAL.startXParts);
   const [closeContour, setCloseContour] = useState<boolean>(PRESET_TUSCAN_PEDESTAL.close);
@@ -1289,17 +1290,60 @@ export default function CadDesigner() {
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  Парта (part) в мм
-                </label>
-                <input
-                  type="number"
-                  min={0.1}
-                  step={0.5}
-                  value={partMm}
-                  onChange={(e) => setPartMm(Math.max(0.1, Number(e.target.value) || 1))}
-                  className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-slate-400"
-                />
+                <div className="flex items-center justify-between gap-1.5 mb-1">
+                  <label className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                    {scaleSizeTarget === 'part' ? 'Парта (part), мм' : 'Модуль (m), мм'}
+                  </label>
+                  <div className="flex bg-slate-100 p-0.5 rounded text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setScaleSizeTarget('part')}
+                      className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+                        scaleSizeTarget === 'part'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-500 hover:text-slate-900'
+                      }`}
+                    >
+                      Парта
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScaleSizeTarget('module')}
+                      className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+                        scaleSizeTarget === 'module'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-500 hover:text-slate-900'
+                      }`}
+                    >
+                      Модуль
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center bg-slate-50 border border-slate-200 rounded-md focus-within:border-slate-400">
+                  <ParamNumberInput
+                    value={
+                      scaleSizeTarget === 'part'
+                        ? Number(partMm.toFixed(4))
+                        : Number((partMm * moduleParts).toFixed(4))
+                    }
+                    onCommit={(raw) => {
+                      const v = parseNumericInput(raw);
+                      if (v === null || v <= 0) return;
+                      const nextPartMm =
+                        scaleSizeTarget === 'part' ? v : v / moduleParts;
+                      setPartMm(Math.max(0.05, nextPartMm));
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-transparent focus:outline-none"
+                  />
+                  <span className="pr-2.5 text-[11px] text-slate-400 shrink-0">
+                    мм
+                  </span>
+                </div>
+                <div className="mt-1 text-[10px] font-mono tabular-nums text-slate-500">
+                  {scaleSizeTarget === 'part'
+                    ? `1 мод. = ${formatNum(partMm * moduleParts)} мм`
+                    : `1 парта = ${formatNum(partMm)} мм`}
+                </div>
               </div>
 
               <div>
@@ -1309,7 +1353,14 @@ export default function CadDesigner() {
                 <div className="flex bg-slate-100 p-0.5 rounded-md">
                   <button
                     type="button"
-                    onClick={() => setModuleParts(12)}
+                    onClick={() => {
+                      if (moduleParts === 12) return;
+                      if (scaleSizeTarget === 'module') {
+                        const currentModuleMm = partMm * moduleParts;
+                        setPartMm(Math.max(0.05, currentModuleMm / 12));
+                      }
+                      setModuleParts(12);
+                    }}
                     className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
                       moduleParts === 12
                         ? 'bg-white text-slate-900 shadow-xs'
@@ -1320,7 +1371,14 @@ export default function CadDesigner() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setModuleParts(18)}
+                    onClick={() => {
+                      if (moduleParts === 18) return;
+                      if (scaleSizeTarget === 'module') {
+                        const currentModuleMm = partMm * moduleParts;
+                        setPartMm(Math.max(0.05, currentModuleMm / 18));
+                      }
+                      setModuleParts(18);
+                    }}
                     className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
                       moduleParts === 18
                         ? 'bg-white text-slate-900 shadow-xs'

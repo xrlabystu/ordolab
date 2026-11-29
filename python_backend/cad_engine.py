@@ -200,7 +200,7 @@ class Shape:
         mid_x, mid_y = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         nx, ny = -dy / chord, dx / chord
         offset = (math.sqrt(3.0) / 2.0) * r
-        sign = 1.0 if left else -1.0
+        sign = -1.0 if left else 1.0
         cx, cy = mid_x + sign * offset * nx, mid_y + sign * offset * ny
 
         a1 = normalize_deg(math.degrees(math.atan2(y1 - cy, x1 - cx)))
@@ -239,7 +239,7 @@ class Shape:
         mid_x, mid_y = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         nx, ny = -dy / chord, dx / chord
         offset = (math.sqrt(3.0) / 2.0) * r
-        sign = 1.0 if left else -1.0
+        sign = -1.0 if left else 1.0
         cx, cy = mid_x + sign * offset * nx, mid_y + sign * offset * ny
 
         a1 = normalize_deg(math.degrees(math.atan2(y1 - cy, x1 - cx)))

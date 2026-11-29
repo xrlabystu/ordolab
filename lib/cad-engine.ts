@@ -285,8 +285,8 @@ export class Shape {
     const nx = -dy / chord;
     const ny = dx / chord;
     const offset = (Math.sqrt(3) / 2) * r;
-    // left=true -> center on left/up side of downward chord -> arc bulges right (convex)
-    const sign = left ? 1 : -1;
+    // left=true -> center on -1*(nx, ny) side of chord (CW from start to end in CAD, arc bulges right/convex)
+    const sign = left ? -1 : 1;
     const center = {
       x: midX + sign * offset * nx,
       y: midY + sign * offset * ny,
@@ -343,7 +343,7 @@ export class Shape {
     const nx = -dy / chord;
     const ny = dx / chord;
     const offset = (Math.sqrt(3) / 2) * r;
-    const sign = left ? 1 : -1;
+    const sign = left ? -1 : 1;
     const center = {
       x: midX + sign * offset * nx,
       y: midY + sign * offset * ny,

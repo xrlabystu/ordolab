@@ -1,0 +1,6 @@
+{
+  "name": "ArchOrder CAD",
+  "description": "Визуальный CAD-конструктор архитектурных профилей, обломов и ордеров с SVG-превью и экспортом в DXF, DWG и JSON.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

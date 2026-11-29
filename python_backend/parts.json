@@ -1,0 +1,125 @@
+{
+  "polochka": {
+    "level": 0,
+    "label": "Полочка",
+    "args": ["length"],
+    "parts": [{ "name": "line", "args": { "width": 0, "height": "length" } }]
+  },
+  "val": {
+    "level": 0,
+    "label": "Вал",
+    "args": ["height"],
+    "parts": [
+      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 1, "left": true } },
+      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 4, "left": true } }
+    ]
+  },
+  "valik": {
+    "level": 0,
+    "label": "Валик (астрагал)",
+    "args": ["height"],
+    "parts": [
+      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 1, "left": true } },
+      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 4, "left": true } }
+    ]
+  },
+  "vikruzhka_up": {
+    "level": 0,
+    "label": "Выкружка верхняя",
+    "args": ["height"],
+    "parts": [
+      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 2, "left": false } }
+    ]
+  },
+  "vikruzhka_bottom": {
+    "level": 0,
+    "label": "Выкружка нижняя",
+    "args": ["height"],
+    "parts": [
+      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 3, "left": false } }
+    ]
+  },
+  "quarter_val_top": {
+    "level": 0,
+    "label": "Четвертной вал верхний",
+    "args": ["height"],
+    "parts": [
+      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 4, "left": true } }
+    ]
+  },
+  "quarter_val_bottom": {
+    "level": 0,
+    "label": "Четвертной вал нижний",
+    "args": ["height"],
+    "parts": [
+      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 1, "left": true } }
+    ]
+  },
+  "kabluchok": {
+    "level": 0,
+    "label": "Каблучок",
+    "args": ["width", "height"],
+    "parts": [
+      { "name": "relo_part", "args": { "width": ["width", "/", 2], "height": ["height", "/", 2], "left": true } },
+      { "name": "relo_part", "args": { "width": ["width", "/", 2], "height": ["height", "/", 2], "left": false } }
+    ]
+  },
+  "gusek": {
+    "level": 0,
+    "label": "Гусек",
+    "args": ["width", "height"],
+    "parts": [
+      { "name": "relo_part", "args": { "width": ["width", "/", 2], "height": ["height", "/", 2], "left": false } },
+      { "name": "relo_part", "args": { "width": ["width", "/", 2], "height": ["height", "/", 2], "left": true } }
+    ]
+  },
+  "skocia": {
+    "level": 0,
+    "label": "Скоция",
+    "args": ["width", "height"],
+    "parts": [
+      { "name": "quart_arc", "args": { "width": ["height", "/", 3], "height": ["height", "/", 3], "quarter": 2, "left": false } },
+      { "name": "quart_arc", "args": { "width": ["width", "+", ["height", "/", 3]], "height": [["height", "*", 2], "/", 3], "quarter": 3, "left": false } }
+    ]
+  },
+  "tuskanskiy_pyedestal_karniz": {
+    "level": 1,
+    "label": "Карниз пьедестала (Тоск.)",
+    "args": ["part"],
+    "parts": [
+      { "name": "polochka", "args": { "length": ["part", "*", 2] } },
+      { "name": "line", "args": { "width": ["part", "*", -0.5], "height": 0 } },
+      { "name": "kabluchok", "args": { "width": ["part", "*", 3], "height": ["part", "*", 4] } }
+    ]
+  },
+  "tuskanskiy_pyedestal_stul": {
+    "level": 1,
+    "label": "Стул пьедестала (Тоск.)",
+    "args": ["part"],
+    "parts": [
+      { "name": "polochka", "args": { "length": ["part", "*", 42] } },
+      { "name": "vikruzhka_bottom", "args": { "height": ["part", "*", 2] } }
+    ]
+  },
+  "tuskanskiy_pyedestal_baza": {
+    "level": 1,
+    "label": "База пьедестала (Тоск.)",
+    "args": ["part"],
+    "parts": [
+      { "name": "polochka", "args": { "length": ["part", "*", 1] } },
+      { "name": "line", "args": { "width": ["part", "*", 2], "height": 0 } },
+      { "name": "polochka", "args": { "length": ["part", "*", 5] } }
+    ]
+  },
+  "tuskanskiy_pyedestal": {
+    "level": 2,
+    "label": "Пьедестал тосканского ордера",
+    "args": ["part"],
+    "parts": [
+      { "name": "tuskanskiy_pyedestal_karniz", "args": { "part": "part" } },
+      { "name": "line", "args": { "width": ["part", "*", -0.5], "height": 0 } },
+      { "name": "tuskanskiy_pyedestal_stul", "args": { "part": "part" } },
+      { "name": "tuskanskiy_pyedestal_baza", "args": { "part": "part" } }
+    ]
+  }
+}

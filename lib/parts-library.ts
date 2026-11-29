@@ -1,0 +1,353 @@
+export type ParamExpr =
+  | number
+  | string
+  | [ParamExpr, '+' | '-' | '*' | '/', ParamExpr];
+
+export interface PartCall {
+  name: string;
+  args: Record<string, ParamExpr | boolean>;
+}
+
+export interface LibraryNode {
+  level: number;
+  label?: string;
+  description?: string;
+  section?: string;
+  args: string[];
+  parts: PartCall[];
+}
+
+export type PartsDataset = Record<string, LibraryNode>;
+
+export interface BasePrimitiveSpec {
+  name: string;
+  label: string;
+  description: string;
+  args: {
+    key: string;
+    label: string;
+    type: 'number' | 'quarter' | 'boolean' | 'integer';
+    defaultValue: number | boolean;
+    step?: number;
+  }[];
+}
+
+export const BASE_PRIMITIVES: BasePrimitiveSpec[] = [
+  {
+    name: 'line',
+    label: 'Отрезок / Уступ (line)',
+    description: 'Прямой сегмент; при height = 0 формирует горизонтальный уступ',
+    args: [
+      { key: 'width', label: 'width (ΔX)', type: 'number', defaultValue: 1, step: 0.5 },
+      { key: 'height', label: 'height (ΔY)', type: 'number', defaultValue: 0, step: 0.5 },
+    ],
+  },
+  {
+    name: 'quart_arc',
+    label: 'Четверть дуги (quart_arc)',
+    description: 'Четверть окружности или эллипса по номеру четверти (1–4)',
+    args: [
+      { key: 'width', label: 'width (Rx)', type: 'number', defaultValue: 2, step: 0.5 },
+      { key: 'height', label: 'height (Ry)', type: 'number', defaultValue: 2, step: 0.5 },
+      { key: 'quarter', label: 'quarter (1–4)', type: 'quarter', defaultValue: 1 },
+      { key: 'left', label: 'Центр слева (left)', type: 'boolean', defaultValue: true },
+    ],
+  },
+  {
+    name: 'relo_part',
+    label: 'Дуга Рело 60° (relo_part)',
+    description: 'Дуга треугольника Рело; смещает курсор на (-width, -height)',
+    args: [
+      { key: 'width', label: 'width (-ΔX)', type: 'number', defaultValue: 1.5, step: 0.5 },
+      { key: 'height', label: 'height (ΔY)', type: 'number', defaultValue: 2, step: 0.5 },
+      { key: 'left', label: 'Выпуклая (left)', type: 'boolean', defaultValue: true },
+    ],
+  },
+  {
+    name: 'spec_arc',
+    label: 'Спец. дуга (spec_arc)',
+    description: 'Дуговой сегмент по хорде и перпендикуляру со смещением',
+    args: [
+      { key: 'width', label: 'width (ΔX)', type: 'number', defaultValue: -2, step: 0.5 },
+      { key: 'height', label: 'height (ΔY)', type: 'number', defaultValue: 2, step: 0.5 },
+      { key: 'left', label: 'Центр слева (left)', type: 'boolean', defaultValue: false },
+    ],
+  },
+  {
+    name: 'column',
+    label: 'Энтазис колонны (column)',
+    description: 'Стержень колонны с цилиндрической нижней третью и утонением',
+    args: [
+      { key: 'top_radius', label: 'top_radius', type: 'number', defaultValue: 10, step: 0.5 },
+      { key: 'base_radius', label: 'base_radius', type: 'number', defaultValue: 12, step: 0.5 },
+      { key: 'height', label: 'height (ΔY)', type: 'number', defaultValue: 140, step: 1 },
+      { key: 'd', label: 'Сегментов (d)', type: 'integer', defaultValue: 24, step: 1 },
+    ],
+  },
+];
+
+export const DEFAULT_PARTS_DATASET: PartsDataset = {
+  polochka: {
+    level: 0,
+    label: 'Полочка',
+    description: 'Вертикальный плоский пояс (width = 0, height = length)',
+    args: ['length'],
+    parts: [
+      {
+        name: 'line',
+        args: { width: 0, height: 'length' },
+      },
+    ],
+  },
+  val: {
+    level: 0,
+    label: 'Вал',
+    description: 'Полукруглый выпуклый вал (высота 2·height, выступ height)',
+    args: ['height'],
+    parts: [
+      {
+        name: 'quart_arc',
+        args: { width: 'height', height: 'height', quarter: 1, left: true },
+      },
+      {
+        name: 'quart_arc',
+        args: { width: 'height', height: 'height', quarter: 4, left: true },
+      },
+    ],
+  },
+  valik: {
+    level: 0,
+    label: 'Валик (астрагал)',
+    description: 'Малый полукруглый вал (высота 2·height, выступ height)',
+    args: ['height'],
+    parts: [
+      {
+        name: 'quart_arc',
+        args: { width: 'height', height: 'height', quarter: 1, left: true },
+      },
+      {
+        name: 'quart_arc',
+        args: { width: 'height', height: 'height', quarter: 4, left: true },
+      },
+    ],
+  },
+  vikruzhka_up: {
+    level: 0,
+    label: 'Выкружка верхняя',
+    description: 'Вогнутая четвертная кривая, уходящая влево сверху вниз',
+    args: ['height'],
+    parts: [
+      {
+        name: 'quart_arc',
+        args: { width: 'height', height: 'height', quarter: 2, left: false },
+      },
+    ],
+  },
+  vikruzhka_bottom: {
+    level: 0,
+    label: 'Выкружка нижняя',
+    description: 'Вогнутая четвертная кривая, расширяющаяся вправо сверху вниз',
+    args: ['height'],
+    parts: [
+      {
+        name: 'quart_arc',
+        args: { width: 'height', height: 'height', quarter: 3, left: false },
+      },
+    ],
+  },
+  quarter_val_top: {
+    level: 0,
+    label: 'Четвертной вал верхний',
+    description: 'Выпуклая четвертная дуга, сужающаяся влево сверху вниз',
+    args: ['height'],
+    parts: [
+      {
+        name: 'quart_arc',
+        args: { width: 'height', height: 'height', quarter: 4, left: true },
+      },
+    ],
+  },
+  quarter_val_bottom: {
+    level: 0,
+    label: 'Четвертной вал нижний',
+    description: 'Выпуклая четвертная дуга, расширяющаяся вправо сверху вниз',
+    args: [ 'height' ],
+    parts: [
+      {
+        name: 'quart_arc',
+        args: { width: 'height', height: 'height', quarter: 1, left: true },
+      },
+    ],
+  },
+  kabluchok: {
+    level: 0,
+    label: 'Каблучок',
+    description: 'Волнообразный облом (верх выпуклый, низ вогнутый, сужается влево)',
+    args: ['width', 'height'],
+    parts: [
+      {
+        name: 'relo_part',
+        args: {
+          width: ['width', '/', 2],
+          height: ['height', '/', 2],
+          left: true,
+        },
+      },
+      {
+        name: 'relo_part',
+        args: {
+          width: ['width', '/', 2],
+          height: ['height', '/', 2],
+          left: false,
+        },
+      },
+    ],
+  },
+  gusek: {
+    level: 0,
+    label: 'Гусек',
+    description: 'Волнообразный облом (верх вогнутый, низ выпуклый, сужается влево)',
+    args: ['width', 'height'],
+    parts: [
+      {
+        name: 'relo_part',
+        args: {
+          width: ['width', '/', 2],
+          height: ['height', '/', 2],
+          left: false,
+        },
+      },
+      {
+        name: 'relo_part',
+        args: {
+          width: ['width', '/', 2],
+          height: ['height', '/', 2],
+          left: true,
+        },
+      },
+    ],
+  },
+  skocia: {
+    level: 0,
+    label: 'Скоция',
+    description: 'С-образная вогнутая выемка из двух дуг (R₁ = H/3, R₂ = 2H/3)',
+    args: ['width', 'height'],
+    parts: [
+      {
+        name: 'quart_arc',
+        args: {
+          width: ['height', '/', 3],
+          height: ['height', '/', 3],
+          quarter: 2,
+          left: false,
+        },
+      },
+      {
+        name: 'quart_arc',
+        args: {
+          width: ['width', '+', ['height', '/', 3]],
+          height: [['height', '*', 2], '/', 3],
+          quarter: 3,
+          left: false,
+        },
+      },
+    ],
+  },
+  tuskanskiy_pyedestal_karniz: {
+    level: 1,
+    label: 'Карниз пьедестала (Тоск.)',
+    description: 'Полочка 2п + уступ -0.5п + каблук 3×4п (общая высота 6п)',
+    args: ['part'],
+    parts: [
+      { name: 'polochka', args: { length: ['part', '*', 2] } },
+      { name: 'line', args: { width: ['part', '*', -0.5], height: 0 } },
+      {
+        name: 'kabluchok',
+        args: { width: ['part', '*', 3], height: ['part', '*', 4] },
+      },
+    ],
+  },
+  tuskanskiy_pyedestal_stul: {
+    level: 1,
+    label: 'Стул пьедестала (Тоск.)',
+    description: 'Стенка стула 42п + нижняя выкружка 2п (общая высота 44п)',
+    args: ['part'],
+    parts: [
+      { name: 'polochka', args: { length: ['part', '*', 42] } },
+      { name: 'vikruzhka_bottom', args: { height: ['part', '*', 2] } },
+    ],
+  },
+  tuskanskiy_pyedestal_baza: {
+    level: 1,
+    label: 'База пьедестала (Тоск.)',
+    description: 'Полочка 1п + уступ +2п + плинт 5п (общая высота 6п)',
+    args: ['part'],
+    parts: [
+      { name: 'polochka', args: { length: ['part', '*', 1] } },
+      { name: 'line', args: { width: ['part', '*', 2], height: 0 } },
+      { name: 'polochka', args: { length: ['part', '*', 5] } },
+    ],
+  },
+  tuskanskiy_pyedestal: {
+    level: 2,
+    label: 'Пьедестал тосканского ордера',
+    description: 'Полный узел по Виньоле/Гарнери (рис. 19): 4м 8п = 56п',
+    args: ['part'],
+    parts: [
+      { name: 'tuskanskiy_pyedestal_karniz', args: { part: 'part' } },
+      { name: 'line', args: { width: ['part', '*', -0.5], height: 0 } },
+      { name: 'tuskanskiy_pyedestal_stul', args: { part: 'part' } },
+      { name: 'tuskanskiy_pyedestal_baza', args: { part: 'part' } },
+    ],
+  },
+  tuskanskiy_kapitel: {
+    level: 1,
+    label: 'Капитель тосканская (рис. 20)',
+    description: 'Абака, четвертной вал, полочка и шейка (высота 1м = 12п)',
+    args: ['part'],
+    parts: [
+      { name: 'polochka', args: { length: ['part', '*', 1] } },
+      {
+        name: 'quart_arc',
+        args: {
+          width: ['part', '*', 0.667],
+          height: ['part', '*', 1],
+          quarter: 2,
+          left: false,
+        },
+      },
+      {
+        name: 'line',
+        args: { width: ['part', '*', -0.333], height: 0 },
+      },
+      { name: 'polochka', args: { length: ['part', '*', 2] } },
+      {
+        name: 'line',
+        args: { width: ['part', '*', -0.75], height: 0 },
+      },
+      {
+        name: 'quart_arc',
+        args: {
+          width: ['part', '*', 2.25],
+          height: ['part', '*', 3],
+          quarter: 4,
+          left: true,
+        },
+      },
+      { name: 'polochka', args: { length: ['part', '*', 1] } },
+      { name: 'line', args: { width: ['part', '*', -1], height: 0 } },
+      { name: 'polochka', args: { length: ['part', '*', 4] } },
+    ],
+  },
+  tuskanskiy_arhitrav: {
+    level: 1,
+    label: 'Архитрав тосканский (рис. 20)',
+    description: 'Полочка 2п + выкружка 2п + пояс 8п (высота 1м = 12п)',
+    args: ['part'],
+    parts: [
+      { name: 'polochka', args: { length: ['part', '*', 2] } },
+      { name: 'vikruzhka_up', args: { height: ['part', '*', 2] } },
+      { name: 'polochka', args: { length: ['part', '*', 8] } },
+    ],
+  },
+};

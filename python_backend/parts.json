@@ -10,8 +10,8 @@
     "label": "Вал",
     "args": ["height"],
     "parts": [
-      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 1, "left": true } },
-      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 4, "left": true } }
+      { "name": "quart_arc", "args": { "width": ["height", "/", 2], "height": ["height", "/", 2], "quarter": 1, "left": true } },
+      { "name": "quart_arc", "args": { "width": ["height", "/", 2], "height": ["height", "/", 2], "quarter": 4, "left": true } }
     ]
   },
   "valik": {
@@ -19,8 +19,8 @@
     "label": "Валик (астрагал)",
     "args": ["height"],
     "parts": [
-      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 1, "left": true } },
-      { "name": "quart_arc", "args": { "width": "height", "height": "height", "quarter": 4, "left": true } }
+      { "name": "quart_arc", "args": { "width": ["height", "/", 2], "height": ["height", "/", 2], "quarter": 1, "left": true } },
+      { "name": "quart_arc", "args": { "width": ["height", "/", 2], "height": ["height", "/", 2], "quarter": 4, "left": true } }
     ]
   },
   "vikruzhka_up": {

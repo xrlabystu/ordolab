@@ -18,7 +18,7 @@ BASE_DIR = Path(__file__).resolve().parent
 PARTS_PATH = BASE_DIR / "parts.json"
 STATIC_DIR = BASE_DIR / "static"
 
-app = FastAPI(title="ArchOrder CAD API", version="1.0.0")
+app = FastAPI(title="OrdoLab API", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

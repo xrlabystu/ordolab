@@ -1,7 +1,7 @@
 import TermsGlossary from '@/components/TermsGlossary';
 
 export const metadata = {
-  title: 'Словарь архитектурных терминов — ArchOrder CAD',
+  title: 'Словарь архитектурных терминов — OrdoLab',
   description:
     'Словарь классических архитектурных обломов и элементов ордеров с чертежами на русском, английском, французском и итальянском языках.',
 };

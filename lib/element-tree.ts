@@ -29,6 +29,66 @@ export const GROUP_LEVEL_META: Record<
   },
 };
 
+export type InsertPositionMode = 'top' | 'bottom' | 'above' | 'below';
+
+export function findElementById(
+  list: ConstructorElement[],
+  targetId: string | null
+): ConstructorElement | undefined {
+  if (!targetId) return undefined;
+  for (const el of list) {
+    if (el.id === targetId) return el;
+    if (el.isGroup && el.children) {
+      const found = findElementById(el.children, targetId);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+export function insertElementInTree(
+  list: ConstructorElement[],
+  newElement: ConstructorElement,
+  mode: InsertPositionMode,
+  selectedId: string | null
+): ConstructorElement[] {
+  if (mode === 'top') {
+    return [newElement, ...list];
+  }
+  if (mode === 'bottom') {
+    return [...list, newElement];
+  }
+
+  if (selectedId) {
+    const tryInsert = (
+      items: ConstructorElement[]
+    ): { next: ConstructorElement[]; inserted: boolean } => {
+      for (let i = 0; i < items.length; i++) {
+        const curr = items[i];
+        if (curr.id === selectedId) {
+          const copy = [...items];
+          copy.splice(mode === 'above' ? i : i + 1, 0, newElement);
+          return { next: copy, inserted: true };
+        }
+        if (curr.isGroup && curr.children) {
+          const res = tryInsert(curr.children);
+          if (res.inserted) {
+            const copy = [...items];
+            copy[i] = { ...curr, children: res.next };
+            return { next: copy, inserted: true };
+          }
+        }
+      }
+      return { next: items, inserted: false };
+    };
+
+    const result = tryInsert(list);
+    if (result.inserted) return result.next;
+  }
+
+  return mode === 'above' ? [newElement, ...list] : [...list, newElement];
+}
+
 export function findParentId(
   list: ConstructorElement[],
   targetId: string,
@@ -42,6 +102,70 @@ export function findParentId(
     }
   }
   return undefined;
+}
+
+export function getLeafIdsInOrder(list: ConstructorElement[]): string[] {
+  const out: string[] = [];
+  for (const el of list) {
+    if (el.isGroup && el.children) {
+      out.push(...getLeafIdsInOrder(el.children));
+    } else {
+      out.push(el.id);
+    }
+  }
+  return out;
+}
+
+function getSiblingListByParentId(
+  list: ConstructorElement[],
+  parentId: string | null
+): ConstructorElement[] | undefined {
+  if (parentId === null) return list;
+  for (const el of list) {
+    if (el.id === parentId && el.isGroup && el.children) {
+      return el.children;
+    }
+    if (el.isGroup && el.children) {
+      const found = getSiblingListByParentId(el.children, parentId);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+export function getRangeSelectionIds(
+  list: ConstructorElement[],
+  anchorId: string,
+  targetId: string
+): string[] {
+  if (anchorId === targetId) return [targetId];
+
+  const anchorParent = findParentId(list, anchorId);
+  const targetParent = findParentId(list, targetId);
+
+  if (anchorParent !== undefined && anchorParent === targetParent) {
+    const siblings = getSiblingListByParentId(list, anchorParent);
+    if (siblings) {
+      const idxA = siblings.findIndex((el) => el.id === anchorId);
+      const idxB = siblings.findIndex((el) => el.id === targetId);
+      if (idxA !== -1 && idxB !== -1) {
+        const start = Math.min(idxA, idxB);
+        const end = Math.max(idxA, idxB);
+        return siblings.slice(start, end + 1).map((el) => el.id);
+      }
+    }
+  }
+
+  const leafIds = getLeafIdsInOrder(list);
+  const leafIdxA = leafIds.indexOf(anchorId);
+  const leafIdxB = leafIds.indexOf(targetId);
+  if (leafIdxA !== -1 && leafIdxB !== -1) {
+    const start = Math.min(leafIdxA, leafIdxB);
+    const end = Math.max(leafIdxA, leafIdxB);
+    return leafIds.slice(start, end + 1);
+  }
+
+  return [targetId];
 }
 
 export function countLeafElements(list: ConstructorElement[]): number {
@@ -123,6 +247,26 @@ export function removeElementFromTree(
         ? { ...el, children: removeElementFromTree(el.children, id) }
         : el
     );
+}
+
+export function removeElementsFromTree(
+  list: ConstructorElement[],
+  ids: Set<string>
+): ConstructorElement[] {
+  const out: ConstructorElement[] = [];
+  for (const el of list) {
+    if (ids.has(el.id)) continue;
+    if (el.isGroup && el.children) {
+      const nextChildren = removeElementsFromTree(el.children, ids);
+      if (el.children.length > 0 && nextChildren.length === 0) {
+        continue;
+      }
+      out.push({ ...el, children: nextChildren });
+    } else {
+      out.push(el);
+    }
+  }
+  return out;
 }
 
 export function moveElementInList(

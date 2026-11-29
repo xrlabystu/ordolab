@@ -154,32 +154,32 @@ export const DEFAULT_PARTS_DATASET: PartsDataset = {
   val: {
     level: 0,
     label: 'Вал',
-    description: 'Полукруглый выпуклый вал (высота 2·height, выступ height)',
+    description: 'Полукруглый выпуклый вал (высота/диаметр height, выступ height/2)',
     args: ['height'],
     parts: [
       {
         name: 'quart_arc',
-        args: { width: 'height', height: 'height', quarter: 1, left: true },
+        args: { width: ['height', '/', 2], height: ['height', '/', 2], quarter: 1, left: true },
       },
       {
         name: 'quart_arc',
-        args: { width: 'height', height: 'height', quarter: 4, left: true },
+        args: { width: ['height', '/', 2], height: ['height', '/', 2], quarter: 4, left: true },
       },
     ],
   },
   valik: {
     level: 0,
     label: 'Валик (астрагал)',
-    description: 'Малый полукруглый вал (высота 2·height, выступ height)',
+    description: 'Малый полукруглый вал (высота/диаметр height, выступ height/2)',
     args: ['height'],
     parts: [
       {
         name: 'quart_arc',
-        args: { width: 'height', height: 'height', quarter: 1, left: true },
+        args: { width: ['height', '/', 2], height: ['height', '/', 2], quarter: 1, left: true },
       },
       {
         name: 'quart_arc',
-        args: { width: 'height', height: 'height', quarter: 4, left: true },
+        args: { width: ['height', '/', 2], height: ['height', '/', 2], quarter: 4, left: true },
       },
     ],
   },

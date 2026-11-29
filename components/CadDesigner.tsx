@@ -56,19 +56,24 @@ import {
   areAllGroupsCollapsed,
   countLeafElements,
   duplicateElementInList,
+  findElementById,
   findParentId,
   flattenCompiledLeaves,
+  getRangeSelectionIds,
   GROUP_LEVEL_META,
   groupSiblingsInTree,
   hasAnyGroups,
+  insertElementInTree,
   moveElementInList,
   removeElementFromTree,
+  removeElementsFromTree,
   reorderInList,
   serializeElementsToPartsJson,
   serializeGroupForLibrary,
   setAllGroupsCollapsed,
   ungroupInTree,
   updateElementInTree,
+  type InsertPositionMode,
 } from '@/lib/element-tree';
 
 type UnitMode = 'parts' | 'mm';
@@ -320,6 +325,8 @@ export default function CadDesigner() {
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
+  const [insertPosition, setInsertPosition] = useState<InsertPositionMode>('bottom');
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
   const [groupNameInput, setGroupNameInput] = useState<string>('');
   const [savedGroupId, setSavedGroupId] = useState<string | null>(null);
@@ -340,6 +347,7 @@ export default function CadDesigner() {
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState<boolean>(false);
+  const didPanDragRef = useRef<boolean>(false);
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number }>({
     x: 0,
     y: 0,
@@ -461,6 +469,7 @@ export default function CadDesigner() {
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
     setIsPanning(true);
+    didPanDragRef.current = false;
     panStartRef.current = {
       x: e.clientX,
       y: e.clientY,
@@ -473,6 +482,9 @@ export default function CadDesigner() {
     if (!isPanning) return;
     const dx = e.clientX - panStartRef.current.x;
     const dy = e.clientY - panStartRef.current.y;
+    if (Math.hypot(dx, dy) > 4) {
+      didPanDragRef.current = true;
+    }
     setPan({
       x: panStartRef.current.panX + dx,
       y: panStartRef.current.panY + dy,
@@ -481,6 +493,21 @@ export default function CadDesigner() {
 
   const handlePointerUp = () => {
     setIsPanning(false);
+  };
+
+  const findCompiledById = (
+    items: CompiledItemResult[],
+    targetId: string | null
+  ): CompiledItemResult | undefined => {
+    if (!targetId) return undefined;
+    for (const item of items) {
+      if (item.instanceId === targetId) return item;
+      if (item.children) {
+        const found = findCompiledById(item.children, targetId);
+        if (found) return found;
+      }
+    }
+    return undefined;
   };
 
   // Element builders
@@ -497,8 +524,32 @@ export default function CadDesigner() {
         args[a.key] = makePartExpr(Number(a.defaultValue));
       }
     }
+    if (name === 'column') {
+      const targetCompiled = findCompiledById(compiled.items, selectedId);
+      let insertStartXParts: number;
+      if (elements.length === 0) {
+        insertStartXParts = startXParts !== 0 ? startXParts : 10;
+        if (startXParts === 0) {
+          setStartXParts(10);
+        }
+      } else if (insertPosition === 'top') {
+        insertStartXParts = startXParts;
+      } else if (insertPosition === 'above' && targetCompiled) {
+        insertStartXParts = Number((targetCompiled.start.x / partMm).toFixed(4));
+      } else if (insertPosition === 'above') {
+        insertStartXParts = startXParts;
+      } else if (insertPosition === 'below' && targetCompiled) {
+        insertStartXParts = Number((targetCompiled.end.x / partMm).toFixed(4));
+      } else {
+        insertStartXParts = Number((compiled.endPoint.x / partMm).toFixed(4));
+      }
+      args.top_radius = makePartExpr(insertStartXParts);
+      args.base_radius = makePartExpr(Number((insertStartXParts + 2).toFixed(4)));
+    }
     const next: ConstructorElement = { id: makeId(), name, args };
-    setElements((prev) => [...prev, next]);
+    setElements((prev) =>
+      insertElementInTree(prev, next, insertPosition, selectedId)
+    );
     setSelectedId(next.id);
   };
 
@@ -518,7 +569,9 @@ export default function CadDesigner() {
       }
     }
     const next: ConstructorElement = { id: makeId(), name, args };
-    setElements((prev) => [...prev, next]);
+    setElements((prev) =>
+      insertElementInTree(prev, next, insertPosition, selectedId)
+    );
     setSelectedId(next.id);
   };
 
@@ -570,6 +623,96 @@ export default function CadDesigner() {
     setElements((prev) => removeElementFromTree(prev, id));
     setSelectedGroupIds((prev) => prev.filter((item) => item !== id));
     if (selectedId === id) setSelectedId(null);
+    if (selectionAnchorId === id) setSelectionAnchorId(null);
+  };
+
+  const activeSelectionIds = useMemo(() => {
+    if (selectedGroupIds.length > 0) return selectedGroupIds;
+    return selectedId ? [selectedId] : [];
+  }, [selectedGroupIds, selectedId]);
+
+  const removeSelectedElements = useCallback(() => {
+    if (activeSelectionIds.length === 0) return;
+    const removeSet = new Set(activeSelectionIds);
+    setElements((prev) => removeElementsFromTree(prev, removeSet));
+    setSelectedGroupIds([]);
+    if (selectedId && removeSet.has(selectedId)) {
+      setSelectedId(null);
+    }
+    if (selectionAnchorId && removeSet.has(selectionAnchorId)) {
+      setSelectionAnchorId(null);
+    }
+  }, [activeSelectionIds, selectedId, selectionAnchorId]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      if (importModalOpen || exportJsonModalOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (activeSelectionIds.length > 0) {
+        e.preventDefault();
+        removeSelectedElements();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    activeSelectionIds.length,
+    exportJsonModalOpen,
+    importModalOpen,
+    removeSelectedElements,
+  ]);
+
+  const handleElementClick = (
+    id: string,
+    opts: { ctrlOrMeta: boolean; shiftKey: boolean }
+  ) => {
+    if (opts.shiftKey) {
+      const anchor = selectionAnchorId ?? selectedId;
+      if (anchor) {
+        const rangeIds = getRangeSelectionIds(elements, anchor, id);
+        if (opts.ctrlOrMeta) {
+          setSelectedGroupIds((prev) => {
+            const base = prev.length > 0 ? prev : [anchor];
+            return Array.from(new Set([...base, ...rangeIds]));
+          });
+        } else {
+          setSelectedGroupIds(rangeIds.length > 1 ? rangeIds : []);
+        }
+        setSelectedId(id);
+        return;
+      }
+    }
+
+    if (opts.ctrlOrMeta) {
+      setSelectedGroupIds((prev) => {
+        const base = prev.length > 0 ? prev : selectedId ? [selectedId] : [];
+        if (base.includes(id)) {
+          const next = base.filter((x) => x !== id);
+          if (selectedId === id) {
+            setSelectedId(next.length > 0 ? next[next.length - 1] : null);
+          }
+          return next;
+        }
+        setSelectedId(id);
+        return [...base, id];
+      });
+      setSelectionAnchorId(id);
+      return;
+    }
+
+    setSelectedId(id);
+    setSelectionAnchorId(id);
+    setSelectedGroupIds([]);
   };
 
   const unpackCompositeElement = (
@@ -640,22 +783,27 @@ export default function CadDesigner() {
     setElements((prev) => replaceInList(prev, parentId));
   };
 
-  // Grouping controls (Обломы level 0 / Составные узлы level 1 / Конструкции level 2)
+  // Grouping & multi-selection controls (Обломы level 0 / Составные узлы level 1 / Конструкции level 2)
   const toggleSelectForGroup = (id: string) => {
     setSelectedGroupIds((prev) => {
       if (prev.includes(id)) {
-        return prev.filter((x) => x !== id);
-      }
-      const clickedParent = findParentId(elements, id);
-      if (prev.length > 0) {
-        const currentParent = findParentId(elements, prev[0]);
-        if (currentParent !== clickedParent) {
-          return [id];
+        const next = prev.filter((x) => x !== id);
+        if (selectedId === id) {
+          setSelectedId(next.length > 0 ? next[next.length - 1] : null);
         }
+        return next;
       }
+      setSelectedId(id);
       return [...prev, id];
     });
   };
+
+  const canGroupSelected = useMemo(() => {
+    if (selectedGroupIds.length === 0) return false;
+    const firstParent = findParentId(elements, selectedGroupIds[0]);
+    if (firstParent === undefined) return false;
+    return selectedGroupIds.every((id) => findParentId(elements, id) === firstParent);
+  }, [elements, selectedGroupIds]);
 
   const handleCreateGroup = (level: GroupLevel) => {
     if (selectedGroupIds.length === 0) return;
@@ -988,54 +1136,30 @@ export default function CadDesigner() {
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-hidden">
       {/* Top Bar (3-zone contract) */}
-      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-5 flex items-center justify-between gap-8">
-        <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-          ArchOrder CAD
-        </span>
+      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8">
+        <Link
+          href="/"
+          className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 hover:text-amber-700 transition-colors"
+        >
+          OrdoLab
+        </Link>
 
-        <nav className="flex items-center gap-5 text-sm font-medium text-slate-600">
-          <button
-            type="button"
-            onClick={() => loadPreset(PRESET_TUSCAN_PEDESTAL)}
-            className="hidden md:inline-block hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 overflow-x-auto">
+          <Link
+            href="/about"
+            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
           >
-            Пьедестал Тоск.
-          </button>
-          <button
-            type="button"
-            onClick={() => loadPreset(PRESET_TUSCAN_CAPITAL)}
-            className="hidden md:inline-block hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            О сервисе
+          </Link>
+          <Link
+            href="/"
+            className="text-slate-900 font-semibold whitespace-nowrap shrink-0"
           >
-            Капитель Тоск.
-          </button>
-          <button
-            type="button"
-            onClick={() => loadPreset(PRESET_TUSCAN_ARCHITRAVE)}
-            className="hidden md:inline-block hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Архитрав
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setElements([]);
-              setProfileName('novyy_profil');
-              setStartXParts(0);
-            }}
-            className="hidden md:inline-block hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Очистить лист
-          </button>
-          <button
-            type="button"
-            onClick={() => setImportModalOpen(true)}
-            className="hidden md:inline-block hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Вставить JSON
-          </button>
+            Чертеж
+          </Link>
           <Link
             href="/terms"
-            className="text-amber-700 hover:text-amber-900 transition-colors whitespace-nowrap shrink-0"
+            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
           >
             Словарь терминов
           </Link>
@@ -1045,7 +1169,7 @@ export default function CadDesigner() {
           type="button"
           onClick={handleExportDxf}
           disabled={isExporting || elements.length === 0}
-          className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-md hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer"
+          className="px-3.5 sm:px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-md hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer"
         >
           <Download className="w-3.5 h-3.5" />
           <span>Скачать .DXF</span>
@@ -1094,6 +1218,63 @@ export default function CadDesigner() {
                 placeholder="Поиск облома или узла..."
                 className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-slate-400"
               />
+            </div>
+
+            {/* Insertion Position Selector */}
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                <span className="font-medium">Положение нового:</span>
+                {selectedId && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(null)}
+                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    Снять выделение
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-4 gap-1 bg-slate-100 p-0.5 rounded-md">
+                {(
+                  [
+                    { id: 'top', label: 'Вверх' },
+                    { id: 'bottom', label: 'Вниз' },
+                    { id: 'above', label: 'Над выд.' },
+                    { id: 'below', label: 'Под выд.' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setInsertPosition(opt.id)}
+                    className={`py-1 px-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                      insertPosition === opt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {(insertPosition === 'above' || insertPosition === 'below') && (
+                <div className="text-[11px] text-slate-500 truncate">
+                  {(() => {
+                    const targetEl = findElementById(elements, selectedId);
+                    if (!targetEl) {
+                      return insertPosition === 'above'
+                        ? 'Элемент не выделен — вставка вверх'
+                        : 'Элемент не выделен — вставка вниз';
+                    }
+                    const targetLabel =
+                      targetEl.label ||
+                      dataset[targetEl.name]?.label ||
+                      BASE_PRIMITIVES.find((p) => p.name === targetEl.name)?.label ||
+                      targetEl.name;
+                    return `${insertPosition === 'above' ? 'Над' : 'Под'}: «${targetLabel}»`;
+                  })()}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1461,20 +1642,41 @@ export default function CadDesigner() {
               </label>
             </div>
 
-            {/* Grouping Action Toolbar */}
+            {/* Selection, Batch Delete & Grouping Action Toolbar */}
             {elements.length > 0 && (
               <div
                 className={`pt-2.5 border-t border-slate-100 space-y-2 ${
-                  selectedGroupIds.length > 0 ? 'bg-amber-50/60 -mx-4 px-4 pb-2.5 -mb-3 border-t-amber-200' : ''
+                  selectedGroupIds.length > 0
+                    ? 'bg-amber-50/60 -mx-4 px-4 pb-2.5 -mb-3 border-t-amber-200'
+                    : ''
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <span className="font-medium text-slate-700">
-                    {selectedGroupIds.length > 0
-                      ? `Выбрано для объединения: ${selectedGroupIds.length}`
-                      : 'Отметьте элементы, чтобы объединить:'}
+                    {activeSelectionIds.length > 0
+                      ? `Выбрано: ${activeSelectionIds.length}`
+                      : 'Ctrl / Shift + клик — выбор'}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={activeSelectionIds.length === 0}
+                      onClick={removeSelectedElements}
+                      title="Удалить выбранные элементы (Del)"
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-medium transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                        activeSelectionIds.length > 0
+                          ? 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
+                          : 'bg-slate-50 text-slate-500 border-slate-200'
+                      }`}
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>
+                        Удалить выбранное
+                        {activeSelectionIds.length > 1
+                          ? ` (${activeSelectionIds.length})`
+                          : ''}
+                      </span>
+                    </button>
                     {hasAnyGroups(elements) && (
                       <button
                         type="button"
@@ -1490,10 +1692,14 @@ export default function CadDesigner() {
                           : 'Скрыть группы'}
                       </button>
                     )}
-                    {selectedGroupIds.length > 0 ? (
+                    {activeSelectionIds.length > 0 ? (
                       <button
                         type="button"
-                        onClick={() => setSelectedGroupIds([])}
+                        onClick={() => {
+                          setSelectedGroupIds([]);
+                          setSelectedId(null);
+                          setSelectionAnchorId(null);
+                        }}
                         className="text-slate-500 hover:text-slate-900 cursor-pointer"
                       >
                         Снять
@@ -1513,13 +1719,20 @@ export default function CadDesigner() {
                 </div>
 
                 {selectedGroupIds.length > 0 && (
-                  <input
-                    type="text"
-                    value={groupNameInput}
-                    onChange={(e) => setGroupNameInput(e.target.value)}
-                    placeholder="Название объединения (необязательно)"
-                    className="w-full px-2.5 py-1 text-xs bg-white border border-amber-200 rounded focus:outline-none focus:border-amber-400"
-                  />
+                  <>
+                    <input
+                      type="text"
+                      value={groupNameInput}
+                      onChange={(e) => setGroupNameInput(e.target.value)}
+                      placeholder="Название объединения (необязательно)"
+                      className="w-full px-2.5 py-1 text-xs bg-white border border-amber-200 rounded focus:outline-none focus:border-amber-400"
+                    />
+                    {!canGroupSelected && (
+                      <p className="text-[11px] text-amber-800">
+                        Для объединения выберите элементы одного уровня вложенности.
+                      </p>
+                    )}
+                  </>
                 )}
 
                 <div className="grid grid-cols-3 gap-1.5">
@@ -1548,10 +1761,10 @@ export default function CadDesigner() {
                     <button
                       key={btn.level}
                       type="button"
-                      disabled={selectedGroupIds.length === 0}
+                      disabled={!canGroupSelected}
                       onClick={() => handleCreateGroup(btn.level)}
                       className={`py-1 px-2 text-[11px] font-semibold rounded border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                        selectedGroupIds.length > 0
+                        canGroupSelected
                           ? btn.activeCls
                           : 'bg-slate-50 text-slate-600 border-slate-200'
                       }`}
@@ -1565,7 +1778,14 @@ export default function CadDesigner() {
           </div>
 
           {/* Element Stack */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+          <div
+            onClick={() => {
+              setSelectedId(null);
+              setSelectionAnchorId(null);
+              setSelectedGroupIds([]);
+            }}
+            className="flex-1 overflow-y-auto p-3 space-y-2.5"
+          >
             {elements.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-md p-6 text-center space-y-3">
                 <p className="text-sm font-medium text-slate-800">
@@ -1593,7 +1813,10 @@ export default function CadDesigner() {
                   depth = 0
                 ): React.ReactNode => {
                   const isCheckedForGroup = selectedGroupIds.includes(el.id);
-                  const isActive = hoveredId === el.id || selectedId === el.id;
+                  const isActive =
+                    hoveredId === el.id ||
+                    selectedId === el.id ||
+                    isCheckedForGroup;
 
                   const x1 = compiledItem ? compiledItem.start.x / partMm : 0;
                   const y1 = compiledItem ? compiledItem.start.y / partMm : 0;
@@ -1661,7 +1884,20 @@ export default function CadDesigner() {
                         }}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedId(el.id);
+                          const ctrlOrMeta = e.ctrlKey || e.metaKey;
+                          const shiftKey = e.shiftKey;
+                          if (
+                            (ctrlOrMeta || shiftKey) &&
+                            !(e.target as HTMLElement).closest('input, select, button')
+                          ) {
+                            e.preventDefault();
+                            handleElementClick(el.id, { ctrlOrMeta, shiftKey });
+                            return;
+                          }
+                          handleElementClick(el.id, {
+                            ctrlOrMeta: false,
+                            shiftKey: false,
+                          });
                         }}
                         className={`border rounded-md p-2.5 transition-colors ${
                           isActive
@@ -1862,7 +2098,20 @@ export default function CadDesigner() {
                       }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedId(el.id);
+                        const ctrlOrMeta = e.ctrlKey || e.metaKey;
+                        const shiftKey = e.shiftKey;
+                        if (
+                          (ctrlOrMeta || shiftKey) &&
+                          !(e.target as HTMLElement).closest('input, select, button')
+                        ) {
+                          e.preventDefault();
+                          handleElementClick(el.id, { ctrlOrMeta, shiftKey });
+                          return;
+                        }
+                        handleElementClick(el.id, {
+                          ctrlOrMeta: false,
+                          shiftKey: false,
+                        });
                       }}
                       className={`bg-white border rounded-md p-3 transition-colors ${
                         isActive
@@ -2013,7 +2262,10 @@ export default function CadDesigner() {
 
                           return (
                             <div key={key} className="flex items-center gap-1.5">
-                              <span className="text-[11px] font-mono text-slate-500 w-16 shrink-0 truncate">
+                              <span
+                                title={key}
+                                className="text-[11px] font-mono text-slate-500 w-[76px] shrink-0 truncate"
+                              >
                                 {key}
                               </span>
                               <div className="flex-1 flex items-center bg-slate-50 border border-slate-200 rounded focus-within:border-slate-400">
@@ -2032,6 +2284,35 @@ export default function CadDesigner() {
                           );
                         })}
                       </div>
+
+                      {el.name === 'column' &&
+                        compiledItem &&
+                        Math.abs(getArgMultiplier(el.args.top_radius) - x1) > 0.005 && (
+                          <div className="mt-2 px-2 py-1.5 bg-amber-50 border border-amber-200 rounded flex items-center justify-between gap-2 text-[11px] text-amber-900">
+                            <span>
+                              На чертеже: {formatNum(x1)} → {formatNum(x2)} п.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setElements((prev) =>
+                                  updateElementInTree(prev, el.id, (curr) => ({
+                                    ...curr,
+                                    args: {
+                                      ...curr.args,
+                                      top_radius: makePartExpr(x1),
+                                      base_radius: makePartExpr(x2),
+                                    },
+                                  }))
+                                );
+                              }}
+                              className="font-semibold text-amber-800 hover:text-amber-950 underline cursor-pointer shrink-0"
+                            >
+                              Подогнать
+                            </button>
+                          </div>
+                        )}
 
                       {/* Computed Coordinates Row */}
                       <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500">
@@ -2306,6 +2587,13 @@ export default function CadDesigner() {
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerLeave={handlePointerUp}
+              onClick={() => {
+                if (!didPanDragRef.current) {
+                  setSelectedId(null);
+                  setSelectionAnchorId(null);
+                  setSelectedGroupIds([]);
+                }
+              }}
               className={`w-full h-full ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}
             >
               <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
@@ -2489,7 +2777,13 @@ export default function CadDesigner() {
                         const isHighlighted =
                           hoveredId === leaf.instanceId ||
                           selectedId === leaf.instanceId ||
-                          ancestorIds.some((gid) => gid === hoveredId || gid === selectedId);
+                          selectedGroupIds.includes(leaf.instanceId) ||
+                          ancestorIds.some(
+                            (gid) =>
+                              gid === hoveredId ||
+                              gid === selectedId ||
+                              selectedGroupIds.includes(gid)
+                          );
                         return (
                           <path
                             key={leaf.instanceId}
@@ -2510,7 +2804,10 @@ export default function CadDesigner() {
                             onMouseLeave={() => setHoveredId(null)}
                             onClick={(e) => {
                               e.stopPropagation();
-                              setSelectedId(leaf.instanceId);
+                              handleElementClick(leaf.instanceId, {
+                                ctrlOrMeta: e.ctrlKey || e.metaKey,
+                                shiftKey: e.shiftKey,
+                              });
                             }}
                           />
                         );

@@ -205,62 +205,38 @@ export default function TermsGlossary() {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       {/* Top Bar (3-zone contract) */}
-      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-5 flex items-center justify-between gap-8">
+      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8">
         <Link
           href="/"
           className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 hover:text-amber-700 transition-colors"
         >
-          ArchOrder CAD
+          OrdoLab
         </Link>
 
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 overflow-x-auto">
+          <Link
+            href="/about"
+            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+          >
+            О сервисе
+          </Link>
           <Link
             href="/"
             className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
           >
-            {ui.backToDesigner}
+            Чертеж
           </Link>
-          <button
-            type="button"
-            onClick={() => setCategory('all')}
-            className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              category === 'all' ? 'text-slate-900 font-semibold' : 'hover:text-slate-900'
-            }`}
+          <Link
+            href="/terms"
+            className="text-slate-900 font-semibold whitespace-nowrap shrink-0"
           >
-            {ui.allCategories}
-          </button>
-          <button
-            type="button"
-            onClick={() => setCategory('molding')}
-            className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              category === 'molding' ? 'text-slate-900 font-semibold' : 'hover:text-slate-900'
-            }`}
-          >
-            {ui.categories.molding}
-          </button>
-          <button
-            type="button"
-            onClick={() => setCategory('order_part')}
-            className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              category === 'order_part' ? 'text-slate-900 font-semibold' : 'hover:text-slate-900'
-            }`}
-          >
-            {ui.categories.order_part}
-          </button>
-          <button
-            type="button"
-            onClick={() => setCategory('assembly')}
-            className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              category === 'assembly' ? 'text-slate-900 font-semibold' : 'hover:text-slate-900'
-            }`}
-          >
-            {ui.categories.assembly}
-          </button>
+            Словарь терминов
+          </Link>
         </nav>
 
         <Link
           href="/"
-          className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 flex items-center gap-2"
+          className="px-3.5 sm:px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 flex items-center gap-2"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           <span>{ui.openDesignerCta}</span>

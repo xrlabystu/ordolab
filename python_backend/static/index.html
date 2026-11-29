@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ArchOrder CAD — Конструктор архитектурных профилей</title>
+    <title>OrdoLab — Конструктор архитектурных профилей</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   </head>
   <body class="bg-slate-50 text-slate-900 font-sans antialiased">
     <div x-data="cadApp()" x-init="init()" class="h-screen flex flex-col">
       <header class="h-14 shrink-0 bg-white border-b border-slate-200 px-5 flex items-center justify-between gap-8">
-        <span class="text-base font-bold tracking-tight">ArchOrder CAD</span>
+        <span class="text-base font-bold tracking-tight">OrdoLab</span>
         <div class="flex items-center gap-6 text-sm font-medium text-slate-600">
           <button @click="loadTuscanPedestal()" class="hover:text-slate-900">Пьедестал Тоск.</button>
           <button @click="elements = []; refreshPreview()" class="hover:text-slate-900">Очистить</button>

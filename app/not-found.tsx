@@ -7,7 +7,7 @@ export default function NotFound() {
         Страница не найдена
       </h1>
       <p className="text-sm text-slate-600 mb-6">
-        Вернитесь в конструктор архитектурных профилей ArchOrder CAD.
+        Вернитесь в конструктор архитектурных профилей OrdoLab.
       </p>
       <Link
         href="/"

@@ -19,6 +19,58 @@ export interface LibraryNode {
 
 export type PartsDataset = Record<string, LibraryNode>;
 
+export function validatePartsDatasetInput(
+  body: unknown
+): { ok: true; dataset: PartsDataset } | { ok: false; error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, error: 'Ожидается JSON-объект в формате parts.json' };
+  }
+
+  const validated: PartsDataset = {};
+  for (const [key, node] of Object.entries(body)) {
+    if (!key || typeof node !== 'object' || node === null) continue;
+    const candidate = node as Record<string, unknown>;
+    if (
+      typeof candidate.level !== 'number' ||
+      !Array.isArray(candidate.args) ||
+      !Array.isArray(candidate.parts)
+    ) {
+      return {
+        ok: false,
+        error: `Некорректная структура узла "${key}": требуются level, args и parts`,
+      };
+    }
+
+    const customSection =
+      typeof candidate.section === 'string' && candidate.section.trim()
+        ? candidate.section.trim()
+        : typeof candidate.category === 'string' && candidate.category.trim()
+          ? candidate.category.trim()
+          : undefined;
+
+    validated[key] = {
+      level: candidate.level,
+      label: typeof candidate.label === 'string' ? candidate.label : key,
+      description:
+        typeof candidate.description === 'string' ? candidate.description : undefined,
+      ...(customSection ? { section: customSection } : {}),
+      args: candidate.args.map(String),
+      parts: candidate.parts.map((p) => {
+        const item = p as Record<string, unknown>;
+        return {
+          name: String(item.name ?? ''),
+          args:
+            item.args && typeof item.args === 'object'
+              ? (item.args as Record<string, ParamExpr | boolean>)
+              : {},
+        };
+      }),
+    };
+  }
+
+  return { ok: true, dataset: validated };
+}
+
 export interface BasePrimitiveSpec {
   name: string;
   label: string;

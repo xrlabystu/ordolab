@@ -40,6 +40,7 @@ import {
 import {
   BASE_PRIMITIVES,
   DEFAULT_PARTS_DATASET,
+  validatePartsDatasetInput,
   type ParamExpr,
   type PartsDataset,
 } from '@/lib/parts-library';
@@ -54,6 +55,7 @@ type UnitMode = 'parts' | 'mm';
 type ViewportTheme = 'light' | 'dark';
 
 const DIMENSIONLESS_KEYS = new Set(['quarter', 'd', 'left']);
+const IS_STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true';
 
 const PRESET_TUSCAN_PEDESTAL: {
   name: string;
@@ -649,17 +651,37 @@ export default function CadDesigner() {
     setImportError(null);
     try {
       const parsed = JSON.parse(importText);
-      const res = await fetch('/api/parts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(parsed),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setImportError(data.error || 'Некорректный формат parts.json');
+      const localCheck = validatePartsDatasetInput(parsed);
+      if (!localCheck.ok) {
+        setImportError(localCheck.error);
         return;
       }
-      setDataset((prev) => ({ ...prev, ...data.dataset }));
+
+      if (!IS_STATIC_EXPORT) {
+        try {
+          const res = await fetch('/api/parts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(parsed),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            setDataset((prev) => ({ ...prev, ...data.dataset }));
+            setImportModalOpen(false);
+            setImportText('');
+            return;
+          }
+          if (res.status === 400) {
+            const data = await res.json();
+            setImportError(data.error || 'Некорректный формат parts.json');
+            return;
+          }
+        } catch {
+          // Fall back to validated client-side dataset if API is unreachable
+        }
+      }
+
+      setDataset((prev) => ({ ...prev, ...localCheck.dataset }));
       setImportModalOpen(false);
       setImportText('');
     } catch {
@@ -667,30 +689,54 @@ export default function CadDesigner() {
     }
   };
 
+  const downloadBlob = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleExportDxf = async () => {
     setIsExporting(true);
     setDwgNotice(null);
+    const filename = `${profileName || 'profile'}.dxf`;
     try {
-      const res = await fetch('/api/export/dxf', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          elements,
-          dataset,
-          partMm,
-          startXParts,
-          close: closeContour,
-          filename: profileName,
-        }),
+      if (!IS_STATIC_EXPORT) {
+        try {
+          const res = await fetch('/api/export/dxf', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              elements,
+              dataset,
+              partMm,
+              startXParts,
+              close: closeContour,
+              filename: profileName,
+            }),
+          });
+          if (res.ok) {
+            const blob = await res.blob();
+            downloadBlob(blob, filename);
+            return;
+          }
+        } catch {
+          // Fall back to client-side DXFBuilder below
+        }
+      }
+
+      const builder = new DXFBuilder(dataset);
+      const dxfContent = builder.generateDxf(elements, {
+        partMm,
+        startXParts,
+        close: closeContour,
       });
-      if (!res.ok) throw new Error('DXF generation error');
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${profileName || 'profile'}.dxf`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(
+        new Blob([dxfContent], { type: 'application/dxf; charset=utf-8' }),
+        filename
+      );
     } finally {
       setIsExporting(false);
     }
@@ -700,6 +746,13 @@ export default function CadDesigner() {
     setIsExporting(true);
     setDwgNotice(null);
     try {
+      if (IS_STATIC_EXPORT) {
+        setDwgNotice(
+          'Конвертация в .DWG недоступна в статической версии на GitHub Pages (требуется сервер с ODA File Converter). Скачайте .DXF-файл — он открывается в AutoCAD и ArchiCAD напрямую.'
+        );
+        return;
+      }
+
       const res = await fetch('/api/export/dwg', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -715,12 +768,7 @@ export default function CadDesigner() {
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && !contentType.includes('application/json')) {
         const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${profileName || 'profile'}.dwg`;
-        a.click();
-        URL.revokeObjectURL(url);
+        downloadBlob(blob, `${profileName || 'profile'}.dwg`);
       } else {
         const data = await res.json();
         setDwgNotice(
@@ -728,6 +776,10 @@ export default function CadDesigner() {
             'ODA File Converter не подключен. Вы можете скачать .DXF-файл напрямую.'
         );
       }
+    } catch {
+      setDwgNotice(
+        'Сервер конвертации DWG недоступен. Вы можете скачать .DXF-файл напрямую.'
+      );
     } finally {
       setIsExporting(false);
     }

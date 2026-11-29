@@ -1,16 +1,14 @@
 from __future__ import annotations
 
 import json
-import os
 import re
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -108,78 +106,6 @@ def export_dxf(req: ProfileRequest) -> Response:
         media_type="application/dxf",
         headers={"Content-Disposition": f'attachment; filename="{stem}.dxf"'},
     )
-
-
-@app.post("/api/export/dwg")
-def export_dwg(req: ProfileRequest) -> Response:
-    oda_path = os.getenv("ODA_CONVERTER_PATH", "").strip()
-    if not oda_path or not Path(oda_path).exists():
-        return JSONResponse(
-            status_code=501,
-            content={
-                "ok": False,
-                "fallback": "dxf",
-                "message": (
-                    "ODA File Converter не найден. Задайте переменную окружения "
-                    "ODA_CONVERTER_PATH с путем к исполняемому файлу ODAFileConverter "
-                    "или скачайте .DXF напрямую."
-                ),
-            },
-        )
-
-    dataset = load_parts_json()
-    if req.dataset:
-        dataset.update(parse_dataset(req.dataset))
-    builder = DXFBuilder(dataset)
-    stem = safe_stem(req.filename)
-
-    with tempfile.TemporaryDirectory(prefix="archorder-dwg-") as tmpdir:
-        in_dir = Path(tmpdir) / "in"
-        out_dir = Path(tmpdir) / "out"
-        in_dir.mkdir()
-        out_dir.mkdir()
-
-        dxf_path = in_dir / f"{stem}.dxf"
-        builder.save_as(
-            filepath=str(dxf_path),
-            elements=[e.model_dump() for e in req.elements],
-            part_mm=req.partMm,
-            start_x_parts=req.startXParts,
-            close=req.close,
-        )
-
-        try:
-            subprocess.run(
-                [oda_path, str(in_dir), str(out_dir), "ACAD2018", "DWG", "0", "1", f"{stem}.dxf"],
-                check=True,
-                timeout=25,
-            )
-        except Exception as exc:
-            return JSONResponse(
-                status_code=500,
-                content={
-                    "ok": False,
-                    "fallback": "dxf",
-                    "message": f"Ошибка запуска ODA File Converter: {exc}. Скачайте .DXF.",
-                },
-            )
-
-        dwg_path = out_dir / f"{stem}.dwg"
-        if not dwg_path.exists():
-            return JSONResponse(
-                status_code=500,
-                content={
-                    "ok": False,
-                    "fallback": "dxf",
-                    "message": "ODA File Converter не создал .dwg файл. Скачайте .DXF.",
-                },
-            )
-
-        return Response(
-            content=dwg_path.read_bytes(),
-            media_type="application/acad",
-            headers={"Content-Disposition": f'attachment; filename="{stem}.dwg"'},
-        )
 
 
 if STATIC_DIR.exists():

@@ -1,0 +1,452 @@
+import type {
+  CompiledItemResult,
+  ConstructorElement,
+  GroupLevel,
+} from './cad-engine';
+import type { LibraryNode, PartCall, PartsDataset } from './parts-library';
+
+export const GROUP_LEVEL_META: Record<
+  GroupLevel,
+  { title: string; shortLabel: string; badge: string; defaultPrefix: string }
+> = {
+  0: {
+    title: 'Облом',
+    shortLabel: 'Облом',
+    badge: 'level: 0',
+    defaultPrefix: 'oblom',
+  },
+  1: {
+    title: 'Составной узел',
+    shortLabel: 'Узел',
+    badge: 'level: 1',
+    defaultPrefix: 'uzel',
+  },
+  2: {
+    title: 'Конструкция',
+    shortLabel: 'Конструкция',
+    badge: 'level: 2',
+    defaultPrefix: 'konstrukciya',
+  },
+};
+
+export function findParentId(
+  list: ConstructorElement[],
+  targetId: string,
+  currentParent: string | null = null
+): string | null | undefined {
+  for (const el of list) {
+    if (el.id === targetId) return currentParent;
+    if (el.isGroup && el.children) {
+      const found = findParentId(el.children, targetId, el.id);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+export function countLeafElements(list: ConstructorElement[]): number {
+  let count = 0;
+  for (const el of list) {
+    if (el.isGroup && el.children) {
+      count += countLeafElements(el.children);
+    } else {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function hasAnyGroups(list: ConstructorElement[]): boolean {
+  for (const el of list) {
+    if (el.isGroup) return true;
+  }
+  return false;
+}
+
+export function areAllGroupsCollapsed(list: ConstructorElement[]): boolean {
+  let sawGroup = false;
+  const walk = (items: ConstructorElement[]): boolean => {
+    for (const el of items) {
+      if (el.isGroup) {
+        sawGroup = true;
+        if (!el.collapsed) return false;
+        if (el.children && !walk(el.children)) return false;
+      }
+    }
+    return true;
+  };
+  return walk(list) && sawGroup;
+}
+
+export function setAllGroupsCollapsed(
+  list: ConstructorElement[],
+  collapsed: boolean
+): ConstructorElement[] {
+  return list.map((el) =>
+    el.isGroup
+      ? {
+          ...el,
+          collapsed,
+          children: el.children
+            ? setAllGroupsCollapsed(el.children, collapsed)
+            : [],
+        }
+      : el
+  );
+}
+
+export function updateElementInTree(
+  list: ConstructorElement[],
+  id: string,
+  updater: (el: ConstructorElement) => ConstructorElement
+): ConstructorElement[] {
+  return list.map((el) => {
+    if (el.id === id) return updater(el);
+    if (el.isGroup && el.children) {
+      return {
+        ...el,
+        children: updateElementInTree(el.children, id, updater),
+      };
+    }
+    return el;
+  });
+}
+
+export function removeElementFromTree(
+  list: ConstructorElement[],
+  id: string
+): ConstructorElement[] {
+  return list
+    .filter((el) => el.id !== id)
+    .map((el) =>
+      el.isGroup && el.children
+        ? { ...el, children: removeElementFromTree(el.children, id) }
+        : el
+    );
+}
+
+export function moveElementInList(
+  list: ConstructorElement[],
+  parentId: string | null,
+  index: number,
+  delta: -1 | 1
+): ConstructorElement[] {
+  if (parentId === null) {
+    const target = index + delta;
+    if (target < 0 || target >= list.length) return list;
+    const copy = [...list];
+    const [item] = copy.splice(index, 1);
+    copy.splice(target, 0, item);
+    return copy;
+  }
+  return list.map((el) =>
+    el.id === parentId && el.isGroup && el.children
+      ? {
+          ...el,
+          children: moveElementInList(el.children, null, index, delta),
+        }
+      : el.isGroup && el.children
+        ? {
+            ...el,
+            children: moveElementInList(el.children, parentId, index, delta),
+          }
+        : el
+  );
+}
+
+export function reorderInList(
+  list: ConstructorElement[],
+  parentId: string | null,
+  fromIndex: number,
+  toIndex: number
+): ConstructorElement[] {
+  if (fromIndex === toIndex) return list;
+  if (parentId === null) {
+    if (
+      fromIndex < 0 ||
+      fromIndex >= list.length ||
+      toIndex < 0 ||
+      toIndex >= list.length
+    ) {
+      return list;
+    }
+    const copy = [...list];
+    const [moved] = copy.splice(fromIndex, 1);
+    copy.splice(toIndex, 0, moved);
+    return copy;
+  }
+  return list.map((el) =>
+    el.id === parentId && el.isGroup && el.children
+      ? {
+          ...el,
+          children: reorderInList(el.children, null, fromIndex, toIndex),
+        }
+      : el.isGroup && el.children
+        ? {
+            ...el,
+            children: reorderInList(el.children, parentId, fromIndex, toIndex),
+          }
+        : el
+  );
+}
+
+export function deepCloneElement(
+  el: ConstructorElement,
+  makeId: () => string
+): ConstructorElement {
+  return {
+    ...el,
+    id: makeId(),
+    args: { ...el.args },
+    children: el.children
+      ? el.children.map((child) => deepCloneElement(child, makeId))
+      : undefined,
+  };
+}
+
+export function duplicateElementInList(
+  list: ConstructorElement[],
+  parentId: string | null,
+  index: number,
+  makeId: () => string
+): ConstructorElement[] {
+  if (parentId === null) {
+    const source = list[index];
+    if (!source) return list;
+    const copy = [...list];
+    copy.splice(index + 1, 0, deepCloneElement(source, makeId));
+    return copy;
+  }
+  return list.map((el) =>
+    el.id === parentId && el.isGroup && el.children
+      ? {
+          ...el,
+          children: duplicateElementInList(el.children, null, index, makeId),
+        }
+      : el.isGroup && el.children
+        ? {
+            ...el,
+            children: duplicateElementInList(
+              el.children,
+              parentId,
+              index,
+              makeId
+            ),
+          }
+        : el
+  );
+}
+
+export function ungroupInTree(
+  list: ConstructorElement[],
+  groupId: string
+): ConstructorElement[] {
+  const out: ConstructorElement[] = [];
+  for (const el of list) {
+    if (el.id === groupId && el.isGroup) {
+      out.push(...(el.children ?? []));
+    } else if (el.isGroup && el.children) {
+      out.push({ ...el, children: ungroupInTree(el.children, groupId) });
+    } else {
+      out.push(el);
+    }
+  }
+  return out;
+}
+
+export function groupSiblingsInTree(
+  list: ConstructorElement[],
+  parentId: string | null,
+  selectedIds: string[],
+  groupLevel: GroupLevel,
+  label: string,
+  makeId: () => string
+): ConstructorElement[] {
+  const selectedSet = new Set(selectedIds);
+  if (selectedSet.size === 0) return list;
+
+  if (parentId === null) {
+    const firstIdx = list.findIndex((el) => selectedSet.has(el.id));
+    if (firstIdx === -1) return list;
+
+    const picked = list.filter((el) => selectedSet.has(el.id));
+    const groupId = makeId();
+    const cleanKey =
+      label
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_|_$/g, '') ||
+      `${GROUP_LEVEL_META[groupLevel].defaultPrefix}_${groupId.slice(-4)}`;
+
+    const groupNode: ConstructorElement = {
+      id: groupId,
+      name: cleanKey,
+      label: label.trim() || `${GROUP_LEVEL_META[groupLevel].title}`,
+      args: { part: 'part' },
+      isGroup: true,
+      groupLevel,
+      collapsed: false,
+      children: picked,
+    };
+
+    const next: ConstructorElement[] = [];
+    let inserted = false;
+    for (let i = 0; i < list.length; i++) {
+      if (i === firstIdx && !inserted) {
+        next.push(groupNode);
+        inserted = true;
+      }
+      if (!selectedSet.has(list[i].id)) {
+        next.push(list[i]);
+      }
+    }
+    return next;
+  }
+
+  return list.map((el) =>
+    el.id === parentId && el.isGroup && el.children
+      ? {
+          ...el,
+          children: groupSiblingsInTree(
+            el.children,
+            null,
+            selectedIds,
+            groupLevel,
+            label,
+            makeId
+          ),
+        }
+      : el.isGroup && el.children
+        ? {
+            ...el,
+            children: groupSiblingsInTree(
+              el.children,
+              parentId,
+              selectedIds,
+              groupLevel,
+              label,
+              makeId
+            ),
+          }
+        : el
+  );
+}
+
+export interface FlattenedCompiledLeaf {
+  leaf: CompiledItemResult;
+  ancestorIds: string[];
+}
+
+export function flattenCompiledLeaves(
+  items: CompiledItemResult[],
+  ancestors: string[] = []
+): FlattenedCompiledLeaf[] {
+  const out: FlattenedCompiledLeaf[] = [];
+  for (const item of items) {
+    if (item.isGroup && item.children) {
+      out.push(
+        ...flattenCompiledLeaves(item.children, [...ancestors, item.instanceId])
+      );
+    } else {
+      out.push({ leaf: item, ancestorIds: ancestors });
+    }
+  }
+  return out;
+}
+
+export function sanitizeDatasetKey(raw: string, fallback: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  return cleaned || fallback;
+}
+
+export function serializeElementsToPartsJson(
+  elements: ConstructorElement[],
+  rootKey: string,
+  rootLabel?: string,
+  dataset?: PartsDataset
+): PartsDataset {
+  const nodes: PartsDataset = {};
+
+  const serializeList = (list: ConstructorElement[]): PartCall[] => {
+    const calls: PartCall[] = [];
+    for (const el of list) {
+      if (el.isGroup && el.children) {
+        const baseKey = sanitizeDatasetKey(
+          el.label || el.name,
+          `${GROUP_LEVEL_META[el.groupLevel ?? 1].defaultPrefix}_${el.id.slice(-4)}`
+        );
+        let key = baseKey;
+        let suffix = 2;
+        while (key in nodes || key === rootKey) {
+          key = `${baseKey}_${suffix++}`;
+        }
+        const childParts = serializeList(el.children);
+        const nodeDef: LibraryNode = {
+          level: el.groupLevel ?? 1,
+          label: el.label || el.name,
+          args: ['part'],
+          parts: childParts,
+        };
+        nodes[key] = nodeDef;
+        calls.push({ name: key, args: { part: 'part' } });
+      } else {
+        calls.push({ name: el.name, args: el.args });
+      }
+    }
+    return calls;
+  };
+
+  const rootParts = serializeList(elements);
+  const maxChildLevel = elements.reduce((acc, el) => {
+    const lvl = el.isGroup
+      ? (el.groupLevel ?? 1)
+      : (dataset?.[el.name]?.level ?? 0);
+    return Math.max(acc, lvl);
+  }, 0);
+  const hasComposite = elements.some(
+    (el) => el.isGroup || (dataset?.[el.name]?.level ?? 0) >= 1
+  );
+
+  nodes[rootKey] = {
+    level: hasComposite ? maxChildLevel + 1 : 1,
+    ...(rootLabel ? { label: rootLabel } : {}),
+    args: ['part'],
+    parts: rootParts,
+  };
+
+  return nodes;
+}
+
+export function serializeGroupForLibrary(
+  group: ConstructorElement,
+  existingDataset: PartsDataset
+): { rootKey: string; entries: PartsDataset } {
+  const baseKey = sanitizeDatasetKey(
+    group.label || group.name,
+    `${GROUP_LEVEL_META[group.groupLevel ?? 1].defaultPrefix}_${group.id.slice(-4)}`
+  );
+  let rootKey = baseKey;
+  let suffix = 2;
+  while (rootKey in existingDataset) {
+    rootKey = `${baseKey}_${suffix++}`;
+  }
+  const entries = serializeElementsToPartsJson(
+    group.children ?? [],
+    rootKey,
+    group.label || group.name,
+    existingDataset
+  );
+  entries[rootKey] = {
+    ...entries[rootKey],
+    level: group.groupLevel ?? 1,
+    label: group.label || group.name,
+  };
+  return { rootKey, entries };
+}

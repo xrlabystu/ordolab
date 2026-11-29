@@ -189,14 +189,8 @@
             </div>
             <div class="flex items-center gap-2">
               <button @click="downloadDxf()" class="px-3 py-1.5 bg-slate-900 text-white font-semibold rounded">Скачать .DXF</button>
-              <button @click="downloadDwg()" class="px-3 py-1.5 bg-amber-100 text-amber-900 font-semibold rounded">Скачать .DWG</button>
               <button @click="exportJson()" class="px-3 py-1.5 border border-slate-200 rounded">Экспорт JSON</button>
             </div>
-          </div>
-
-          <div x-show="dwgNotice" class="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 flex items-center justify-between">
-            <span x-text="dwgNotice"></span>
-            <button @click="dwgNotice = ''" class="font-bold">✕</button>
           </div>
 
           <div class="relative flex-1 bg-slate-950 overflow-hidden">
@@ -255,7 +249,6 @@
           pan: { x: 180, y: 80 },
           panning: false,
           panStart: { x: 0, y: 0 },
-          dwgNotice: "",
           importOpen: false,
           importText: "",
           preview: { items: [], closedSegmentsSvgPath: "", totalHeight: 0, maxX: 0 },
@@ -376,30 +369,6 @@
             a.href = URL.createObjectURL(blob);
             a.download = "profile.dxf";
             a.click();
-          },
-          async downloadDwg() {
-            const res = await fetch("/api/export/dwg", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                elements: this.elements,
-                dataset: this.dataset,
-                partMm: this.partMm,
-                startXParts: this.startXParts,
-                close: this.closeContour,
-                filename: "profile"
-              })
-            });
-            if (res.ok) {
-              const blob = await res.blob();
-              const a = document.createElement("a");
-              a.href = URL.createObjectURL(blob);
-              a.download = "profile.dwg";
-              a.click();
-            } else {
-              const data = await res.json();
-              this.dwgNotice = data.message || "ODA File Converter не подключен.";
-            }
           },
           exportJson() {
             const json = JSON.stringify({ custom_profile: { level: 1, args: ["part"], parts: this.elements.map(e => ({ name: e.name, args: e.args })) } }, null, 2);

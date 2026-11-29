@@ -22,6 +22,8 @@ export interface GeometryPrimitive {
   points?: Point2D[];
 }
 
+export type GroupLevel = 0 | 1 | 2;
+
 export interface CompiledItemResult {
   instanceId: string;
   name: string;
@@ -32,6 +34,9 @@ export interface CompiledItemResult {
   isHorizontalStep: boolean;
   svgPath: string;
   primitives: GeometryPrimitive[];
+  isGroup?: boolean;
+  groupLevel?: GroupLevel;
+  children?: CompiledItemResult[];
 }
 
 export interface CompiledProfileResult {
@@ -51,6 +56,11 @@ export interface ConstructorElement {
   id: string;
   name: string;
   args: Record<string, ParamExpr | boolean>;
+  isGroup?: boolean;
+  groupLevel?: GroupLevel;
+  label?: string;
+  collapsed?: boolean;
+  children?: ConstructorElement[];
 }
 
 const RAD_TO_DEG = 180 / Math.PI;
@@ -498,49 +508,79 @@ export class DXFBuilder {
     const shape = new Shape(startX, 0);
     const rootScope = { part: partMm };
 
-    const items: CompiledItemResult[] = [];
     const allPrimitives: GeometryPrimitive[] = [];
     let maxX = startX;
     let minX = startX;
 
-    for (const el of elements) {
-      const prevCount = shape.primitives.length;
-      const startPt = { ...shape.lastCoords };
-      this.runNode(shape, el.name, el.args, rootScope, 0);
-      const endPt = { ...shape.lastCoords };
-      const added = shape.primitives.slice(prevCount);
-      allPrimitives.push(...added);
+    const compileList = (list: ConstructorElement[]): CompiledItemResult[] => {
+      const compiledList: CompiledItemResult[] = [];
+      for (const el of list) {
+        const startPt = { ...shape.lastCoords };
 
-      for (const p of added) {
-        maxX = Math.max(maxX, p.start.x, p.end.x);
-        minX = Math.min(minX, p.start.x, p.end.x);
-        if (p.points) {
-          for (const pt of p.points) {
-            maxX = Math.max(maxX, pt.x);
-            minX = Math.min(minX, pt.x);
+        if (el.isGroup && Array.isArray(el.children)) {
+          const prevCount = shape.primitives.length;
+          const compiledChildren = compileList(el.children);
+          const endPt = { ...shape.lastCoords };
+          const added = shape.primitives.slice(prevCount);
+          const deltaX = endPt.x - startPt.x;
+          const deltaY = startPt.y - endPt.y;
+
+          compiledList.push({
+            instanceId: el.id,
+            name: el.label || el.name,
+            start: startPt,
+            end: endPt,
+            deltaX,
+            deltaY,
+            isHorizontalStep: Math.abs(deltaY) < 1e-6 && Math.abs(deltaX) > 1e-6,
+            svgPath: added.map((p) => p.svgPath).join(' '),
+            primitives: added,
+            isGroup: true,
+            groupLevel: el.groupLevel ?? 1,
+            children: compiledChildren,
+          });
+          continue;
+        }
+
+        const prevCount = shape.primitives.length;
+        this.runNode(shape, el.name, el.args, rootScope, 0);
+        const endPt = { ...shape.lastCoords };
+        const added = shape.primitives.slice(prevCount);
+        allPrimitives.push(...added);
+
+        for (const p of added) {
+          maxX = Math.max(maxX, p.start.x, p.end.x);
+          minX = Math.min(minX, p.start.x, p.end.x);
+          if (p.points) {
+            for (const pt of p.points) {
+              maxX = Math.max(maxX, pt.x);
+              minX = Math.min(minX, pt.x);
+            }
+          }
+          if (p.center && p.radius) {
+            maxX = Math.max(maxX, p.start.x, p.end.x);
           }
         }
-        if (p.center && p.radius) {
-          // Approximate bounding X for convex arcs
-          maxX = Math.max(maxX, p.start.x, p.end.x);
-        }
+
+        const deltaX = endPt.x - startPt.x;
+        const deltaY = startPt.y - endPt.y; // Positive downward height
+
+        compiledList.push({
+          instanceId: el.id,
+          name: el.name,
+          start: startPt,
+          end: endPt,
+          deltaX,
+          deltaY,
+          isHorizontalStep: Math.abs(deltaY) < 1e-6 && Math.abs(deltaX) > 1e-6,
+          svgPath: added.map((p) => p.svgPath).join(' '),
+          primitives: added,
+        });
       }
+      return compiledList;
+    };
 
-      const deltaX = endPt.x - startPt.x;
-      const deltaY = startPt.y - endPt.y; // Positive downward height
-
-      items.push({
-        instanceId: el.id,
-        name: el.name,
-        start: startPt,
-        end: endPt,
-        deltaX,
-        deltaY,
-        isHorizontalStep: Math.abs(deltaY) < 1e-6 && Math.abs(deltaX) > 1e-6,
-        svgPath: added.map((p) => p.svgPath).join(' '),
-        primitives: added,
-      });
-    }
+    const items = compileList(elements);
 
     const startPoint = { x: startX, y: 0 };
     const endPoint = { ...shape.lastCoords };

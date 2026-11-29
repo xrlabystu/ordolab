@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
+  BookmarkPlus,
   Braces,
   ChevronDown,
   ChevronsDownUp,
@@ -11,7 +12,6 @@ import {
   Copy,
   Download,
   Expand,
-  FileCode2,
   FolderPlus,
   Grid3x3,
   GripVertical,
@@ -24,10 +24,10 @@ import {
   Sun,
   Trash2,
   UnfoldVertical,
+  Ungroup,
   X,
   ZoomIn,
   ZoomOut,
-  AlertTriangle,
   Check,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -49,7 +49,26 @@ import {
   decodeParam,
   type CompiledItemResult,
   type ConstructorElement,
+  type GroupLevel,
 } from '@/lib/cad-engine';
+import {
+  areAllGroupsCollapsed,
+  countLeafElements,
+  duplicateElementInList,
+  findParentId,
+  flattenCompiledLeaves,
+  GROUP_LEVEL_META,
+  groupSiblingsInTree,
+  hasAnyGroups,
+  moveElementInList,
+  removeElementFromTree,
+  reorderInList,
+  serializeElementsToPartsJson,
+  serializeGroupForLibrary,
+  setAllGroupsCollapsed,
+  ungroupInTree,
+  updateElementInTree,
+} from '@/lib/element-tree';
 
 type UnitMode = 'parts' | 'mm';
 type ViewportTheme = 'light' | 'dark';
@@ -299,7 +318,13 @@ export default function CadDesigner() {
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [groupNameInput, setGroupNameInput] = useState<string>('');
+  const [savedGroupId, setSavedGroupId] = useState<string | null>(null);
+  const [dragOrigin, setDragOrigin] = useState<{
+    parentId: string | null;
+    index: number;
+  } | null>(null);
 
   const [viewportTheme, setViewportTheme] = useState<ViewportTheme>('dark');
   const [isCanvasFullscreen, setIsCanvasFullscreen] = useState<boolean>(false);
@@ -333,7 +358,6 @@ export default function CadDesigner() {
 
   const [exportJsonModalOpen, setExportJsonModalOpen] = useState<boolean>(false);
   const [copiedJson, setCopiedJson] = useState<boolean>(false);
-  const [dwgNotice, setDwgNotice] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState<boolean>(false);
 
   // Compile geometry reactively
@@ -502,8 +526,7 @@ export default function CadDesigner() {
     rawValue: string | boolean
   ) => {
     setElements((prev) =>
-      prev.map((el) => {
-        if (el.id !== id) return el;
+      updateElementInTree(prev, id, (el) => {
         const nextArgs = { ...el.args };
         if (typeof rawValue === 'boolean') {
           nextArgs[key] = rawValue;
@@ -533,39 +556,25 @@ export default function CadDesigner() {
     );
   };
 
-  const moveElement = (index: number, delta: -1 | 1) => {
-    const target = index + delta;
-    if (target < 0 || target >= elements.length) return;
-    setElements((prev) => {
-      const copy = [...prev];
-      const [item] = copy.splice(index, 1);
-      copy.splice(target, 0, item);
-      return copy;
-    });
+  const moveElement = (parentId: string | null, index: number, delta: -1 | 1) => {
+    setElements((prev) => moveElementInList(prev, parentId, index, delta));
   };
 
-  const duplicateElement = (index: number) => {
-    setElements((prev) => {
-      const source = prev[index];
-      if (!source) return prev;
-      const clone: ConstructorElement = {
-        id: makeId(),
-        name: source.name,
-        args: { ...source.args },
-      };
-      const copy = [...prev];
-      copy.splice(index + 1, 0, clone);
-      return copy;
-    });
+  const duplicateElement = (parentId: string | null, index: number) => {
+    setElements((prev) => duplicateElementInList(prev, parentId, index, makeId));
   };
 
   const removeElement = (id: string) => {
-    setElements((prev) => prev.filter((el) => el.id !== id));
+    setElements((prev) => removeElementFromTree(prev, id));
+    setSelectedGroupIds((prev) => prev.filter((item) => item !== id));
     if (selectedId === id) setSelectedId(null);
   };
 
-  const unpackCompositeElement = (index: number) => {
-    const el = elements[index];
+  const unpackCompositeElement = (
+    parentId: string | null,
+    index: number,
+    el: ConstructorElement
+  ) => {
     const node = dataset[el.name];
     if (!node || node.level < 1) return;
 
@@ -608,11 +617,106 @@ export default function CadDesigner() {
     };
 
     const expanded = expandNode(el.name, scale);
-    setElements((prev) => {
-      const copy = [...prev];
-      copy.splice(index, 1, ...expanded);
-      return copy;
+    const replaceInList = (
+      list: ConstructorElement[],
+      targetParentId: string | null
+    ): ConstructorElement[] => {
+      if (targetParentId === null) {
+        const copy = [...list];
+        copy.splice(index, 1, ...expanded);
+        return copy;
+      }
+      return list.map((item) =>
+        item.id === targetParentId && item.isGroup && item.children
+          ? { ...item, children: replaceInList(item.children, null) }
+          : item.isGroup && item.children
+            ? { ...item, children: replaceInList(item.children, targetParentId) }
+            : item
+      );
+    };
+
+    setElements((prev) => replaceInList(prev, parentId));
+  };
+
+  // Grouping controls (Обломы level 0 / Составные узлы level 1 / Конструкции level 2)
+  const toggleSelectForGroup = (id: string) => {
+    setSelectedGroupIds((prev) => {
+      if (prev.includes(id)) {
+        return prev.filter((x) => x !== id);
+      }
+      const clickedParent = findParentId(elements, id);
+      if (prev.length > 0) {
+        const currentParent = findParentId(elements, prev[0]);
+        if (currentParent !== clickedParent) {
+          return [id];
+        }
+      }
+      return [...prev, id];
     });
+  };
+
+  const handleCreateGroup = (level: GroupLevel) => {
+    if (selectedGroupIds.length === 0) return;
+    const parentId = findParentId(elements, selectedGroupIds[0]);
+    if (parentId === undefined) return;
+    const siblingIds = selectedGroupIds.filter(
+      (id) => findParentId(elements, id) === parentId
+    );
+    if (siblingIds.length === 0) return;
+
+    setElements((prev) =>
+      groupSiblingsInTree(
+        prev,
+        parentId,
+        siblingIds,
+        level,
+        groupNameInput,
+        makeId
+      )
+    );
+    setSelectedGroupIds([]);
+    setGroupNameInput('');
+  };
+
+  const handleToggleGroupCollapse = (groupId: string) => {
+    setElements((prev) =>
+      updateElementInTree(prev, groupId, (el) => ({
+        ...el,
+        collapsed: !el.collapsed,
+      }))
+    );
+  };
+
+  const handleRenameGroup = (groupId: string, nextLabel: string) => {
+    setElements((prev) =>
+      updateElementInTree(prev, groupId, (el) => ({
+        ...el,
+        label: nextLabel,
+      }))
+    );
+  };
+
+  const handleChangeGroupLevel = (groupId: string, nextLevel: GroupLevel) => {
+    setElements((prev) =>
+      updateElementInTree(prev, groupId, (el) => ({
+        ...el,
+        groupLevel: nextLevel,
+      }))
+    );
+  };
+
+  const handleUngroup = (groupId: string) => {
+    setElements((prev) => ungroupInTree(prev, groupId));
+    setSelectedGroupIds((prev) => prev.filter((id) => id !== groupId));
+  };
+
+  const handleSaveGroupToLibrary = (group: ConstructorElement) => {
+    const { entries } = serializeGroupForLibrary(group, dataset);
+    setDataset((prev) => ({ ...prev, ...entries }));
+    setSavedGroupId(group.id);
+    setTimeout(() => {
+      setSavedGroupId((curr) => (curr === group.id ? null : curr));
+    }, 1800);
   };
 
   const loadPreset = (preset: typeof PRESET_TUSCAN_PEDESTAL) => {
@@ -620,29 +724,19 @@ export default function CadDesigner() {
     setStartXParts(preset.startXParts);
     setCloseContour(preset.close);
     setElements(preset.elements.map((e) => ({ ...e, id: makeId(), args: { ...e.args } })));
-    setDwgNotice(null);
+    setSelectedGroupIds([]);
   };
 
   // JSON Export payload matching parts.json schema
   const generatedPartsJson = useMemo(() => {
     const cleanKey =
       profileName.trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'custom_profile';
-    const hasComposite = elements.some((e) => (dataset[e.name]?.level ?? 0) >= 1);
-    const maxChildLevel = elements.reduce(
-      (acc, e) => Math.max(acc, dataset[e.name]?.level ?? 0),
-      0
+    const payload = serializeElementsToPartsJson(
+      elements,
+      cleanKey,
+      profileName.trim() || undefined,
+      dataset
     );
-
-    const payload = {
-      [cleanKey]: {
-        level: hasComposite ? maxChildLevel + 1 : 1,
-        args: ['part'],
-        parts: elements.map((el) => ({
-          name: el.name,
-          args: el.args,
-        })),
-      },
-    };
     return JSON.stringify(payload, null, 2);
   }, [dataset, elements, profileName]);
 
@@ -700,7 +794,6 @@ export default function CadDesigner() {
 
   const handleExportDxf = async () => {
     setIsExporting(true);
-    setDwgNotice(null);
     const filename = `${profileName || 'profile'}.dxf`;
     try {
       if (!IS_STATIC_EXPORT) {
@@ -742,49 +835,6 @@ export default function CadDesigner() {
     }
   };
 
-  const handleExportDwg = async () => {
-    setIsExporting(true);
-    setDwgNotice(null);
-    try {
-      if (IS_STATIC_EXPORT) {
-        setDwgNotice(
-          'Конвертация в .DWG недоступна в статической версии на GitHub Pages (требуется сервер с ODA File Converter). Скачайте .DXF-файл — он открывается в AutoCAD и ArchiCAD напрямую.'
-        );
-        return;
-      }
-
-      const res = await fetch('/api/export/dwg', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          elements,
-          dataset,
-          partMm,
-          startXParts,
-          close: closeContour,
-          filename: profileName,
-        }),
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && !contentType.includes('application/json')) {
-        const blob = await res.blob();
-        downloadBlob(blob, `${profileName || 'profile'}.dwg`);
-      } else {
-        const data = await res.json();
-        setDwgNotice(
-          data.message ||
-            'ODA File Converter не подключен. Вы можете скачать .DXF-файл напрямую.'
-        );
-      }
-    } catch {
-      setDwgNotice(
-        'Сервер конвертации DWG недоступен. Вы можете скачать .DXF-файл напрямую.'
-      );
-    } finally {
-      setIsExporting(false);
-    }
-  };
-
   const handleDownloadJsonFile = () => {
     const blob = new Blob([generatedPartsJson], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -810,8 +860,11 @@ export default function CadDesigner() {
   const level0Entries = Object.entries(dataset).filter(
     ([key, node]) => !node.section && node.level === 0 && matchesQuery(key, node.label)
   );
-  const compositeEntries = Object.entries(dataset).filter(
-    ([key, node]) => !node.section && node.level >= 1 && matchesQuery(key, node.label)
+  const level1Entries = Object.entries(dataset).filter(
+    ([key, node]) => !node.section && node.level === 1 && matchesQuery(key, node.label)
+  );
+  const level2Entries = Object.entries(dataset).filter(
+    ([key, node]) => !node.section && node.level >= 2 && matchesQuery(key, node.label)
   );
 
   const customSectionsMap = new Map<string, Array<[string, (typeof dataset)[string]]>>();
@@ -828,7 +881,8 @@ export default function CadDesigner() {
   const allSectionIds = [
     'base',
     'level-0',
-    'level-1+',
+    'level-1',
+    'level-2+',
     ...Array.from(customSectionsMap.keys()).map((name) => `custom:${name}`),
   ];
 
@@ -1100,14 +1154,14 @@ export default function CadDesigner() {
               ))}
             </CollapsibleLibrarySection>
 
-            {/* Composite Nodes level: 1+ */}
+            {/* Composite Nodes level: 1 */}
             <CollapsibleLibrarySection
-              title="Составные узлы (level: 1+)"
-              count={compositeEntries.length}
-              isCollapsed={Boolean(collapsedSections['level-1+'])}
-              onToggle={() => toggleSection('level-1+')}
+              title="Составные узлы (level: 1)"
+              count={level1Entries.length}
+              isCollapsed={Boolean(collapsedSections['level-1'])}
+              onToggle={() => toggleSection('level-1')}
             >
-              {compositeEntries.map(([key, node]) => (
+              {level1Entries.map(([key, node]) => (
                 <div
                   key={key}
                   className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors"
@@ -1124,6 +1178,38 @@ export default function CadDesigner() {
                     type="button"
                     onClick={() => addLibraryNode(key)}
                     className="px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Добавить</span>
+                  </button>
+                </div>
+              ))}
+            </CollapsibleLibrarySection>
+
+            {/* Constructions level: 2+ */}
+            <CollapsibleLibrarySection
+              title="Конструкции (level: 2+)"
+              count={level2Entries.length}
+              isCollapsed={Boolean(collapsedSections['level-2+'])}
+              onToggle={() => toggleSection('level-2+')}
+            >
+              {level2Entries.map(([key, node]) => (
+                <div
+                  key={key}
+                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 truncate">
+                      {node.label || key}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                      level {node.level} · {key}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => addLibraryNode(key)}
+                    className="px-2.5 py-1.5 text-xs font-medium text-violet-800 bg-violet-50 hover:bg-violet-100 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>Добавить</span>
@@ -1177,7 +1263,7 @@ export default function CadDesigner() {
         </aside>
 
         {/* CENTER COLUMN: Profile Builder (Top to Bottom) */}
-        <section className="w-full lg:w-[440px] shrink-0 bg-slate-50 border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col min-h-0">
+        <section className="w-full lg:w-[460px] shrink-0 bg-slate-50 border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col min-h-0">
           {/* Global Drawing Parameters */}
           <div className="p-4 bg-white border-b border-slate-200 space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -1185,7 +1271,7 @@ export default function CadDesigner() {
                 Параметры чертежа (сверху вниз)
               </h2>
               <span className="text-xs font-mono tabular-nums text-slate-500">
-                {elements.length} эл.
+                {countLeafElements(elements)} эл.
               </span>
             </div>
 
@@ -1309,6 +1395,108 @@ export default function CadDesigner() {
                 <span>Замкнуть на X=0</span>
               </label>
             </div>
+
+            {/* Grouping Action Toolbar */}
+            {elements.length > 0 && (
+              <div
+                className={`pt-2.5 border-t border-slate-100 space-y-2 ${
+                  selectedGroupIds.length > 0 ? 'bg-amber-50/60 -mx-4 px-4 pb-2.5 -mb-3 border-t-amber-200' : ''
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium text-slate-700">
+                    {selectedGroupIds.length > 0
+                      ? `Выбрано для объединения: ${selectedGroupIds.length}`
+                      : 'Отметьте элементы, чтобы объединить:'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {hasAnyGroups(elements) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setElements((prev) =>
+                            setAllGroupsCollapsed(prev, !areAllGroupsCollapsed(prev))
+                          )
+                        }
+                        className="text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
+                      >
+                        {areAllGroupsCollapsed(elements)
+                          ? 'Развернуть группы'
+                          : 'Скрыть группы'}
+                      </button>
+                    )}
+                    {selectedGroupIds.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedGroupIds([])}
+                        className="text-slate-500 hover:text-slate-900 cursor-pointer"
+                      >
+                        Снять
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedGroupIds(elements.map((el) => el.id))
+                        }
+                        className="text-amber-700 hover:text-amber-900 font-medium cursor-pointer"
+                      >
+                        Выбрать все
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {selectedGroupIds.length > 0 && (
+                  <input
+                    type="text"
+                    value={groupNameInput}
+                    onChange={(e) => setGroupNameInput(e.target.value)}
+                    placeholder="Название объединения (необязательно)"
+                    className="w-full px-2.5 py-1 text-xs bg-white border border-amber-200 rounded focus:outline-none focus:border-amber-400"
+                  />
+                )}
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      {
+                        level: 0 as GroupLevel,
+                        label: 'Облом (L0)',
+                        activeCls:
+                          'bg-sky-600 text-white hover:bg-sky-700 border-sky-600',
+                      },
+                      {
+                        level: 1 as GroupLevel,
+                        label: 'Узел (L1)',
+                        activeCls:
+                          'bg-amber-600 text-white hover:bg-amber-700 border-amber-600',
+                      },
+                      {
+                        level: 2 as GroupLevel,
+                        label: 'Конструкция (L2)',
+                        activeCls:
+                          'bg-violet-600 text-white hover:bg-violet-700 border-violet-600',
+                      },
+                    ] as const
+                  ).map((btn) => (
+                    <button
+                      key={btn.level}
+                      type="button"
+                      disabled={selectedGroupIds.length === 0}
+                      onClick={() => handleCreateGroup(btn.level)}
+                      className={`py-1 px-2 text-[11px] font-semibold rounded border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                        selectedGroupIds.length > 0
+                          ? btn.activeCls
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      + {btn.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Element Stack */}
@@ -1330,207 +1518,481 @@ export default function CadDesigner() {
                 </button>
               </div>
             ) : (
-              elements.map((el, index) => {
-                const compiledItem: CompiledItemResult | undefined = compiled.items[index];
-                const nodeDef = dataset[el.name];
-                const baseSpec = BASE_PRIMITIVES.find((p) => p.name === el.name);
-                const displayName = nodeDef?.label || baseSpec?.label || el.name;
-                const isComposite = (nodeDef?.level ?? 0) >= 1;
-                const isActive = hoveredId === el.id || selectedId === el.id;
+              (() => {
+                const renderElementNode = (
+                  el: ConstructorElement,
+                  index: number,
+                  parentId: string | null,
+                  siblingsLength: number,
+                  compiledItem: CompiledItemResult | undefined,
+                  depth = 0
+                ): React.ReactNode => {
+                  const isCheckedForGroup = selectedGroupIds.includes(el.id);
+                  const isActive = hoveredId === el.id || selectedId === el.id;
 
-                const x1 = compiledItem ? compiledItem.start.x / partMm : 0;
-                const y1 = compiledItem ? compiledItem.start.y / partMm : 0;
-                const x2 = compiledItem ? compiledItem.end.x / partMm : 0;
-                const y2 = compiledItem ? compiledItem.end.y / partMm : 0;
+                  const x1 = compiledItem ? compiledItem.start.x / partMm : 0;
+                  const y1 = compiledItem ? compiledItem.start.y / partMm : 0;
+                  const x2 = compiledItem ? compiledItem.end.x / partMm : 0;
+                  const y2 = compiledItem ? compiledItem.end.y / partMm : 0;
 
-                return (
-                  <div
-                    key={el.id}
-                    draggable
-                    onDragStart={() => setDragIndex(index)}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={() => {
-                      if (dragIndex === null || dragIndex === index) return;
-                      setElements((prev) => {
-                        const copy = [...prev];
-                        const [moved] = copy.splice(dragIndex, 1);
-                        copy.splice(index, 0, moved);
-                        return copy;
-                      });
-                      setDragIndex(null);
-                    }}
-                    onMouseEnter={() => setHoveredId(el.id)}
-                    onMouseLeave={() => setHoveredId(null)}
-                    onClick={() => setSelectedId(el.id)}
-                    className={`bg-white border rounded-md p-3 transition-colors ${
-                      isActive
-                        ? 'border-amber-500 ring-1 ring-amber-500/30'
-                        : 'border-slate-200 hover:border-slate-300'
-                    }`}
-                  >
-                    {/* Card Header */}
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0 cursor-grab" />
-                        <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
-                          {String(index + 1).padStart(2, '0')}.
-                        </span>
-                        <span className="text-xs font-semibold text-slate-900 truncate">
-                          {displayName}
-                        </span>
-                        {compiledItem?.isHorizontalStep && (
-                          <span className="text-[11px] font-medium text-amber-700 shrink-0">
-                            · уступ
+                  const handleDropOnCard = (e: React.DragEvent) => {
+                    e.stopPropagation();
+                    if (!dragOrigin) return;
+                    if (
+                      dragOrigin.parentId !== parentId ||
+                      dragOrigin.index === index
+                    ) {
+                      setDragOrigin(null);
+                      return;
+                    }
+                    setElements((prev) =>
+                      reorderInList(prev, parentId, dragOrigin.index, index)
+                    );
+                    setDragOrigin(null);
+                  };
+
+                  if (el.isGroup) {
+                    const gLevel: GroupLevel = el.groupLevel ?? 1;
+                    const levelStyles =
+                      gLevel === 0
+                        ? {
+                            card: 'border-sky-300 bg-sky-50/35',
+                            badge: 'bg-sky-100 text-sky-800 border-sky-200',
+                            indent: 'border-sky-300',
+                          }
+                        : gLevel === 1
+                          ? {
+                              card: 'border-amber-300 bg-amber-50/35',
+                              badge: 'bg-amber-100 text-amber-900 border-amber-200',
+                              indent: 'border-amber-300',
+                            }
+                          : {
+                              card: 'border-violet-300 bg-violet-50/35',
+                              badge: 'bg-violet-100 text-violet-900 border-violet-200',
+                              indent: 'border-violet-300',
+                            };
+                    const children = el.children ?? [];
+
+                    return (
+                      <div
+                        key={el.id}
+                        draggable
+                        onDragStart={(e) => {
+                          e.stopPropagation();
+                          setDragOrigin({ parentId, index });
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                        onDrop={handleDropOnCard}
+                        onMouseEnter={(e) => {
+                          e.stopPropagation();
+                          setHoveredId(el.id);
+                        }}
+                        onMouseLeave={(e) => {
+                          e.stopPropagation();
+                          setHoveredId(null);
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedId(el.id);
+                        }}
+                        className={`border rounded-md p-2.5 transition-colors ${
+                          isActive
+                            ? 'ring-2 ring-amber-500/40 border-amber-500 bg-white'
+                            : levelStyles.card
+                        }`}
+                      >
+                        {/* Group Header */}
+                        <div className="flex items-center justify-between gap-1.5 mb-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              checked={isCheckedForGroup}
+                              title="Выбрать объединение"
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => toggleSelectForGroup(el.id)}
+                              className="w-3.5 h-3.5 accent-slate-900 rounded shrink-0 cursor-pointer"
+                            />
+                            <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0 cursor-grab" />
+                            <button
+                              type="button"
+                              title={
+                                el.collapsed
+                                  ? 'Показать элементы объединения'
+                                  : 'Скрыть элементы объединения'
+                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleGroupCollapse(el.id);
+                              }}
+                              className="p-0.5 text-slate-500 hover:text-slate-900 rounded cursor-pointer shrink-0"
+                            >
+                              <ChevronDown
+                                className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                                  el.collapsed ? '-rotate-90' : 'rotate-0'
+                                }`}
+                              />
+                            </button>
+                            <input
+                              type="text"
+                              value={el.label ?? el.name}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) =>
+                                handleRenameGroup(el.id, e.target.value)
+                              }
+                              className="min-w-0 flex-1 px-1.5 py-0.5 text-xs font-semibold text-slate-900 bg-white/75 border border-transparent hover:border-slate-200 focus:border-slate-400 rounded focus:outline-none truncate"
+                            />
+                            <select
+                              value={gLevel}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) =>
+                                handleChangeGroupLevel(
+                                  el.id,
+                                  Number(e.target.value) as GroupLevel
+                                )
+                              }
+                              className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border shrink-0 cursor-pointer focus:outline-none ${levelStyles.badge}`}
+                            >
+                              <option value={0}>Облом L0</option>
+                              <option value={1}>Узел L1</option>
+                              <option value={2}>Констр. L2</option>
+                            </select>
+                          </div>
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              title="Вверх"
+                              disabled={index === 0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                moveElement(parentId, index, -1);
+                              }}
+                              className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30 rounded cursor-pointer"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Вниз"
+                              disabled={index === siblingsLength - 1}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                moveElement(parentId, index, 1);
+                              }}
+                              className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30 rounded cursor-pointer"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Сохранить в библиотеку parts.json"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSaveGroupToLibrary(el);
+                              }}
+                              className="p-1 text-slate-500 hover:text-emerald-700 rounded cursor-pointer"
+                            >
+                              {savedGroupId === el.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <BookmarkPlus className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              title="Дублировать объединение"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                duplicateElement(parentId, index);
+                              }}
+                              className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Разгруппировать (извлечь элементы)"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleUngroup(el.id);
+                              }}
+                              className="p-1 text-amber-700 hover:bg-amber-100 rounded cursor-pointer"
+                            >
+                              <Ungroup className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Удалить объединение"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removeElement(el.id);
+                              }}
+                              className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Group Summary */}
+                        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 px-1">
+                          <span>
+                            {countLeafElements(children)} эл. · ({formatNum(x1)},{' '}
+                            {formatNum(y1)}) → ({formatNum(x2)}, {formatNum(y2)}) п.
                           </span>
+                          <span>
+                            ΔX {formatNum(x2 - x1)} · ∑ΔY {formatNum(y1 - y2)}
+                          </span>
+                        </div>
+
+                        {/* Nested Children */}
+                        {!el.collapsed && (
+                          <div
+                            className={`mt-2.5 pl-2.5 ml-1.5 border-l-2 ${levelStyles.indent} space-y-2`}
+                          >
+                            {children.map((child, childIdx) =>
+                              renderElementNode(
+                                child,
+                                childIdx,
+                                el.id,
+                                children.length,
+                                compiledItem?.children?.[childIdx],
+                                depth + 1
+                              )
+                            )}
+                          </div>
                         )}
                       </div>
+                    );
+                  }
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        {isComposite && (
+                  const nodeDef = dataset[el.name];
+                  const baseSpec = BASE_PRIMITIVES.find((p) => p.name === el.name);
+                  const displayName = nodeDef?.label || baseSpec?.label || el.name;
+                  const isComposite = (nodeDef?.level ?? 0) >= 1;
+
+                  return (
+                    <div
+                      key={el.id}
+                      draggable
+                      onDragStart={(e) => {
+                        e.stopPropagation();
+                        setDragOrigin({ parentId, index });
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onDrop={handleDropOnCard}
+                      onMouseEnter={(e) => {
+                        e.stopPropagation();
+                        setHoveredId(el.id);
+                      }}
+                      onMouseLeave={(e) => {
+                        e.stopPropagation();
+                        setHoveredId(null);
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedId(el.id);
+                      }}
+                      className={`bg-white border rounded-md p-3 transition-colors ${
+                        isActive
+                          ? 'border-amber-500 ring-1 ring-amber-500/30'
+                          : 'border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      {/* Card Header */}
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isCheckedForGroup}
+                            title="Выбрать для объединения"
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => toggleSelectForGroup(el.id)}
+                            className="w-3.5 h-3.5 accent-slate-900 rounded shrink-0 cursor-pointer"
+                          />
+                          <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0 cursor-grab" />
+                          <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
+                            {String(index + 1).padStart(2, '0')}.
+                          </span>
+                          <span className="text-xs font-semibold text-slate-900 truncate">
+                            {displayName}
+                          </span>
+                          {compiledItem?.isHorizontalStep && (
+                            <span className="text-[11px] font-medium text-amber-700 shrink-0">
+                              · уступ
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isComposite && (
+                            <button
+                              type="button"
+                              title="Развернуть узел на обломы"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                unpackCompositeElement(parentId, index, el);
+                              }}
+                              className="p-1 text-amber-700 hover:bg-amber-50 rounded cursor-pointer"
+                            >
+                              <UnfoldVertical className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
-                            title="Развернуть узел на обломы"
+                            title="Вверх"
+                            disabled={index === 0}
                             onClick={(e) => {
                               e.stopPropagation();
-                              unpackCompositeElement(index);
+                              moveElement(parentId, index, -1);
                             }}
-                            className="p-1 text-amber-700 hover:bg-amber-50 rounded cursor-pointer"
+                            className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30 rounded cursor-pointer"
                           >
-                            <UnfoldVertical className="w-3.5 h-3.5" />
+                            <ArrowUp className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          title="Вверх"
-                          disabled={index === 0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            moveElement(index, -1);
-                          }}
-                          className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30 rounded cursor-pointer"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Вниз"
-                          disabled={index === elements.length - 1}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            moveElement(index, 1);
-                          }}
-                          className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30 rounded cursor-pointer"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Дублировать"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            duplicateElement(index);
-                          }}
-                          className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Удалить"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            removeElement(el.id);
-                          }}
-                          className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                          <button
+                            type="button"
+                            title="Вниз"
+                            disabled={index === siblingsLength - 1}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              moveElement(parentId, index, 1);
+                            }}
+                            className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30 rounded cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Дублировать"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              duplicateElement(parentId, index);
+                            }}
+                            className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Удалить"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeElement(el.id);
+                            }}
+                            className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
 
-                    {/* Parameter Inputs */}
-                    <div className="grid grid-cols-2 gap-2">
-                      {Object.entries(el.args).map(([key, val]) => {
-                        if (typeof val === 'boolean' || key === 'left') {
-                          const checked = Boolean(val);
-                          return (
-                            <label
-                              key={key}
-                              className="col-span-1 flex items-center gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded px-2 py-1 cursor-pointer"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) => updateElementArg(el.id, key, e.target.checked)}
-                                className="w-3.5 h-3.5 accent-slate-900"
-                              />
-                              <span className="font-mono text-[11px]">left</span>
-                            </label>
-                          );
-                        }
+                      {/* Parameter Inputs */}
+                      <div className="grid grid-cols-2 gap-2">
+                        {Object.entries(el.args).map(([key, val]) => {
+                          if (typeof val === 'boolean' || key === 'left') {
+                            const checked = Boolean(val);
+                            return (
+                              <label
+                                key={key}
+                                className="col-span-1 flex items-center gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded px-2 py-1 cursor-pointer"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    updateElementArg(el.id, key, e.target.checked)
+                                  }
+                                  className="w-3.5 h-3.5 accent-slate-900"
+                                />
+                                <span className="font-mono text-[11px]">left</span>
+                              </label>
+                            );
+                          }
 
-                        if (key === 'quarter') {
+                          if (key === 'quarter') {
+                            return (
+                              <div key={key} className="flex items-center gap-1.5">
+                                <span className="text-[11px] font-mono text-slate-500 w-14 shrink-0">
+                                  quarter
+                                </span>
+                                <select
+                                  value={Number(val) || 1}
+                                  onChange={(e) =>
+                                    updateElementArg(el.id, key, e.target.value)
+                                  }
+                                  className="flex-1 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded focus:outline-none focus:border-slate-400"
+                                >
+                                  <option value={1}>1 (I)</option>
+                                  <option value={2}>2 (II)</option>
+                                  <option value={3}>3 (III)</option>
+                                  <option value={4}>4 (IV)</option>
+                                </select>
+                              </div>
+                            );
+                          }
+
+                          const isDimensionless = DIMENSIONLESS_KEYS.has(key);
+                          const coeff = getArgMultiplier(val);
+                          const displayedVal = isDimensionless
+                            ? coeff
+                            : unitMode === 'mm'
+                              ? Number((coeff * partMm).toFixed(3))
+                              : Number(coeff.toFixed(4));
+
                           return (
                             <div key={key} className="flex items-center gap-1.5">
-                              <span className="text-[11px] font-mono text-slate-500 w-14 shrink-0">
-                                quarter
+                              <span className="text-[11px] font-mono text-slate-500 w-16 shrink-0 truncate">
+                                {key}
                               </span>
-                              <select
-                                value={Number(val) || 1}
-                                onChange={(e) => updateElementArg(el.id, key, e.target.value)}
-                                className="flex-1 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded focus:outline-none focus:border-slate-400"
-                              >
-                                <option value={1}>1 (I)</option>
-                                <option value={2}>2 (II)</option>
-                                <option value={3}>3 (III)</option>
-                                <option value={4}>4 (IV)</option>
-                              </select>
+                              <div className="flex-1 flex items-center bg-slate-50 border border-slate-200 rounded focus-within:border-slate-400">
+                                <ParamNumberInput
+                                  value={displayedVal}
+                                  onCommit={(raw) => updateElementArg(el.id, key, raw)}
+                                  className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-transparent focus:outline-none"
+                                />
+                                {!isDimensionless && (
+                                  <span className="pr-2 text-[10px] text-slate-400 shrink-0">
+                                    {unitMode === 'mm' ? 'мм' : 'п.'}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           );
-                        }
+                        })}
+                      </div>
 
-                        const isDimensionless = DIMENSIONLESS_KEYS.has(key);
-                        const coeff = getArgMultiplier(val);
-                        const displayedVal = isDimensionless
-                          ? coeff
-                          : unitMode === 'mm'
-                            ? Number((coeff * partMm).toFixed(3))
-                            : Number(coeff.toFixed(4));
-
-                        return (
-                          <div key={key} className="flex items-center gap-1.5">
-                            <span className="text-[11px] font-mono text-slate-500 w-16 shrink-0 truncate">
-                              {key}
-                            </span>
-                            <div className="flex-1 flex items-center bg-slate-50 border border-slate-200 rounded focus-within:border-slate-400">
-                              <ParamNumberInput
-                                value={displayedVal}
-                                onCommit={(raw) => updateElementArg(el.id, key, raw)}
-                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-transparent focus:outline-none"
-                              />
-                              {!isDimensionless && (
-                                <span className="pr-2 text-[10px] text-slate-400 shrink-0">
-                                  {unitMode === 'mm' ? 'мм' : 'п.'}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
+                      {/* Computed Coordinates Row */}
+                      <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500">
+                        <span>
+                          ({formatNum(x1)}, {formatNum(y1)}) → ({formatNum(x2)},{' '}
+                          {formatNum(y2)}) п.
+                        </span>
+                        <span>
+                          ΔX {formatNum(x2 - x1)} · ΔY {formatNum(y1 - y2)}
+                        </span>
+                      </div>
                     </div>
+                  );
+                };
 
-                    {/* Computed Coordinates Row */}
-                    <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500">
-                      <span>
-                        ({formatNum(x1)}, {formatNum(y1)}) → ({formatNum(x2)}, {formatNum(y2)}) п.
-                      </span>
-                      <span>
-                        ΔX {formatNum(x2 - x1)} · ΔY {formatNum(y1 - y2)}
-                      </span>
-                    </div>
-                  </div>
+                return elements.map((el, index) =>
+                  renderElementNode(
+                    el,
+                    index,
+                    null,
+                    elements.length,
+                    compiled.items[index],
+                    0
+                  )
                 );
-              })
+              })()
             )}
           </div>
         </section>
@@ -1628,16 +2090,6 @@ export default function CadDesigner() {
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Скачать .DXF</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleExportDwg}
-                disabled={isExporting || elements.length === 0}
-                className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-amber-100 hover:bg-amber-200 disabled:opacity-40 rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-              >
-                <FileCode2 className="w-3.5 h-3.5" />
-                <span>Скачать .DWG</span>
               </button>
 
               <button
@@ -1775,32 +2227,6 @@ export default function CadDesigner() {
               )}
             </div>
           </div>
-
-          {/* DWG Fallback Alert */}
-          {dwgNotice && (
-            <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-3 text-xs text-amber-900">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>{dwgNotice}</span>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleExportDxf}
-                  className="px-2.5 py-1 font-semibold bg-amber-600 text-white rounded hover:bg-amber-700 cursor-pointer"
-                >
-                  Скачать .DXF
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDwgNotice(null)}
-                  className="p-1 text-amber-700 hover:text-amber-900 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
 
           {/* SVG Drawing Canvas */}
           <div
@@ -1989,81 +2415,90 @@ export default function CadDesigner() {
                   />
                 )}
 
-                {/* Profile Segments per Element */}
-                {compiled.items.map((item) => {
-                  const isHighlighted =
-                    hoveredId === item.instanceId || selectedId === item.instanceId;
+                {/* Profile Segments per Leaf Element (highlights parent group too) */}
+                {(() => {
+                  const leaves = flattenCompiledLeaves(compiled.items);
                   return (
-                    <path
-                      key={item.instanceId}
-                      d={item.svgPath}
-                      fill="none"
-                      stroke={
-                        isHighlighted
-                          ? '#F59E0B'
-                          : isDarkCanvas
-                            ? '#38BDF8'
-                            : '#0F172A'
-                      }
-                      strokeWidth={(isHighlighted ? 3.5 : 2) / zoom}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="cursor-pointer"
-                      onMouseEnter={() => setHoveredId(item.instanceId)}
-                      onMouseLeave={() => setHoveredId(null)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedId(item.instanceId);
-                      }}
-                    />
-                  );
-                })}
+                    <>
+                      {leaves.map(({ leaf, ancestorIds }) => {
+                        const isHighlighted =
+                          hoveredId === leaf.instanceId ||
+                          selectedId === leaf.instanceId ||
+                          ancestorIds.some((gid) => gid === hoveredId || gid === selectedId);
+                        return (
+                          <path
+                            key={leaf.instanceId}
+                            d={leaf.svgPath}
+                            fill="none"
+                            stroke={
+                              isHighlighted
+                                ? '#F59E0B'
+                                : isDarkCanvas
+                                  ? '#38BDF8'
+                                  : '#0F172A'
+                            }
+                            strokeWidth={(isHighlighted ? 3.5 : 2) / zoom}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className="cursor-pointer"
+                            onMouseEnter={() => setHoveredId(leaf.instanceId)}
+                            onMouseLeave={() => setHoveredId(null)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedId(leaf.instanceId);
+                            }}
+                          />
+                        );
+                      })}
 
-                {/* Junction Node Markers */}
-                {compiled.items.map((item, idx) => {
-                  const ptX = item.end.x;
-                  const ptY = -item.end.y;
-                  const isStep = item.isHorizontalStep;
-                  const isLast = idx === compiled.items.length - 1;
-                  return (
-                    <g key={`node-${item.instanceId}`}>
-                      {idx === 0 && (
-                        <circle
-                          cx={item.start.x}
-                          cy={-item.start.y}
-                          r={4.2 / zoom}
-                          fill="#EF4444"
-                          stroke={isDarkCanvas ? '#0B1120' : '#FFFFFF'}
-                          strokeWidth={1.5 / zoom}
-                          onMouseEnter={() =>
-                            setHoveredJunction({
-                              x: item.start.x,
-                              y: item.start.y,
-                              label: `Старт (${formatNum(item.start.x / partMm)}, ${formatNum(item.start.y / partMm)}) п.`,
-                            })
-                          }
-                          onMouseLeave={() => setHoveredJunction(null)}
-                        />
-                      )}
-                      <circle
-                        cx={ptX}
-                        cy={ptY}
-                        r={(isLast ? 4.2 : 3.4) / zoom}
-                        fill={isLast ? '#EF4444' : isStep ? '#F59E0B' : '#22C55E'}
-                        stroke={isDarkCanvas ? '#0B1120' : '#FFFFFF'}
-                        strokeWidth={1.2 / zoom}
-                        onMouseEnter={() =>
-                          setHoveredJunction({
-                            x: item.end.x,
-                            y: item.end.y,
-                            label: `Узел ${idx + 1}: (${formatNum(item.end.x / partMm)}, ${formatNum(item.end.y / partMm)}) п. · ${formatNum(item.end.x)} мм`,
-                          })
-                        }
-                        onMouseLeave={() => setHoveredJunction(null)}
-                      />
-                    </g>
+                      {/* Junction Node Markers */}
+                      {leaves.map(({ leaf }, idx) => {
+                        const ptX = leaf.end.x;
+                        const ptY = -leaf.end.y;
+                        const isStep = leaf.isHorizontalStep;
+                        const isLast = idx === leaves.length - 1;
+                        return (
+                          <g key={`node-${leaf.instanceId}`}>
+                            {idx === 0 && (
+                              <circle
+                                cx={leaf.start.x}
+                                cy={-leaf.start.y}
+                                r={4.2 / zoom}
+                                fill="#EF4444"
+                                stroke={isDarkCanvas ? '#0B1120' : '#FFFFFF'}
+                                strokeWidth={1.5 / zoom}
+                                onMouseEnter={() =>
+                                  setHoveredJunction({
+                                    x: leaf.start.x,
+                                    y: leaf.start.y,
+                                    label: `Старт (${formatNum(leaf.start.x / partMm)}, ${formatNum(leaf.start.y / partMm)}) п.`,
+                                  })
+                                }
+                                onMouseLeave={() => setHoveredJunction(null)}
+                              />
+                            )}
+                            <circle
+                              cx={ptX}
+                              cy={ptY}
+                              r={(isLast ? 4.2 : 3.4) / zoom}
+                              fill={isLast ? '#EF4444' : isStep ? '#F59E0B' : '#22C55E'}
+                              stroke={isDarkCanvas ? '#0B1120' : '#FFFFFF'}
+                              strokeWidth={1.2 / zoom}
+                              onMouseEnter={() =>
+                                setHoveredJunction({
+                                  x: leaf.end.x,
+                                  y: leaf.end.y,
+                                  label: `Узел ${idx + 1}: (${formatNum(leaf.end.x / partMm)}, ${formatNum(leaf.end.y / partMm)}) п. · ${formatNum(leaf.end.x)} мм`,
+                                })
+                              }
+                              onMouseLeave={() => setHoveredJunction(null)}
+                            />
+                          </g>
+                        );
+                      })}
+                    </>
                   );
-                })}
+                })()}
               </g>
             </svg>
 

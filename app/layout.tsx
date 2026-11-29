@@ -1,18 +1,5 @@
 import type { Metadata } from 'next';
-import { Manrope, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
-
-const manrope = Manrope({
-  subsets: ['latin', 'cyrillic'],
-  weight: ['400', '500', '600', '700'],
-  variable: '--font-sans',
-});
-
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ['latin', 'cyrillic'],
-  weight: ['400', '500', '600'],
-  variable: '--font-mono',
-});
 
 export const metadata: Metadata = {
   title: 'ArchOrder CAD — Конструктор архитектурных профилей',
@@ -38,7 +25,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="ru" className={`${manrope.variable} ${jetbrainsMono.variable}`}>
+    <html lang="ru">
       <body
         className="font-sans antialiased bg-slate-50 text-slate-900 selection:bg-amber-200 selection:text-slate-900"
         suppressHydrationWarning

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   ArrowDown,
   ArrowUp,
@@ -992,25 +993,25 @@ export default function CadDesigner() {
           ArchOrder CAD
         </span>
 
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+        <nav className="flex items-center gap-5 text-sm font-medium text-slate-600">
           <button
             type="button"
             onClick={() => loadPreset(PRESET_TUSCAN_PEDESTAL)}
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden md:inline-block hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Пьедестал Тоск.
           </button>
           <button
             type="button"
             onClick={() => loadPreset(PRESET_TUSCAN_CAPITAL)}
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden md:inline-block hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Капитель Тоск.
           </button>
           <button
             type="button"
             onClick={() => loadPreset(PRESET_TUSCAN_ARCHITRAVE)}
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden md:inline-block hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Архитрав
           </button>
@@ -1021,17 +1022,23 @@ export default function CadDesigner() {
               setProfileName('novyy_profil');
               setStartXParts(0);
             }}
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden md:inline-block hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Очистить лист
           </button>
           <button
             type="button"
             onClick={() => setImportModalOpen(true)}
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden md:inline-block hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Вставить JSON
           </button>
+          <Link
+            href="/terms"
+            className="text-amber-700 hover:text-amber-900 transition-colors whitespace-nowrap shrink-0"
+          >
+            Словарь терминов
+          </Link>
         </nav>
 
         <button

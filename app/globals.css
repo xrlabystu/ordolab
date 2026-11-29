@@ -10,3 +10,9 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@layer base {
+  .dark {
+    color-scheme: dark;
+  }
+}

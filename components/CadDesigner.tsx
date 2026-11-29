@@ -21,6 +21,7 @@ import {
   Moon,
   Plus,
   Search,
+  Settings,
   Shrink,
   Sun,
   Trash2,
@@ -75,6 +76,7 @@ import {
   updateElementInTree,
   type InsertPositionMode,
 } from '@/lib/element-tree';
+import UiThemeToggle from '@/components/UiThemeToggle';
 
 type UnitMode = 'parts' | 'mm';
 type ViewportTheme = 'light' | 'dark';
@@ -196,6 +198,52 @@ function formatModulesAndParts(totalParts: number, moduleParts: 12 | 18): string
   return `${m} м. ${formatNum(rem)} п.`;
 }
 
+function lerpHexColor(hexA: string, hexB: string, t: number): string {
+  const clamped = Math.max(0, Math.min(1, t));
+  const parse = (hex: string) => {
+    const h = hex.replace('#', '');
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+    ];
+  };
+  const [r1, g1, b1] = parse(hexA);
+  const [r2, g2, b2] = parse(hexB);
+  const r = Math.round(r1 + (r2 - r1) * clamped);
+  const g = Math.round(g1 + (g2 - g1) * clamped);
+  const b = Math.round(b1 + (b2 - b1) * clamped);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function getGridPalette(isDark: boolean, brightnessPct: number) {
+  const clamped = Math.max(0, Math.min(200, brightnessPct));
+  const opacity = clamped <= 100 ? clamped / 100 : 1;
+  const boost = clamped > 100 ? (clamped - 100) / 100 : 0;
+
+  if (isDark) {
+    return {
+      opacity,
+      minor: lerpHexColor('#152033', '#2D3F5E', boost),
+      major: lerpHexColor('#24344D', '#526D96', boost),
+      superMajor: lerpHexColor('#364B6B', '#84A0C7', boost),
+      baseline: lerpHexColor('#475569', '#94A3B8', boost),
+      label: lerpHexColor('#94A3B8', '#E2E8F0', boost),
+      labelOpacity: clamped === 0 ? 0 : clamped <= 100 ? Math.max(0.2, opacity) : 1,
+    };
+  }
+
+  return {
+    opacity,
+    minor: lerpHexColor('#EEF2F6', '#CBD5E1', boost),
+    major: lerpHexColor('#CBD5E1', '#94A3B8', boost),
+    superMajor: lerpHexColor('#94A3B8', '#475569', boost),
+    baseline: lerpHexColor('#94A3B8', '#334155', boost),
+    label: lerpHexColor('#64748B', '#1E293B', boost),
+    labelOpacity: clamped === 0 ? 0 : clamped <= 100 ? Math.max(0.25, opacity) : 1,
+  };
+}
+
 function parseNumericInput(raw: string): number | null {
   const trimmed = raw.trim().replace(',', '.');
   if (trimmed === '' || trimmed === '-' || trimmed === '.' || trimmed === '-.') {
@@ -268,19 +316,19 @@ function CollapsibleLibrarySection({
         type="button"
         onClick={onToggle}
         aria-expanded={!isCollapsed}
-        className="w-full flex items-center justify-between gap-2 px-1.5 py-1.5 mb-1.5 rounded hover:bg-slate-100 text-left transition-colors cursor-pointer group"
+        className="w-full flex items-center justify-between gap-2 px-1.5 py-1.5 mb-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800/80 text-left transition-colors cursor-pointer group"
       >
         <span className="flex items-center gap-1.5 min-w-0">
           <ChevronDown
-            className={`w-3.5 h-3.5 text-slate-400 group-hover:text-slate-700 shrink-0 transition-transform duration-150 ${
+            className={`w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-slate-700 dark:group-hover:text-slate-300 shrink-0 transition-transform duration-150 ${
               isCollapsed ? '-rotate-90' : 'rotate-0'
             }`}
           />
-          <span className="text-xs font-semibold text-slate-600 group-hover:text-slate-900 truncate">
+          <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-white truncate">
             {title}
           </span>
         </span>
-        <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+        <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
           {count}
         </span>
       </button>
@@ -294,9 +342,9 @@ function CollapsibleLibrarySection({
             transition={{ duration: 0.16, ease: 'easeOut' }}
             className="overflow-hidden"
           >
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-md bg-white">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-md bg-white dark:bg-slate-900">
               {count === 0 ? (
-                <div className="px-3 py-2.5 text-[11px] text-slate-400">
+                <div className="px-3 py-2.5 text-[11px] text-slate-400 dark:text-slate-500">
                   Нет совпадений
                 </div>
               ) : (
@@ -340,6 +388,9 @@ export default function CadDesigner() {
   const [gridUnit, setGridUnit] = useState<GridUnit>('parts');
   const [gridStepMode, setGridStepMode] = useState<GridStepMode>('auto');
   const [gridCustomStep, setGridCustomStep] = useState<number>(1);
+  const [gridBrightness, setGridBrightness] = useState<number>(100);
+  const [canvasSettingsOpen, setCanvasSettingsOpen] = useState<boolean>(false);
+  const canvasSettingsRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({
     w: 1200,
     h: 800,
@@ -441,6 +492,29 @@ export default function CadDesigner() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isCanvasFullscreen, fitToScreen]);
+
+  useEffect(() => {
+    if (!canvasSettingsOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (
+        canvasSettingsRef.current &&
+        !canvasSettingsRef.current.contains(e.target as Node)
+      ) {
+        setCanvasSettingsOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCanvasSettingsOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [canvasSettingsOpen]);
 
   const toggleCanvasFullscreen = () => {
     setIsCanvasFullscreen((prev) => !prev);
@@ -1130,60 +1204,67 @@ export default function CadDesigner() {
   }, [pan.x, pan.y, zoom, viewportSize.w, viewportSize.h, gridConfig]);
 
   const isDarkCanvas = viewportTheme === 'dark';
+  const gridPalette = useMemo(
+    () => getGridPalette(isDarkCanvas, gridBrightness),
+    [isDarkCanvas, gridBrightness]
+  );
   const totalHeightParts = compiled.totalHeight / partMm;
   const maxXParts = compiled.maxX / partMm;
 
   return (
-    <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-hidden">
+    <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-x-hidden">
       {/* Top Bar (3-zone contract) */}
-      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8">
+      <header className="h-14 shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8">
         <Link
           href="/"
-          className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 hover:text-amber-700 transition-colors"
+          className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 hover:text-amber-700 dark:hover:text-amber-400 transition-colors"
         >
           OrdoLab
         </Link>
 
-        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 overflow-x-auto">
+        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400 overflow-x-auto">
           <Link
             href="/about"
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+            className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
           >
             О сервисе
           </Link>
           <Link
             href="/"
-            className="text-slate-900 font-semibold whitespace-nowrap shrink-0"
+            className="text-slate-900 dark:text-slate-100 font-semibold whitespace-nowrap shrink-0"
           >
             Чертеж
           </Link>
           <Link
             href="/terms"
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+            className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
           >
             Словарь терминов
           </Link>
         </nav>
 
-        <button
-          type="button"
-          onClick={handleExportDxf}
-          disabled={isExporting || elements.length === 0}
-          className="px-3.5 sm:px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-md hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5" />
-          <span>Скачать .DXF</span>
-        </button>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <UiThemeToggle />
+          <button
+            type="button"
+            onClick={handleExportDxf}
+            disabled={isExporting || elements.length === 0}
+            className="px-3.5 sm:px-4 py-2 text-xs font-semibold bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 rounded-md hover:bg-slate-800 dark:hover:bg-amber-400 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Скачать .DXF</span>
+          </button>
+        </div>
       </header>
 
       {/* Main 3-Column CAD Workspace */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0">
         {/* LEFT COLUMN: Library (parts.json) */}
-        <aside className="w-full lg:w-[310px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col min-h-0">
-          <div className="p-4 border-b border-slate-200 space-y-3">
+        <aside className="w-full lg:w-[310px] shrink-0 bg-white dark:bg-slate-900 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col min-h-0">
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-slate-500" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Layers className="w-4 h-4 text-slate-500 dark:text-slate-400" />
                 <span>Библиотека parts.json</span>
               </h2>
               <div className="flex items-center gap-2">
@@ -1191,7 +1272,7 @@ export default function CadDesigner() {
                   type="button"
                   onClick={toggleAllSections}
                   title={allSectionsCollapsed ? 'Развернуть все разделы' : 'Свернуть все разделы'}
-                  className="p-1 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+                  className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded transition-colors cursor-pointer"
                 >
                   {allSectionsCollapsed ? (
                     <ChevronsUpDown className="w-3.5 h-3.5" />
@@ -1202,7 +1283,7 @@ export default function CadDesigner() {
                 <button
                   type="button"
                   onClick={() => setImportModalOpen(true)}
-                  className="text-xs font-medium text-amber-700 hover:text-amber-800 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                  className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:text-amber-800 dark:hover:text-amber-300 flex items-center gap-1 whitespace-nowrap cursor-pointer"
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
                   <span>Импорт</span>
@@ -1210,31 +1291,31 @@ export default function CadDesigner() {
               </div>
             </div>
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={librarySearch}
                 onChange={(e) => setLibrarySearch(e.target.value)}
                 placeholder="Поиск облома или узла..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-slate-400"
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 border border-slate-200 dark:border-slate-700 rounded-md focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
               />
             </div>
 
             {/* Insertion Position Selector */}
             <div className="space-y-1.5 pt-1">
-              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
                 <span className="font-medium">Положение нового:</span>
                 {selectedId && (
                   <button
                     type="button"
                     onClick={() => setSelectedId(null)}
-                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                    className="text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                   >
                     Снять выделение
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-4 gap-1 bg-slate-100 p-0.5 rounded-md">
+              <div className="grid grid-cols-4 gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-md">
                 {(
                   [
                     { id: 'top', label: 'Вверх' },
@@ -1249,8 +1330,8 @@ export default function CadDesigner() {
                     onClick={() => setInsertPosition(opt.id)}
                     className={`py-1 px-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                       insertPosition === opt.id
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
                     {opt.label}
@@ -1258,7 +1339,7 @@ export default function CadDesigner() {
                 ))}
               </div>
               {(insertPosition === 'above' || insertPosition === 'below') && (
-                <div className="text-[11px] text-slate-500 truncate">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                   {(() => {
                     const targetEl = findElementById(elements, selectedId);
                     if (!targetEl) {
@@ -1289,20 +1370,20 @@ export default function CadDesigner() {
               {filteredPrimitives.map((prim) => (
                 <div
                   key={prim.name}
-                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors"
+                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 truncate">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {prim.label}
                     </div>
-                    <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                       {prim.args.map((a) => a.key).join(' · ')}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => addBasePrimitive(prim.name)}
-                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>Добавить</span>
@@ -1321,20 +1402,20 @@ export default function CadDesigner() {
               {level0Entries.map(([key, node]) => (
                 <div
                   key={key}
-                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors"
+                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 truncate">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {node.label || key}
                     </div>
-                    <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5">
                       {key} · {node.args.join(', ')}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => addLibraryNode(key)}
-                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>Добавить</span>
@@ -1353,20 +1434,20 @@ export default function CadDesigner() {
               {level1Entries.map(([key, node]) => (
                 <div
                   key={key}
-                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors"
+                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 truncate">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {node.label || key}
                     </div>
-                    <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5">
                       level {node.level} · {key}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => addLibraryNode(key)}
-                    className="px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>Добавить</span>
@@ -1385,20 +1466,20 @@ export default function CadDesigner() {
               {level2Entries.map(([key, node]) => (
                 <div
                   key={key}
-                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors"
+                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 truncate">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {node.label || key}
                     </div>
-                    <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5">
                       level {node.level} · {key}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => addLibraryNode(key)}
-                    className="px-2.5 py-1.5 text-xs font-medium text-violet-800 bg-violet-50 hover:bg-violet-100 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 py-1.5 text-xs font-medium text-violet-800 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/60 hover:bg-violet-100 dark:hover:bg-violet-900/60 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>Добавить</span>
@@ -1421,13 +1502,13 @@ export default function CadDesigner() {
                   {entries.map(([key, node]) => (
                     <div
                       key={key}
-                      className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors"
+                      className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900 truncate">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                           {node.label || key}
                         </div>
-                        <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5">
                           level {node.level} · {key}
                         </div>
                       </div>
@@ -1436,8 +1517,8 @@ export default function CadDesigner() {
                         onClick={() => addLibraryNode(key)}
                         className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer ${
                           node.level >= 1
-                            ? 'text-amber-800 bg-amber-50 hover:bg-amber-100'
-                            : 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+                            ? 'text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60'
+                            : 'text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
                         }`}
                       >
                         <Plus className="w-3 h-3" />
@@ -1452,44 +1533,44 @@ export default function CadDesigner() {
         </aside>
 
         {/* CENTER COLUMN: Profile Builder (Top to Bottom) */}
-        <section className="w-full lg:w-[460px] shrink-0 bg-slate-50 border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col min-h-0">
+        <section className="w-full lg:w-[460px] shrink-0 bg-slate-50 dark:bg-slate-950 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col min-h-0">
           {/* Global Drawing Parameters */}
-          <div className="p-4 bg-white border-b border-slate-200 space-y-3">
+          <div className="p-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Параметры чертежа (сверху вниз)
               </h2>
-              <span className="text-xs font-mono tabular-nums text-slate-500">
+              <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 {countLeafElements(elements)} эл.
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                   Имя узла (для экспорта)
                 </label>
                 <input
                   type="text"
                   value={profileName}
                   onChange={(e) => setProfileName(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-slate-400"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-md focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                 />
               </div>
 
               <div>
                 <div className="flex items-center justify-between gap-1.5 mb-1">
-                  <label className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                  <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap">
                     {scaleSizeTarget === 'part' ? 'Парта (part), мм' : 'Модуль (m), мм'}
                   </label>
-                  <div className="flex bg-slate-100 p-0.5 rounded text-[10px]">
+                  <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded text-[10px]">
                     <button
                       type="button"
                       onClick={() => setScaleSizeTarget('part')}
                       className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
                         scaleSizeTarget === 'part'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-500 hover:text-slate-900'
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                       }`}
                     >
                       Парта
@@ -1499,15 +1580,15 @@ export default function CadDesigner() {
                       onClick={() => setScaleSizeTarget('module')}
                       className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
                         scaleSizeTarget === 'module'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-500 hover:text-slate-900'
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                       }`}
                     >
                       Модуль
                     </button>
                   </div>
                 </div>
-                <div className="flex items-center bg-slate-50 border border-slate-200 rounded-md focus-within:border-slate-400">
+                <div className="flex items-center bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-md focus-within:border-slate-400 dark:focus-within:border-slate-500">
                   <ParamNumberInput
                     value={
                       scaleSizeTarget === 'part'
@@ -1521,13 +1602,13 @@ export default function CadDesigner() {
                         scaleSizeTarget === 'part' ? v : v / moduleParts;
                       setPartMm(Math.max(0.05, nextPartMm));
                     }}
-                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-transparent focus:outline-none"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 bg-transparent focus:outline-none"
                   />
-                  <span className="pr-2.5 text-[11px] text-slate-400 shrink-0">
+                  <span className="pr-2.5 text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
                     мм
                   </span>
                 </div>
-                <div className="mt-1 text-[10px] font-mono tabular-nums text-slate-500">
+                <div className="mt-1 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   {scaleSizeTarget === 'part'
                     ? `1 мод. = ${formatNum(partMm * moduleParts)} мм`
                     : `1 парта = ${formatNum(partMm)} мм`}
@@ -1535,10 +1616,10 @@ export default function CadDesigner() {
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                   Модуль (m)
                 </label>
-                <div className="flex bg-slate-100 p-0.5 rounded-md">
+                <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-md">
                   <button
                     type="button"
                     onClick={() => {
@@ -1551,8 +1632,8 @@ export default function CadDesigner() {
                     }}
                     className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
                       moduleParts === 12
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
                     12 парт
@@ -1569,8 +1650,8 @@ export default function CadDesigner() {
                     }}
                     className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
                       moduleParts === 18
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
                     18 парт
@@ -1579,17 +1660,17 @@ export default function CadDesigner() {
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                   Ввод размеров в
                 </label>
-                <div className="flex bg-slate-100 p-0.5 rounded-md">
+                <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-md">
                   <button
                     type="button"
                     onClick={() => setUnitMode('parts')}
                     className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
                       unitMode === 'parts'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
                     Партах
@@ -1599,8 +1680,8 @@ export default function CadDesigner() {
                     onClick={() => setUnitMode('mm')}
                     className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
                       unitMode === 'mm'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
                     Миллиметрах
@@ -1611,7 +1692,7 @@ export default function CadDesigner() {
 
             <div className="flex items-center justify-between gap-3 pt-1">
               <div className="flex items-center gap-2">
-                <label className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap">
                   Выступ X₀:
                 </label>
                 <ParamNumberInput
@@ -1624,19 +1705,19 @@ export default function CadDesigner() {
                     const v = parseNumericInput(raw) ?? 0;
                     setStartXParts(unitMode === 'mm' ? v / partMm : v);
                   }}
-                  className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded focus:outline-none focus:border-slate-400"
+                  className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                 />
-                <span className="text-[11px] text-slate-500">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
                   {unitMode === 'mm' ? 'мм' : 'п.'}
                 </span>
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={closeContour}
                   onChange={(e) => setCloseContour(e.target.checked)}
-                  className="w-3.5 h-3.5 accent-slate-900 rounded"
+                  className="w-3.5 h-3.5 accent-slate-900 dark:accent-amber-500 rounded"
                 />
                 <span>Замкнуть на X=0</span>
               </label>
@@ -1645,14 +1726,14 @@ export default function CadDesigner() {
             {/* Selection, Batch Delete & Grouping Action Toolbar */}
             {elements.length > 0 && (
               <div
-                className={`pt-2.5 border-t border-slate-100 space-y-2 ${
+                className={`pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2 ${
                   selectedGroupIds.length > 0
-                    ? 'bg-amber-50/60 -mx-4 px-4 pb-2.5 -mb-3 border-t-amber-200'
+                    ? 'bg-amber-50/60 dark:bg-amber-950/25 -mx-4 px-4 pb-2.5 -mb-3 border-t-amber-200 dark:border-t-amber-800/60'
                     : ''
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <span className="font-medium text-slate-700">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">
                     {activeSelectionIds.length > 0
                       ? `Выбрано: ${activeSelectionIds.length}`
                       : 'Ctrl / Shift + клик — выбор'}
@@ -1665,8 +1746,8 @@ export default function CadDesigner() {
                       title="Удалить выбранные элементы (Del)"
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-medium transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                         activeSelectionIds.length > 0
-                          ? 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
-                          : 'bg-slate-50 text-slate-500 border-slate-200'
+                          ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/70 hover:bg-red-100 dark:hover:bg-red-900/60'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-500 border-slate-200 dark:border-slate-700'
                       }`}
                     >
                       <Trash2 className="w-3 h-3" />
@@ -1685,7 +1766,7 @@ export default function CadDesigner() {
                             setAllGroupsCollapsed(prev, !areAllGroupsCollapsed(prev))
                           )
                         }
-                        className="text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
+                        className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 font-medium cursor-pointer"
                       >
                         {areAllGroupsCollapsed(elements)
                           ? 'Развернуть группы'
@@ -1700,7 +1781,7 @@ export default function CadDesigner() {
                           setSelectedId(null);
                           setSelectionAnchorId(null);
                         }}
-                        className="text-slate-500 hover:text-slate-900 cursor-pointer"
+                        className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
                       >
                         Снять
                       </button>
@@ -1710,7 +1791,7 @@ export default function CadDesigner() {
                         onClick={() =>
                           setSelectedGroupIds(elements.map((el) => el.id))
                         }
-                        className="text-amber-700 hover:text-amber-900 font-medium cursor-pointer"
+                        className="text-amber-700 dark:text-amber-400 hover:text-amber-900 dark:hover:text-amber-300 font-medium cursor-pointer"
                       >
                         Выбрать все
                       </button>
@@ -1725,10 +1806,10 @@ export default function CadDesigner() {
                       value={groupNameInput}
                       onChange={(e) => setGroupNameInput(e.target.value)}
                       placeholder="Название объединения (необязательно)"
-                      className="w-full px-2.5 py-1 text-xs bg-white border border-amber-200 rounded focus:outline-none focus:border-amber-400"
+                      className="w-full px-2.5 py-1 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 border border-amber-200 dark:border-amber-700/70 rounded focus:outline-none focus:border-amber-400 dark:focus:border-amber-500"
                     />
                     {!canGroupSelected && (
-                      <p className="text-[11px] text-amber-800">
+                      <p className="text-[11px] text-amber-800 dark:text-amber-300">
                         Для объединения выберите элементы одного уровня вложенности.
                       </p>
                     )}
@@ -1766,7 +1847,7 @@ export default function CadDesigner() {
                       className={`py-1 px-2 text-[11px] font-semibold rounded border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                         canGroupSelected
                           ? btn.activeCls
-                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
                       }`}
                     >
                       + {btn.label}
@@ -1787,17 +1868,17 @@ export default function CadDesigner() {
             className="flex-1 overflow-y-auto p-3 space-y-2.5"
           >
             {elements.length === 0 ? (
-              <div className="bg-white border border-slate-200 rounded-md p-6 text-center space-y-3">
-                <p className="text-sm font-medium text-slate-800">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md p-6 text-center space-y-3">
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
                   Профиль пока пуст
                 </p>
-                <p className="text-xs text-slate-500 leading-relaxed">
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                   Добавьте обломы или примитивы из библиотеки слева в порядке сверху вниз, либо загрузите готовый образец из трактата.
                 </p>
                 <button
                   type="button"
                   onClick={() => loadPreset(PRESET_TUSCAN_PEDESTAL)}
-                  className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-md hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 rounded-md hover:bg-slate-800 dark:hover:bg-amber-400 transition-colors cursor-pointer"
                 >
                   Загрузить Тосканский пьедестал
                 </button>
@@ -1844,20 +1925,20 @@ export default function CadDesigner() {
                     const levelStyles =
                       gLevel === 0
                         ? {
-                            card: 'border-sky-300 bg-sky-50/35',
-                            badge: 'bg-sky-100 text-sky-800 border-sky-200',
-                            indent: 'border-sky-300',
+                            card: 'border-sky-300 dark:border-sky-800/80 bg-sky-50/35 dark:bg-sky-950/25',
+                            badge: 'bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200 border-sky-200 dark:border-sky-700/70',
+                            indent: 'border-sky-300 dark:border-sky-700/70',
                           }
                         : gLevel === 1
                           ? {
-                              card: 'border-amber-300 bg-amber-50/35',
-                              badge: 'bg-amber-100 text-amber-900 border-amber-200',
-                              indent: 'border-amber-300',
+                              card: 'border-amber-300 dark:border-amber-800/80 bg-amber-50/35 dark:bg-amber-950/25',
+                              badge: 'bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 border-amber-200 dark:border-amber-700/70',
+                              indent: 'border-amber-300 dark:border-amber-700/70',
                             }
                           : {
-                              card: 'border-violet-300 bg-violet-50/35',
-                              badge: 'bg-violet-100 text-violet-900 border-violet-200',
-                              indent: 'border-violet-300',
+                              card: 'border-violet-300 dark:border-violet-800/80 bg-violet-50/35 dark:bg-violet-950/25',
+                              badge: 'bg-violet-100 dark:bg-violet-900/60 text-violet-900 dark:text-violet-200 border-violet-200 dark:border-violet-700/70',
+                              indent: 'border-violet-300 dark:border-violet-700/70',
                             };
                     const children = el.children ?? [];
 
@@ -1901,7 +1982,7 @@ export default function CadDesigner() {
                         }}
                         className={`border rounded-md p-2.5 transition-colors ${
                           isActive
-                            ? 'ring-2 ring-amber-500/40 border-amber-500 bg-white'
+                            ? 'ring-2 ring-amber-500/40 border-amber-500 bg-white dark:bg-slate-900'
                             : levelStyles.card
                         }`}
                       >
@@ -1914,9 +1995,9 @@ export default function CadDesigner() {
                               title="Выбрать объединение"
                               onClick={(e) => e.stopPropagation()}
                               onChange={() => toggleSelectForGroup(el.id)}
-                              className="w-3.5 h-3.5 accent-slate-900 rounded shrink-0 cursor-pointer"
+                              className="w-3.5 h-3.5 accent-slate-900 dark:accent-amber-500 rounded shrink-0 cursor-pointer"
                             />
-                            <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0 cursor-grab" />
+                            <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0 cursor-grab" />
                             <button
                               type="button"
                               title={
@@ -1928,7 +2009,7 @@ export default function CadDesigner() {
                                 e.stopPropagation();
                                 handleToggleGroupCollapse(el.id);
                               }}
-                              className="p-0.5 text-slate-500 hover:text-slate-900 rounded cursor-pointer shrink-0"
+                              className="p-0.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded cursor-pointer shrink-0"
                             >
                               <ChevronDown
                                 className={`w-3.5 h-3.5 transition-transform duration-150 ${
@@ -1943,7 +2024,7 @@ export default function CadDesigner() {
                               onChange={(e) =>
                                 handleRenameGroup(el.id, e.target.value)
                               }
-                              className="min-w-0 flex-1 px-1.5 py-0.5 text-xs font-semibold text-slate-900 bg-white/75 border border-transparent hover:border-slate-200 focus:border-slate-400 rounded focus:outline-none truncate"
+                              className="min-w-0 flex-1 px-1.5 py-0.5 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-white/75 dark:bg-slate-900/75 border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-slate-400 dark:focus:border-slate-500 rounded focus:outline-none truncate"
                             />
                             <select
                               value={gLevel}
@@ -1971,7 +2052,7 @@ export default function CadDesigner() {
                                 e.stopPropagation();
                                 moveElement(parentId, index, -1);
                               }}
-                              className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30 rounded cursor-pointer"
+                              className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-30 rounded cursor-pointer"
                             >
                               <ArrowUp className="w-3.5 h-3.5" />
                             </button>
@@ -1983,7 +2064,7 @@ export default function CadDesigner() {
                                 e.stopPropagation();
                                 moveElement(parentId, index, 1);
                               }}
-                              className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30 rounded cursor-pointer"
+                              className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-30 rounded cursor-pointer"
                             >
                               <ArrowDown className="w-3.5 h-3.5" />
                             </button>
@@ -1994,10 +2075,10 @@ export default function CadDesigner() {
                                 e.stopPropagation();
                                 handleSaveGroupToLibrary(el);
                               }}
-                              className="p-1 text-slate-500 hover:text-emerald-700 rounded cursor-pointer"
+                              className="p-1 text-slate-500 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 rounded cursor-pointer"
                             >
                               {savedGroupId === el.id ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                               ) : (
                                 <BookmarkPlus className="w-3.5 h-3.5" />
                               )}
@@ -2009,7 +2090,7 @@ export default function CadDesigner() {
                                 e.stopPropagation();
                                 duplicateElement(parentId, index);
                               }}
-                              className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                              className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded cursor-pointer"
                             >
                               <Copy className="w-3.5 h-3.5" />
                             </button>
@@ -2020,7 +2101,7 @@ export default function CadDesigner() {
                                 e.stopPropagation();
                                 handleUngroup(el.id);
                               }}
-                              className="p-1 text-amber-700 hover:bg-amber-100 rounded cursor-pointer"
+                              className="p-1 text-amber-700 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-950/60 rounded cursor-pointer"
                             >
                               <Ungroup className="w-3.5 h-3.5" />
                             </button>
@@ -2031,7 +2112,7 @@ export default function CadDesigner() {
                                 e.stopPropagation();
                                 removeElement(el.id);
                               }}
-                              className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                              className="p-1 text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400 rounded cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -2039,7 +2120,7 @@ export default function CadDesigner() {
                         </div>
 
                         {/* Group Summary */}
-                        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 px-1">
+                        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400 px-1">
                           <span>
                             {countLeafElements(children)} эл. · ({formatNum(x1)},{' '}
                             {formatNum(y1)}) → ({formatNum(x2)}, {formatNum(y2)}) п.
@@ -2113,10 +2194,10 @@ export default function CadDesigner() {
                           shiftKey: false,
                         });
                       }}
-                      className={`bg-white border rounded-md p-3 transition-colors ${
+                      className={`bg-white dark:bg-slate-900 border rounded-md p-3 transition-colors ${
                         isActive
                           ? 'border-amber-500 ring-1 ring-amber-500/30'
-                          : 'border-slate-200 hover:border-slate-300'
+                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                       }`}
                     >
                       {/* Card Header */}
@@ -2128,17 +2209,17 @@ export default function CadDesigner() {
                             title="Выбрать для объединения"
                             onClick={(e) => e.stopPropagation()}
                             onChange={() => toggleSelectForGroup(el.id)}
-                            className="w-3.5 h-3.5 accent-slate-900 rounded shrink-0 cursor-pointer"
+                            className="w-3.5 h-3.5 accent-slate-900 dark:accent-amber-500 rounded shrink-0 cursor-pointer"
                           />
-                          <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0 cursor-grab" />
-                          <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
+                          <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0 cursor-grab" />
+                          <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
                             {String(index + 1).padStart(2, '0')}.
                           </span>
-                          <span className="text-xs font-semibold text-slate-900 truncate">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                             {displayName}
                           </span>
                           {compiledItem?.isHorizontalStep && (
-                            <span className="text-[11px] font-medium text-amber-700 shrink-0">
+                            <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400 shrink-0">
                               · уступ
                             </span>
                           )}
@@ -2153,7 +2234,7 @@ export default function CadDesigner() {
                                 e.stopPropagation();
                                 unpackCompositeElement(parentId, index, el);
                               }}
-                              className="p-1 text-amber-700 hover:bg-amber-50 rounded cursor-pointer"
+                              className="p-1 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded cursor-pointer"
                             >
                               <UnfoldVertical className="w-3.5 h-3.5" />
                             </button>
@@ -2166,7 +2247,7 @@ export default function CadDesigner() {
                               e.stopPropagation();
                               moveElement(parentId, index, -1);
                             }}
-                            className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30 rounded cursor-pointer"
+                            className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-30 rounded cursor-pointer"
                           >
                             <ArrowUp className="w-3.5 h-3.5" />
                           </button>
@@ -2178,7 +2259,7 @@ export default function CadDesigner() {
                               e.stopPropagation();
                               moveElement(parentId, index, 1);
                             }}
-                            className="p-1 text-slate-500 hover:text-slate-900 disabled:opacity-30 rounded cursor-pointer"
+                            className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-30 rounded cursor-pointer"
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
                           </button>
@@ -2189,7 +2270,7 @@ export default function CadDesigner() {
                               e.stopPropagation();
                               duplicateElement(parentId, index);
                             }}
-                            className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                            className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded cursor-pointer"
                           >
                             <Copy className="w-3.5 h-3.5" />
                           </button>
@@ -2200,7 +2281,7 @@ export default function CadDesigner() {
                               e.stopPropagation();
                               removeElement(el.id);
                             }}
-                            className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                            className="p-1 text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400 rounded cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -2215,7 +2296,7 @@ export default function CadDesigner() {
                             return (
                               <label
                                 key={key}
-                                className="col-span-1 flex items-center gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded px-2 py-1 cursor-pointer"
+                                className="col-span-1 flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 cursor-pointer"
                               >
                                 <input
                                   type="checkbox"
@@ -2223,7 +2304,7 @@ export default function CadDesigner() {
                                   onChange={(e) =>
                                     updateElementArg(el.id, key, e.target.checked)
                                   }
-                                  className="w-3.5 h-3.5 accent-slate-900"
+                                  className="w-3.5 h-3.5 accent-slate-900 dark:accent-amber-500"
                                 />
                                 <span className="font-mono text-[11px]">left</span>
                               </label>
@@ -2233,7 +2314,7 @@ export default function CadDesigner() {
                           if (key === 'quarter') {
                             return (
                               <div key={key} className="flex items-center gap-1.5">
-                                <span className="text-[11px] font-mono text-slate-500 w-14 shrink-0">
+                                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 w-14 shrink-0">
                                   quarter
                                 </span>
                                 <select
@@ -2241,7 +2322,7 @@ export default function CadDesigner() {
                                   onChange={(e) =>
                                     updateElementArg(el.id, key, e.target.value)
                                   }
-                                  className="flex-1 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded focus:outline-none focus:border-slate-400"
+                                  className="flex-1 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                                 >
                                   <option value={1}>1 (I)</option>
                                   <option value={2}>2 (II)</option>
@@ -2264,18 +2345,18 @@ export default function CadDesigner() {
                             <div key={key} className="flex items-center gap-1.5">
                               <span
                                 title={key}
-                                className="text-[11px] font-mono text-slate-500 w-[76px] shrink-0 truncate"
+                                className="text-[11px] font-mono text-slate-500 dark:text-slate-400 w-[76px] shrink-0 truncate"
                               >
                                 {key}
                               </span>
-                              <div className="flex-1 flex items-center bg-slate-50 border border-slate-200 rounded focus-within:border-slate-400">
+                              <div className="flex-1 flex items-center bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded focus-within:border-slate-400 dark:focus-within:border-slate-500">
                                 <ParamNumberInput
                                   value={displayedVal}
                                   onCommit={(raw) => updateElementArg(el.id, key, raw)}
-                                  className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-transparent focus:outline-none"
+                                  className="w-full px-2 py-1 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 bg-transparent focus:outline-none"
                                 />
                                 {!isDimensionless && (
-                                  <span className="pr-2 text-[10px] text-slate-400 shrink-0">
+                                  <span className="pr-2 text-[10px] text-slate-400 dark:text-slate-500 shrink-0">
                                     {unitMode === 'mm' ? 'мм' : 'п.'}
                                   </span>
                                 )}
@@ -2288,7 +2369,7 @@ export default function CadDesigner() {
                       {el.name === 'column' &&
                         compiledItem &&
                         Math.abs(getArgMultiplier(el.args.top_radius) - x1) > 0.005 && (
-                          <div className="mt-2 px-2 py-1.5 bg-amber-50 border border-amber-200 rounded flex items-center justify-between gap-2 text-[11px] text-amber-900">
+                          <div className="mt-2 px-2 py-1.5 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 rounded flex items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-200">
                             <span>
                               На чертеже: {formatNum(x1)} → {formatNum(x2)} п.
                             </span>
@@ -2307,7 +2388,7 @@ export default function CadDesigner() {
                                   }))
                                 );
                               }}
-                              className="font-semibold text-amber-800 hover:text-amber-950 underline cursor-pointer shrink-0"
+                              className="font-semibold text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 underline cursor-pointer shrink-0"
                             >
                               Подогнать
                             </button>
@@ -2315,7 +2396,7 @@ export default function CadDesigner() {
                         )}
 
                       {/* Computed Coordinates Row */}
-                      <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500">
+                      <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                         <span>
                           ({formatNum(x1)}, {formatNum(y1)}) → ({formatNum(x2)},{' '}
                           {formatNum(y2)}) п.
@@ -2347,32 +2428,32 @@ export default function CadDesigner() {
         <main
           className={
             isCanvasFullscreen
-              ? 'fixed inset-0 z-40 bg-white flex flex-col min-w-0'
+              ? 'fixed inset-0 z-40 bg-white dark:bg-slate-950 flex flex-col min-w-0'
               : 'flex-1 flex flex-col min-w-0 min-h-[480px]'
           }
         >
           {/* Viewport Action Header */}
-          <div className="px-4 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="px-4 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
             {/* Control Dimensions */}
             <div className="flex flex-wrap items-center gap-5 text-xs">
               <div>
-                <span className="text-slate-500">Общая высота (∑ΔY): </span>
-                <span className="font-mono font-semibold tabular-nums text-slate-900">
+                <span className="text-slate-500 dark:text-slate-400">Общая высота (∑ΔY): </span>
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                   {formatNum(totalHeightParts)} п.
                 </span>
-                <span className="text-slate-400 mx-1">·</span>
-                <span className="font-mono tabular-nums text-slate-600">
+                <span className="text-slate-400 dark:text-slate-600 mx-1">·</span>
+                <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
                   {formatModulesAndParts(totalHeightParts, moduleParts)} ({formatNum(compiled.totalHeight)} мм)
                 </span>
               </div>
 
               <div>
-                <span className="text-slate-500">Макс. выступ (Xₘₐₓ): </span>
-                <span className="font-mono font-semibold tabular-nums text-slate-900">
+                <span className="text-slate-500 dark:text-slate-400">Макс. выступ (Xₘₐₓ): </span>
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                   {formatNum(maxXParts)} п.
                 </span>
-                <span className="text-slate-400 mx-1">·</span>
-                <span className="font-mono tabular-nums text-slate-600">
+                <span className="text-slate-400 dark:text-slate-600 mx-1">·</span>
+                <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
                   {formatNum(compiled.maxX)} мм
                 </span>
               </div>
@@ -2390,8 +2471,8 @@ export default function CadDesigner() {
                 }
                 className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center gap-1.5 cursor-pointer ${
                   isCanvasFullscreen
-                    ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
-                    : 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+                    ? 'bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 hover:bg-amber-200 dark:hover:bg-amber-900/70'
+                    : 'text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
                 {isCanvasFullscreen ? (
@@ -2412,12 +2493,12 @@ export default function CadDesigner() {
                 onClick={() =>
                   setViewportTheme((t) => (t === 'dark' ? 'light' : 'dark'))
                 }
-                title="Переключить фон чертежа"
-                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors flex items-center gap-1.5 cursor-pointer"
+                title="Переключить фон чертежа (независимо от темы интерфейса)"
+                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 {isDarkCanvas ? (
                   <>
-                    <Sun className="w-3.5 h-3.5" />
+                    <Sun className="w-3.5 h-3.5 text-amber-500" />
                     <span>Светлый лист</span>
                   </>
                 ) : (
@@ -2432,7 +2513,7 @@ export default function CadDesigner() {
                 type="button"
                 onClick={handleExportDxf}
                 disabled={isExporting || elements.length === 0}
-                className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                className="px-3 py-1.5 text-xs font-semibold text-white dark:text-slate-950 bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 disabled:opacity-40 rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Скачать .DXF</span>
@@ -2442,135 +2523,11 @@ export default function CadDesigner() {
                 type="button"
                 onClick={() => setExportJsonModalOpen(true)}
                 disabled={elements.length === 0}
-                className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <Braces className="w-3.5 h-3.5" />
                 <span>Экспорт JSON</span>
               </button>
-            </div>
-          </div>
-
-          {/* Grid Settings & LOD Bar */}
-          <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="flex items-center gap-1.5 font-medium text-slate-600">
-                <Grid3x3 className="w-3.5 h-3.5 text-slate-500" />
-                <span>Сетка:</span>
-              </span>
-
-              <div className="flex bg-slate-200/75 p-0.5 rounded-md">
-                <button
-                  type="button"
-                  onClick={() => handleGridUnitChange('parts')}
-                  className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer ${
-                    gridUnit === 'parts'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Парты
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleGridUnitChange('mm')}
-                  className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer ${
-                    gridUnit === 'mm'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  мм
-                </button>
-              </div>
-
-              <span className="text-slate-300">|</span>
-
-              <span className="text-[11px] font-medium text-slate-600">Шаг:</span>
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setGridStepMode('auto')}
-                  className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
-                    gridStepMode === 'auto'
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
-                  }`}
-                >
-                  Авто (LOD)
-                </button>
-
-                {(gridUnit === 'parts'
-                  ? [
-                      { label: '0.5 п.', value: 0.5 },
-                      { label: '1 п.', value: 1 },
-                      { label: '2 п.', value: 2 },
-                      { label: '6 п.', value: 6 },
-                      { label: `${moduleParts} п. (1 м.)`, value: moduleParts },
-                    ]
-                  : [
-                      { label: '1 мм', value: 1 },
-                      { label: '10 мм', value: 10 },
-                      { label: '1 дм', value: 100 },
-                      { label: '1 м', value: 1000 },
-                    ]
-                ).map((preset) => {
-                  const isActive =
-                    gridStepMode === 'manual' &&
-                    Math.abs(gridCustomStep - preset.value) < 1e-5;
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => {
-                        setGridStepMode('manual');
-                        setGridCustomStep(preset.value);
-                      }}
-                      className={`px-2 py-0.5 text-[11px] font-mono tabular-nums rounded border transition-colors cursor-pointer ${
-                        isActive
-                          ? 'bg-amber-100 text-amber-900 border-amber-300 font-semibold'
-                          : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-
-                <div className="flex items-center bg-white border border-slate-200 rounded focus-within:border-slate-400 ml-0.5">
-                  <ParamNumberInput
-                    value={gridCustomStep}
-                    onCommit={(raw) => {
-                      const v = parseNumericInput(raw);
-                      if (v !== null && v > 0) {
-                        setGridStepMode('manual');
-                        setGridCustomStep(v);
-                      }
-                    }}
-                    className="w-14 px-1.5 py-0.5 text-[11px] font-mono tabular-nums bg-transparent focus:outline-none"
-                  />
-                  <span className="pr-1.5 text-[10px] text-slate-400">
-                    {gridUnit === 'mm' ? 'мм' : 'п.'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-600">
-              <span>
-                Уровень:{' '}
-                <strong className="text-slate-900">{gridConfig.minorTierLabel}</strong> (
-                {gridConfig.minorStepDisplay})
-              </span>
-              <span className="text-slate-400">→</span>
-              <span>
-                <strong className="text-slate-900">{gridConfig.majorTierLabel}</strong> (
-                {gridConfig.majorStepDisplay})
-              </span>
-              {gridConfig.isAutoCoarsened && (
-                <span className="text-amber-700 font-sans font-medium">
-                  · укрупнено при отдалении
-                </span>
-              )}
             </div>
           </div>
 
@@ -2598,94 +2555,106 @@ export default function CadDesigner() {
             >
               <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
                 {/* Minor Coordinate Grid */}
-                {gridBounds.minorXs.map((gx) => {
-                  if (Math.abs(gx) < 1e-5) return null;
-                  return (
-                    <line
-                      key={`min-gx-${gx}`}
-                      x1={gx}
-                      y1={gridBounds.worldTop}
-                      x2={gx}
-                      y2={gridBounds.worldBottom}
-                      stroke={isDarkCanvas ? '#152033' : '#EEF2F6'}
-                      strokeWidth={0.85 / zoom}
-                    />
-                  );
-                })}
-                {gridBounds.minorYs.map((gy) => {
-                  if (Math.abs(gy) < 1e-5) return null;
-                  return (
-                    <line
-                      key={`min-gy-${gy}`}
-                      x1={gridBounds.worldLeft}
-                      y1={gy}
-                      x2={gridBounds.worldRight}
-                      y2={gy}
-                      stroke={isDarkCanvas ? '#152033' : '#EEF2F6'}
-                      strokeWidth={0.85 / zoom}
-                    />
-                  );
-                })}
+                {gridPalette.opacity > 0 &&
+                  gridBounds.minorXs.map((gx) => {
+                    if (Math.abs(gx) < 1e-5) return null;
+                    return (
+                      <line
+                        key={`min-gx-${gx}`}
+                        x1={gx}
+                        y1={gridBounds.worldTop}
+                        x2={gx}
+                        y2={gridBounds.worldBottom}
+                        stroke={gridPalette.minor}
+                        strokeOpacity={gridPalette.opacity}
+                        strokeWidth={0.85 / zoom}
+                      />
+                    );
+                  })}
+                {gridPalette.opacity > 0 &&
+                  gridBounds.minorYs.map((gy) => {
+                    if (Math.abs(gy) < 1e-5) return null;
+                    return (
+                      <line
+                        key={`min-gy-${gy}`}
+                        x1={gridBounds.worldLeft}
+                        y1={gy}
+                        x2={gridBounds.worldRight}
+                        y2={gy}
+                        stroke={gridPalette.minor}
+                        strokeOpacity={gridPalette.opacity}
+                        strokeWidth={0.85 / zoom}
+                      />
+                    );
+                  })}
 
                 {/* Major Coordinate Grid (дм / м / 12-18 парт / модули) */}
-                {gridBounds.majorXs.map((gx) => {
-                  if (Math.abs(gx) < 1e-5) return null;
-                  return (
-                    <line
-                      key={`maj-gx-${gx}`}
-                      x1={gx}
-                      y1={gridBounds.worldTop}
-                      x2={gx}
-                      y2={gridBounds.worldBottom}
-                      stroke={isDarkCanvas ? '#24344D' : '#CBD5E1'}
-                      strokeWidth={1.15 / zoom}
-                    />
-                  );
-                })}
-                {gridBounds.majorYs.map((gy) => {
-                  if (Math.abs(gy) < 1e-5) return null;
-                  return (
-                    <line
-                      key={`maj-gy-${gy}`}
-                      x1={gridBounds.worldLeft}
-                      y1={gy}
-                      x2={gridBounds.worldRight}
-                      y2={gy}
-                      stroke={isDarkCanvas ? '#24344D' : '#CBD5E1'}
-                      strokeWidth={1.15 / zoom}
-                    />
-                  );
-                })}
+                {gridPalette.opacity > 0 &&
+                  gridBounds.majorXs.map((gx) => {
+                    if (Math.abs(gx) < 1e-5) return null;
+                    return (
+                      <line
+                        key={`maj-gx-${gx}`}
+                        x1={gx}
+                        y1={gridBounds.worldTop}
+                        x2={gx}
+                        y2={gridBounds.worldBottom}
+                        stroke={gridPalette.major}
+                        strokeOpacity={gridPalette.opacity}
+                        strokeWidth={1.15 / zoom}
+                      />
+                    );
+                  })}
+                {gridPalette.opacity > 0 &&
+                  gridBounds.majorYs.map((gy) => {
+                    if (Math.abs(gy) < 1e-5) return null;
+                    return (
+                      <line
+                        key={`maj-gy-${gy}`}
+                        x1={gridBounds.worldLeft}
+                        y1={gy}
+                        x2={gridBounds.worldRight}
+                        y2={gy}
+                        stroke={gridPalette.major}
+                        strokeOpacity={gridPalette.opacity}
+                        strokeWidth={1.15 / zoom}
+                      />
+                    );
+                  })}
 
                 {/* Super-Major Structural Landmarks (1 дм / 1 м / 1 модуль) */}
-                {gridBounds.superMajorXs.map((gx) => {
-                  if (Math.abs(gx) < 1e-5) return null;
-                  return (
-                    <line
-                      key={`sup-gx-${gx}`}
-                      x1={gx}
-                      y1={gridBounds.worldTop}
-                      x2={gx}
-                      y2={gridBounds.worldBottom}
-                      stroke={isDarkCanvas ? '#364B6B' : '#94A3B8'}
-                      strokeWidth={1.4 / zoom}
-                    />
-                  );
-                })}
-                {gridBounds.superMajorYs.map((gy) => {
-                  if (Math.abs(gy) < 1e-5) return null;
-                  return (
-                    <line
-                      key={`sup-gy-${gy}`}
-                      x1={gridBounds.worldLeft}
-                      y1={gy}
-                      x2={gridBounds.worldRight}
-                      y2={gy}
-                      stroke={isDarkCanvas ? '#364B6B' : '#94A3B8'}
-                      strokeWidth={1.4 / zoom}
-                    />
-                  );
-                })}
+                {gridPalette.opacity > 0 &&
+                  gridBounds.superMajorXs.map((gx) => {
+                    if (Math.abs(gx) < 1e-5) return null;
+                    return (
+                      <line
+                        key={`sup-gx-${gx}`}
+                        x1={gx}
+                        y1={gridBounds.worldTop}
+                        x2={gx}
+                        y2={gridBounds.worldBottom}
+                        stroke={gridPalette.superMajor}
+                        strokeOpacity={gridPalette.opacity}
+                        strokeWidth={1.4 / zoom}
+                      />
+                    );
+                  })}
+                {gridPalette.opacity > 0 &&
+                  gridBounds.superMajorYs.map((gy) => {
+                    if (Math.abs(gy) < 1e-5) return null;
+                    return (
+                      <line
+                        key={`sup-gy-${gy}`}
+                        x1={gridBounds.worldLeft}
+                        y1={gy}
+                        x2={gridBounds.worldRight}
+                        y2={gy}
+                        stroke={gridPalette.superMajor}
+                        strokeOpacity={gridPalette.opacity}
+                        strokeWidth={1.4 / zoom}
+                      />
+                    );
+                  })}
 
                 {/* Baseline Y = 0 */}
                 <line
@@ -2693,7 +2662,8 @@ export default function CadDesigner() {
                   y1={0}
                   x2={gridBounds.worldRight}
                   y2={0}
-                  stroke={isDarkCanvas ? '#475569' : '#94A3B8'}
+                  stroke={gridPalette.baseline}
+                  strokeOpacity={Math.max(0.35, gridPalette.opacity)}
                   strokeWidth={1.25 / zoom}
                 />
 
@@ -2709,53 +2679,57 @@ export default function CadDesigner() {
                 />
 
                 {/* Grid labels along X and Y in selected unit & LOD */}
-                {gridBounds.majorXs
-                  .filter((_, idx) =>
-                    gridConfig.majorStepMm * zoom < 48 ? idx % 2 === 0 : true
-                  )
-                  .map((gx) => (
-                    <text
-                      key={`tx-${gx}`}
-                      x={gx + 3 / zoom}
-                      y={-5 / zoom}
-                      fill={isDarkCanvas ? '#94A3B8' : '#64748B'}
-                      fontSize={10 / zoom}
-                      fontFamily="monospace"
-                    >
-                      {formatGridAxisLabel(
-                        gx,
-                        gridConfig.majorStepMm,
-                        gridUnit,
-                        partMm,
-                        moduleParts
-                      )}
-                    </text>
-                  ))}
+                {gridPalette.labelOpacity > 0 &&
+                  gridBounds.majorXs
+                    .filter((_, idx) =>
+                      gridConfig.majorStepMm * zoom < 48 ? idx % 2 === 0 : true
+                    )
+                    .map((gx) => (
+                      <text
+                        key={`tx-${gx}`}
+                        x={gx + 3 / zoom}
+                        y={-5 / zoom}
+                        fill={gridPalette.label}
+                        fillOpacity={gridPalette.labelOpacity}
+                        fontSize={10 / zoom}
+                        fontFamily="monospace"
+                      >
+                        {formatGridAxisLabel(
+                          gx,
+                          gridConfig.majorStepMm,
+                          gridUnit,
+                          partMm,
+                          moduleParts
+                        )}
+                      </text>
+                    ))}
 
-                {gridBounds.majorYs
-                  .filter((gy) => Math.abs(gy) > 1e-5)
-                  .filter((_, idx) =>
-                    gridConfig.majorStepMm * zoom < 32 ? idx % 2 === 0 : true
-                  )
-                  .map((gy) => (
-                    <text
-                      key={`ty-${gy}`}
-                      x={-6 / zoom}
-                      y={gy + 3 / zoom}
-                      textAnchor="end"
-                      fill={isDarkCanvas ? '#94A3B8' : '#64748B'}
-                      fontSize={10 / zoom}
-                      fontFamily="monospace"
-                    >
-                      {formatGridAxisLabel(
-                        -gy,
-                        gridConfig.majorStepMm,
-                        gridUnit,
-                        partMm,
-                        moduleParts
-                      )}
-                    </text>
-                  ))}
+                {gridPalette.labelOpacity > 0 &&
+                  gridBounds.majorYs
+                    .filter((gy) => Math.abs(gy) > 1e-5)
+                    .filter((_, idx) =>
+                      gridConfig.majorStepMm * zoom < 32 ? idx % 2 === 0 : true
+                    )
+                    .map((gy) => (
+                      <text
+                        key={`ty-${gy}`}
+                        x={-6 / zoom}
+                        y={gy + 3 / zoom}
+                        textAnchor="end"
+                        fill={gridPalette.label}
+                        fillOpacity={gridPalette.labelOpacity}
+                        fontSize={10 / zoom}
+                        fontFamily="monospace"
+                      >
+                        {formatGridAxisLabel(
+                          -gy,
+                          gridConfig.majorStepMm,
+                          gridUnit,
+                          partMm,
+                          moduleParts
+                        )}
+                      </text>
+                    ))}
 
                 {/* Closed contour helper lines */}
                 {closeContour && compiled.closedSegmentsSvgPath && (
@@ -2882,6 +2856,260 @@ export default function CadDesigner() {
               )}
             </div>
 
+            {/* Canvas Grid Settings ("Настройки") Button & Popover */}
+            <div
+              ref={canvasSettingsRef}
+              className="absolute top-3 right-3 z-20 flex flex-col items-end"
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCanvasSettingsOpen((prev) => !prev);
+                }}
+                className={`px-3 py-1.5 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  canvasSettingsOpen
+                    ? 'bg-amber-500 text-slate-950 border-amber-500 font-semibold'
+                    : isDarkCanvas
+                      ? 'bg-slate-900/95 border-slate-700 text-slate-200 hover:bg-slate-800'
+                      : 'bg-white/95 border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>Настройки</span>
+              </button>
+
+              {canvasSettingsOpen && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={`mt-2 w-[320px] sm:w-[350px] rounded-lg border p-3.5 shadow-xl space-y-3.5 text-xs ${
+                    isDarkCanvas
+                      ? 'bg-slate-900/95 border-slate-700 text-slate-200'
+                      : 'bg-white/95 border-slate-200 text-slate-800'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center justify-between border-b pb-2 ${
+                      isDarkCanvas ? 'border-slate-800' : 'border-slate-200'
+                    }`}
+                  >
+                    <span className="font-semibold flex items-center gap-1.5">
+                      <Grid3x3 className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Настройки сетки чертежа</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCanvasSettingsOpen(false)}
+                      aria-label="Закрыть настройки"
+                      className="p-1 rounded hover:bg-slate-500/20 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Grid Units */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={isDarkCanvas ? 'text-slate-400' : 'text-slate-600'}>
+                      Единицы сетки
+                    </span>
+                    <div
+                      className={`flex p-0.5 rounded-md ${
+                        isDarkCanvas ? 'bg-slate-800' : 'bg-slate-100'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleGridUnitChange('parts')}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                          gridUnit === 'parts'
+                            ? isDarkCanvas
+                              ? 'bg-slate-700 text-white'
+                              : 'bg-white text-slate-900 shadow-xs'
+                            : isDarkCanvas
+                              ? 'text-slate-400 hover:text-slate-200'
+                              : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Парты
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleGridUnitChange('mm')}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                          gridUnit === 'mm'
+                            ? isDarkCanvas
+                              ? 'bg-slate-700 text-white'
+                              : 'bg-white text-slate-900 shadow-xs'
+                            : isDarkCanvas
+                              ? 'text-slate-400 hover:text-slate-200'
+                              : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        мм
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Step & Presets */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className={isDarkCanvas ? 'text-slate-400' : 'text-slate-600'}>
+                        Шаг сетки
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setGridStepMode('auto')}
+                        className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                          gridStepMode === 'auto'
+                            ? 'bg-amber-500 text-slate-950 border-amber-500 font-semibold'
+                            : isDarkCanvas
+                              ? 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-500'
+                              : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        Авто (LOD)
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      {(gridUnit === 'parts'
+                        ? [
+                            { label: '0.5 п.', value: 0.5 },
+                            { label: '1 п.', value: 1 },
+                            { label: '2 п.', value: 2 },
+                            { label: '6 п.', value: 6 },
+                            { label: `${moduleParts} п. (1 м.)`, value: moduleParts },
+                          ]
+                        : [
+                            { label: '1 мм', value: 1 },
+                            { label: '10 мм', value: 10 },
+                            { label: '1 дм', value: 100 },
+                            { label: '1 м', value: 1000 },
+                          ]
+                      ).map((preset) => {
+                        const isActive =
+                          gridStepMode === 'manual' &&
+                          Math.abs(gridCustomStep - preset.value) < 1e-5;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => {
+                              setGridStepMode('manual');
+                              setGridCustomStep(preset.value);
+                            }}
+                            className={`px-2 py-1 text-[11px] font-mono tabular-nums rounded border transition-colors cursor-pointer ${
+                              isActive
+                                ? 'bg-amber-100 text-amber-900 border-amber-300 font-semibold'
+                                : isDarkCanvas
+                                  ? 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-500'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+
+                      <div
+                        className={`flex items-center border rounded focus-within:border-amber-500 ${
+                          isDarkCanvas
+                            ? 'bg-slate-800 border-slate-700'
+                            : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <ParamNumberInput
+                          value={gridCustomStep}
+                          onCommit={(raw) => {
+                            const v = parseNumericInput(raw);
+                            if (v !== null && v > 0) {
+                              setGridStepMode('manual');
+                              setGridCustomStep(v);
+                            }
+                          }}
+                          className="w-14 px-1.5 py-0.5 text-[11px] font-mono tabular-nums bg-transparent focus:outline-none"
+                        />
+                        <span className="pr-1.5 text-[10px] text-slate-400">
+                          {gridUnit === 'mm' ? 'мм' : 'п.'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Coordinate Grid Brightness */}
+                  <div
+                    className={`space-y-1.5 pt-2 border-t ${
+                      isDarkCanvas ? 'border-slate-800' : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className={isDarkCanvas ? 'text-slate-400' : 'text-slate-600'}>
+                        Яркость координатной сетки
+                      </span>
+                      <span className="font-mono tabular-nums text-[11px] font-semibold">
+                        {gridBrightness}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={200}
+                      step={5}
+                      value={gridBrightness}
+                      onChange={(e) => setGridBrightness(Number(e.target.value))}
+                      aria-label="Яркость координатной сетки"
+                      className="w-full accent-amber-500 cursor-pointer"
+                    />
+                    <div className="grid grid-cols-4 gap-1">
+                      {[
+                        { label: 'Скрыть', value: 0 },
+                        { label: 'Тихая', value: 45 },
+                        { label: 'Норма', value: 100 },
+                        { label: 'Яркая', value: 165 },
+                      ].map((preset) => (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() => setGridBrightness(preset.value)}
+                          className={`py-1 text-[11px] rounded border transition-colors cursor-pointer ${
+                            gridBrightness === preset.value
+                              ? 'bg-amber-500 text-slate-950 border-amber-500 font-semibold'
+                              : isDarkCanvas
+                                ? 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-500'
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* LOD Level Summary */}
+                  <div
+                    className={`pt-2 border-t text-[11px] font-mono tabular-nums ${
+                      isDarkCanvas
+                        ? 'border-slate-800 text-slate-400'
+                        : 'border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    <span>
+                      Уровень: <strong>{gridConfig.minorTierLabel}</strong> (
+                      {gridConfig.minorStepDisplay}) →{' '}
+                      <strong>{gridConfig.majorTierLabel}</strong> (
+                      {gridConfig.majorStepDisplay})
+                    </span>
+                    {gridConfig.isAutoCoarsened && (
+                      <div className="text-amber-500 font-sans font-medium mt-0.5">
+                        · укрупнено при отдалении
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Zoom / Fit Controls */}
             <div
               className={`absolute bottom-4 right-4 flex items-center gap-1 p-1 rounded-md border ${
@@ -2937,22 +3165,22 @@ export default function CadDesigner() {
 
       {/* Modal: Import JSON */}
       {importModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-lg w-full max-w-xl p-5 space-y-4 shadow-lg">
+        <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg w-full max-w-xl p-5 space-y-4 shadow-lg">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Импорт узлов в формате parts.json
               </h3>
               <button
                 type="button"
                 onClick={() => setImportModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="p-1 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
               Вставьте JSON-объект с описанием обломов (`level: 0`) или составных узлов (`level: 1+`), чтобы добавить их в левую панель библиотеки.
             </p>
 
@@ -2961,25 +3189,25 @@ export default function CadDesigner() {
               onChange={(e) => setImportText(e.target.value)}
               rows={10}
               placeholder='{"moj_karniz": {"level": 1, "args": ["part"], "parts": [...]}}'
-              className="w-full p-3 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-slate-400"
+              className="w-full p-3 text-xs font-mono bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:border-slate-400 dark:focus:border-slate-600"
             />
 
             {importError && (
-              <p className="text-xs text-red-600 font-medium">{importError}</p>
+              <p className="text-xs text-red-600 dark:text-red-400 font-medium">{importError}</p>
             )}
 
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setImportModalOpen(false)}
-                className="px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer"
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md cursor-pointer"
               >
                 Отмена
               </button>
               <button
                 type="button"
                 onClick={handleImportJson}
-                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 rounded-md cursor-pointer"
               >
                 Добавить в библиотеку
               </button>
@@ -2990,22 +3218,22 @@ export default function CadDesigner() {
 
       {/* Modal: Export JSON */}
       {exportJsonModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-lg w-full max-w-xl p-5 space-y-4 shadow-lg">
+        <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg w-full max-w-xl p-5 space-y-4 shadow-lg">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Экспорт в формат parts.json
               </h3>
               <button
                 type="button"
                 onClick={() => setExportJsonModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="p-1 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <pre className="max-h-96 overflow-auto p-3 text-xs font-mono bg-slate-950 text-slate-100 rounded-md">
+            <pre className="max-h-96 overflow-auto p-3 text-xs font-mono bg-slate-950 text-slate-100 border border-slate-800 rounded-md">
               {generatedPartsJson}
             </pre>
 
@@ -3017,11 +3245,11 @@ export default function CadDesigner() {
                   setCopiedJson(true);
                   setTimeout(() => setCopiedJson(false), 1800);
                 }}
-                className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-md flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md flex items-center gap-1.5 cursor-pointer"
               >
                 {copiedJson ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                     <span>Скопировано</span>
                   </>
                 ) : (
@@ -3034,7 +3262,7 @@ export default function CadDesigner() {
               <button
                 type="button"
                 onClick={handleDownloadJsonFile}
-                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 rounded-md flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Скачать .JSON</span>

@@ -21,6 +21,7 @@ import {
   type TermCategory,
   type TermLang,
 } from '@/lib/terms-glossary';
+import UiThemeToggle from '@/components/UiThemeToggle';
 
 const LANG_ORDER: TermLang[] = ['ru', 'en', 'fr', 'it'];
 
@@ -203,67 +204,70 @@ export default function TermsGlossary() {
   const queryLower = normalizeTermSearch(searchQuery);
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Top Bar (3-zone contract) */}
-      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8">
+      <header className="h-14 shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8">
         <Link
           href="/"
-          className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 hover:text-amber-700 transition-colors"
+          className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 hover:text-amber-700 dark:hover:text-amber-400 transition-colors"
         >
           OrdoLab
         </Link>
 
-        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 overflow-x-auto">
+        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400 overflow-x-auto">
           <Link
             href="/about"
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+            className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
           >
             О сервисе
           </Link>
           <Link
             href="/"
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+            className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
           >
             Чертеж
           </Link>
           <Link
             href="/terms"
-            className="text-slate-900 font-semibold whitespace-nowrap shrink-0"
+            className="text-slate-900 dark:text-slate-100 font-semibold whitespace-nowrap shrink-0"
           >
             Словарь терминов
           </Link>
         </nav>
 
-        <Link
-          href="/"
-          className="px-3.5 sm:px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 flex items-center gap-2"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>{ui.openDesignerCta}</span>
-        </Link>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <UiThemeToggle />
+          <Link
+            href="/"
+            className="px-3.5 sm:px-4 py-2 text-xs font-semibold bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 rounded-md hover:bg-slate-800 dark:hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 flex items-center gap-2"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>{ui.openDesignerCta}</span>
+          </Link>
+        </div>
       </header>
 
       {/* Main Content */}
       <main className="flex-1 max-w-[1360px] w-full mx-auto px-5 py-8 space-y-6">
         {/* Editorial Intro & Language Switcher */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 pb-6 border-b border-slate-200">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 pb-6 border-b border-slate-200 dark:border-slate-800">
           <div className="space-y-2 max-w-2xl">
-            <div className="flex items-center gap-2 text-xs font-medium text-amber-800">
+            <div className="flex items-center gap-2 text-xs font-medium text-amber-800 dark:text-amber-400">
               <BookOpen className="w-3.5 h-3.5" />
               <span>RU · EN · FR · IT</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 text-balance">
               {ui.pageTitle}
             </h1>
-            <p className="text-sm text-slate-600 leading-relaxed">
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
               {ui.pageSubtitle}
             </p>
           </div>
 
-          {/* Language Switcher + Canvas Theme */}
+          {/* Language Switcher + Independent Blueprint Sheet Theme */}
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <div
-              className="flex items-center bg-slate-200/75 p-1 rounded-lg"
+              className="flex items-center bg-slate-200/75 dark:bg-slate-800/90 p-1 rounded-lg"
               role="group"
               aria-label="Язык отображения терминов"
             >
@@ -274,8 +278,8 @@ export default function TermsGlossary() {
                   onClick={() => setLang(code)}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     lang === code
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
                   {ui.langLabels[code]}
@@ -288,13 +292,19 @@ export default function TermsGlossary() {
               onClick={() =>
                 setBlueprintTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))
               }
-              title="Переключить фон чертежей"
-              className="p-2 bg-white border border-slate-200 text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              title="Переключить фон чертежей (независимо от темы интерфейса)"
+              className="px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               {blueprintTheme === 'dark' ? (
-                <Sun className="w-4 h-4" />
+                <>
+                  <Sun className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Светлый лист</span>
+                </>
               ) : (
-                <Moon className="w-4 h-4" />
+                <>
+                  <Moon className="w-3.5 h-3.5" />
+                  <span>Тёмный лист</span>
+                </>
               )}
             </button>
           </div>
@@ -303,20 +313,20 @@ export default function TermsGlossary() {
         {/* Search & Category Controls */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="relative flex-1 max-w-xl">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={ui.searchPlaceholder}
-              className="w-full pl-10 pr-9 py-2.5 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400"
+              className="w-full pl-10 pr-9 py-2.5 text-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:border-slate-400 dark:focus:border-slate-600"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label={ui.clearSearch}
-                className="p-1 text-slate-400 hover:text-slate-700 absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                className="p-1 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -324,7 +334,7 @@ export default function TermsGlossary() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-1 bg-slate-200/75 p-1 rounded-lg overflow-x-auto">
+            <div className="flex items-center gap-1 bg-slate-200/75 dark:bg-slate-800/90 p-1 rounded-lg overflow-x-auto">
               {(
                 [
                   { id: 'all', label: `${ui.allCategories} (${categoryCounts.all})` },
@@ -348,8 +358,8 @@ export default function TermsGlossary() {
                   onClick={() => setCategory(tab.id)}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     category === tab.id
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
                   {tab.label}
@@ -357,7 +367,7 @@ export default function TermsGlossary() {
               ))}
             </div>
 
-            <span className="text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap">
+            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
               {ui.resultsLabel}: {filteredTerms.length}
             </span>
           </div>
@@ -365,16 +375,16 @@ export default function TermsGlossary() {
 
         {/* Terms Grid */}
         {filteredTerms.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-lg p-12 text-center space-y-3">
-            <p className="text-base font-semibold text-slate-900">{ui.emptyTitle}</p>
-            <p className="text-sm text-slate-500 max-w-md mx-auto">{ui.emptyHint}</p>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-12 text-center space-y-3">
+            <p className="text-base font-semibold text-slate-900 dark:text-slate-100">{ui.emptyTitle}</p>
+            <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">{ui.emptyHint}</p>
             <button
               type="button"
               onClick={() => {
                 setSearchQuery('');
                 setCategory('all');
               }}
-              className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-md hover:bg-slate-800 transition-colors cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 rounded-md hover:bg-slate-800 dark:hover:bg-amber-400 transition-colors cursor-pointer"
             >
               {ui.resetFilters}
             </button>
@@ -386,12 +396,12 @@ export default function TermsGlossary() {
               return (
                 <article
                   key={term.id}
-                  className="bg-white border border-slate-200 rounded-lg overflow-hidden flex flex-col"
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col"
                 >
                   {/* Blueprint Fragment Preview */}
                   <div
-                    className={`relative border-b border-slate-200 ${
-                      blueprintTheme === 'dark' ? 'bg-slate-950' : 'bg-slate-100'
+                    className={`relative border-b border-slate-200 dark:border-slate-800 ${
+                      blueprintTheme === 'dark' ? 'bg-[#0B1120]' : 'bg-slate-100'
                     }`}
                   >
                     <TermBlueprintSvg
@@ -416,28 +426,28 @@ export default function TermsGlossary() {
 
                   {/* Card Body */}
                   <div className="p-5 flex-1 flex flex-col gap-3">
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                       <span>{ui.categories[term.category]}</span>
                       {term.datasetKey && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="font-mono text-slate-600">
+                          <span className="font-mono text-slate-600 dark:text-slate-300">
                             {term.datasetKey}
                           </span>
                         </>
                       )}
                     </div>
 
-                    <h2 className="text-lg font-semibold text-slate-900 leading-snug">
+                    <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 leading-snug">
                       {activeLocale.name}
                     </h2>
 
-                    <p className="text-sm text-slate-600 leading-relaxed">
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                       {activeLocale.description}
                     </p>
 
                     {/* 4-Language Equivalents */}
-                    <div className="mt-auto pt-3.5 border-t border-slate-100 space-y-1.5">
+                    <div className="mt-auto pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
                       {LANG_ORDER.map((code) => {
                         const loc = term.locales[code];
                         const isMatchedByQuery =
@@ -455,8 +465,8 @@ export default function TermsGlossary() {
                             <span
                               className={`font-mono uppercase w-6 shrink-0 ${
                                 code === lang
-                                  ? 'text-amber-700 font-semibold'
-                                  : 'text-slate-400'
+                                  ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                                  : 'text-slate-400 dark:text-slate-500'
                               }`}
                             >
                               {code}
@@ -464,15 +474,15 @@ export default function TermsGlossary() {
                             <span
                               className={
                                 isMatchedByQuery
-                                  ? 'text-amber-800 font-semibold'
+                                  ? 'text-amber-800 dark:text-amber-300 font-semibold'
                                   : code === lang
-                                    ? 'text-slate-900 font-medium'
-                                    : 'text-slate-600'
+                                    ? 'text-slate-900 dark:text-slate-100 font-medium'
+                                    : 'text-slate-600 dark:text-slate-300'
                               }
                             >
                               {loc.name}
                               {loc.aliases && loc.aliases.length > 0 && (
-                                <span className="text-slate-400 font-normal">
+                                <span className="text-slate-400 dark:text-slate-500 font-normal">
                                   {' '}
                                   · {loc.aliases.join(', ')}
                                 </span>
@@ -493,16 +503,16 @@ export default function TermsGlossary() {
       {/* Enlarged Blueprint Inspection Modal */}
       {inspectedTerm && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
           onClick={() => setInspectedTerm(null)}
         >
           <div
-            className="bg-white border border-slate-200 rounded-lg max-w-3xl w-full overflow-hidden shadow-xl"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg max-w-3xl w-full overflow-hidden shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
               <div>
-                <div className="flex items-center gap-2 text-xs text-slate-500">
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span>{ui.categories[inspectedTerm.category]}</span>
                   {inspectedTerm.datasetKey && (
                     <>
@@ -513,7 +523,7 @@ export default function TermsGlossary() {
                     </>
                   )}
                 </div>
-                <h3 className="text-lg font-semibold text-slate-900 mt-0.5">
+                <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                   {inspectedTerm.locales[lang].name}
                 </h3>
               </div>
@@ -521,15 +531,15 @@ export default function TermsGlossary() {
                 type="button"
                 onClick={() => setInspectedTerm(null)}
                 aria-label={ui.closeModal}
-                className="p-1.5 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div
-              className={`border-b border-slate-200 ${
-                blueprintTheme === 'dark' ? 'bg-slate-950' : 'bg-slate-100'
+              className={`border-b border-slate-200 dark:border-slate-800 ${
+                blueprintTheme === 'dark' ? 'bg-[#0B1120]' : 'bg-slate-100'
               }`}
             >
               <TermBlueprintSvg
@@ -540,12 +550,12 @@ export default function TermsGlossary() {
             </div>
 
             <div className="p-5 space-y-4">
-              <p className="text-sm text-slate-700 leading-relaxed">
+              <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                 {inspectedTerm.locales[lang].description}
               </p>
 
-              <div className="pt-3 border-t border-slate-100 space-y-2">
-                <h4 className="text-xs font-semibold text-slate-500">
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                   {ui.translationsHeading}
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -554,18 +564,18 @@ export default function TermsGlossary() {
                     return (
                       <div
                         key={code}
-                        className="p-3 rounded-md bg-slate-50 border border-slate-200 space-y-1"
+                        className="p-3 rounded-md bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1"
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-mono font-semibold uppercase text-slate-500">
+                          <span className="font-mono font-semibold uppercase text-slate-500 dark:text-slate-400">
                             {ui.langLabels[code]}
                           </span>
                         </div>
-                        <div className="text-sm font-semibold text-slate-900">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                           {loc.name}
                         </div>
                         {loc.aliases && loc.aliases.length > 0 && (
-                          <div className="text-xs text-slate-500">
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
                             {loc.aliases.join(' · ')}
                           </div>
                         )}

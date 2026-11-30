@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
   BookOpen,
@@ -164,11 +165,27 @@ function TermBlueprintSvg({
 }
 
 export default function TermsGlossary() {
+  const searchParams = useSearchParams();
+  const targetTermId = searchParams.get('term');
+
   const [lang, setLang] = useState<TermLang>('ru');
   const [category, setCategory] = useState<'all' | TermCategory>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [blueprintTheme, setBlueprintTheme] = useState<'dark' | 'light'>('dark');
   const [inspectedTerm, setInspectedTerm] = useState<ArchitecturalTerm | null>(null);
+
+  useEffect(() => {
+    if (!targetTermId) return;
+    const match = ARCHITECTURAL_TERMS.find((t) => t.id === targetTermId);
+    if (!match) return;
+    const timer = setTimeout(() => {
+      const el = document.getElementById(`term-${match.id}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [targetTermId]);
 
   const ui = TERM_UI_COPY[lang];
 
@@ -399,10 +416,16 @@ export default function TermsGlossary() {
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
             {filteredTerms.map((term) => {
               const activeLocale = term.locales[lang];
+              const isLinkedTarget = targetTermId === term.id;
               return (
                 <article
                   key={term.id}
-                  className="bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-800 rounded-lg overflow-hidden flex flex-col"
+                  id={`term-${term.id}`}
+                  className={`scroll-mt-20 bg-white dark:bg-neutral-900 border rounded-lg overflow-hidden flex flex-col transition-shadow ${
+                    isLinkedTarget
+                      ? 'border-amber-500 ring-2 ring-amber-500/40 shadow-md'
+                      : 'border-slate-200 dark:border-neutral-800'
+                  }`}
                 >
                   {/* Blueprint Fragment Preview */}
                   <div

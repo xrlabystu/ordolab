@@ -1206,3 +1206,56 @@ export function termMatchesQuery(term: ArchitecturalTerm, query: string): boolea
 
   return false;
 }
+
+const DATASET_KEY_TO_TERM = new Map<string, ArchitecturalTerm>();
+for (const term of ARCHITECTURAL_TERMS) {
+  if (term.datasetKey) {
+    DATASET_KEY_TO_TERM.set(term.datasetKey, term);
+  }
+}
+
+const EXTRA_ELEMENT_TO_TERM_ID: Record<string, string> = {
+  column: 'column_shaft',
+  tuskanskiy_pyedestal_karniz: 'cornice',
+};
+
+export function findGlossaryTermForElement(
+  elementName: string,
+  elementLabel?: string
+): ArchitecturalTerm | undefined {
+  const byKey = DATASET_KEY_TO_TERM.get(elementName);
+  if (byKey) return byKey;
+
+  const extraId = EXTRA_ELEMENT_TO_TERM_ID[elementName];
+  if (extraId) {
+    const found = ARCHITECTURAL_TERMS.find((t) => t.id === extraId);
+    if (found) return found;
+  }
+
+  if (elementLabel) {
+    const normLabel = normalizeTermSearch(
+      elementLabel.replace(/\s*\([^)]*\)\s*/g, ' ').trim()
+    );
+    if (normLabel) {
+      for (const term of ARCHITECTURAL_TERMS) {
+        const ruFull = normalizeTermSearch(term.locales.ru.name);
+        const ruBase = normalizeTermSearch(
+          term.locales.ru.name.replace(/\s*\([^)]*\)\s*/g, ' ').trim()
+        );
+        if (normLabel === ruFull || normLabel === ruBase) {
+          return term;
+        }
+        if (
+          term.locales.ru.aliases?.some(
+            (alias) => normalizeTermSearch(alias) === normLabel
+          )
+        ) {
+          return term;
+        }
+      }
+    }
+  }
+
+  return undefined;
+}
+

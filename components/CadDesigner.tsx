@@ -79,6 +79,10 @@ import {
   useCadSession,
   type DrawingSnapshot,
 } from '@/components/CadSessionProvider';
+import {
+  findGlossaryTermForElement,
+  type ArchitecturalTerm,
+} from '@/lib/terms-glossary';
 import UiThemeToggle from '@/components/UiThemeToggle';
 
 const MAX_HISTORY_STEPS = 100;
@@ -500,6 +504,12 @@ export default function CadDesigner() {
     x: number;
     y: number;
     label: string;
+  } | null>(null);
+  const [termTooltip, setTermTooltip] = useState<{
+    term: ArchitecturalTerm;
+    left: number;
+    top: number;
+    placeAbove: boolean;
   } | null>(null);
 
   // Modals & notices
@@ -1549,6 +1559,49 @@ export default function CadDesigner() {
   const totalHeightParts = compiled.totalHeight / partMm;
   const maxXParts = compiled.maxX / partMm;
 
+  const showTermTooltip = (
+    term: ArchitecturalTerm,
+    anchorEl: HTMLElement
+  ) => {
+    const rect = anchorEl.getBoundingClientRect();
+    const tooltipWidth = 280;
+    const left = Math.max(
+      12,
+      Math.min(
+        window.innerWidth - tooltipWidth - 12,
+        rect.left + rect.width / 2 - tooltipWidth / 2
+      )
+    );
+    const placeAbove = rect.bottom + 150 > window.innerHeight;
+    setTermTooltip({
+      term,
+      left,
+      top: placeAbove ? rect.top - 8 : rect.bottom + 8,
+      placeAbove,
+    });
+  };
+
+  const renderTermInfoLink = (term: ArchitecturalTerm | undefined) => {
+    if (!term) return null;
+    return (
+      <Link
+        href={`/terms?term=${encodeURIComponent(term.id)}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          setTermTooltip(null);
+        }}
+        onMouseEnter={(e) => showTermTooltip(term, e.currentTarget)}
+        onMouseLeave={() => setTermTooltip(null)}
+        onFocus={(e) => showTermTooltip(term, e.currentTarget)}
+        onBlur={() => setTermTooltip(null)}
+        aria-label={`${term.locales.ru.name}: ${term.locales.ru.description}`}
+        className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-slate-300 dark:border-neutral-600 text-[9px] font-serif italic font-bold leading-none text-slate-500 dark:text-neutral-400 hover:border-amber-500 dark:hover:border-amber-400 hover:text-amber-700 dark:hover:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/60 transition-colors shrink-0"
+      >
+        i
+      </Link>
+    );
+  };
+
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100 overflow-x-hidden">
       {/* Top Bar (3-zone contract) */}
@@ -1712,7 +1765,10 @@ export default function CadDesigner() {
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3 space-y-4">
+          <div
+            onScroll={() => setTermTooltip(null)}
+            className="flex-1 overflow-y-auto p-3 space-y-4"
+          >
             {/* Base Primitives */}
             <CollapsibleLibrarySection
               title="Примитивы"
@@ -1726,8 +1782,13 @@ export default function CadDesigner() {
                   className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-neutral-800/60 transition-colors"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
-                      {prim.label}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
+                        {prim.label}
+                      </div>
+                      {renderTermInfoLink(
+                        findGlossaryTermForElement(prim.name, prim.label)
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-neutral-400 truncate mt-0.5">
                       {prim.args.map((a) => a.key).join(' · ')}
@@ -1759,8 +1820,13 @@ export default function CadDesigner() {
                   className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-neutral-800/60 transition-colors"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
-                      {node.label || key}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
+                        {node.label || key}
+                      </div>
+                      {renderTermInfoLink(
+                        findGlossaryTermForElement(key, node.label)
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
                       {key} · {node.args.join(', ')}
@@ -1792,8 +1858,13 @@ export default function CadDesigner() {
                   className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-neutral-800/60 transition-colors"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
-                      {node.label || key}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
+                        {node.label || key}
+                      </div>
+                      {renderTermInfoLink(
+                        findGlossaryTermForElement(key, node.label)
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
                       level {node.level} · {key}
@@ -1825,8 +1896,13 @@ export default function CadDesigner() {
                   className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-neutral-800/60 transition-colors"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
-                      {node.label || key}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
+                        {node.label || key}
+                      </div>
+                      {renderTermInfoLink(
+                        findGlossaryTermForElement(key, node.label)
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
                       level {node.level} · {key}
@@ -1862,8 +1938,13 @@ export default function CadDesigner() {
                       className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-neutral-800/60 transition-colors"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
-                          {node.label || key}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
+                            {node.label || key}
+                          </div>
+                          {renderTermInfoLink(
+                            findGlossaryTermForElement(key, node.label)
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
                           level {node.level} · {key}
@@ -2270,6 +2351,7 @@ export default function CadDesigner() {
           {/* Element Stack */}
           <div
             ref={elementStackRef}
+            onScroll={() => setTermTooltip(null)}
             onClick={() => {
               setSelectedId(null);
               setSelectionAnchorId(null);
@@ -2386,7 +2468,7 @@ export default function CadDesigner() {
                           const shiftKey = e.shiftKey;
                           if (
                             (ctrlOrMeta || shiftKey) &&
-                            !(e.target as HTMLElement).closest('input, select, button')
+                            !(e.target as HTMLElement).closest('input, select, button, a')
                           ) {
                             e.preventDefault();
                             handleElementClick(el.id, { ctrlOrMeta, shiftKey });
@@ -2439,6 +2521,9 @@ export default function CadDesigner() {
                               }
                               className="min-w-0 flex-1 px-1.5 py-0.5 text-xs font-semibold text-slate-900 dark:text-neutral-100 bg-white/75 dark:bg-neutral-900/75 border border-transparent hover:border-slate-200 dark:hover:border-neutral-700 focus:border-slate-400 dark:focus:border-neutral-500 rounded focus:outline-none truncate"
                             />
+                            {renderTermInfoLink(
+                              findGlossaryTermForElement(el.name, el.label)
+                            )}
                             <select
                               value={gLevel}
                               onClick={(e) => e.stopPropagation()}
@@ -2612,7 +2697,7 @@ export default function CadDesigner() {
                         const shiftKey = e.shiftKey;
                         if (
                           (ctrlOrMeta || shiftKey) &&
-                          !(e.target as HTMLElement).closest('input, select, button')
+                          !(e.target as HTMLElement).closest('input, select, button, a')
                         ) {
                           e.preventDefault();
                           handleElementClick(el.id, { ctrlOrMeta, shiftKey });
@@ -2647,6 +2732,9 @@ export default function CadDesigner() {
                           <span className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
                             {displayName}
                           </span>
+                          {renderTermInfoLink(
+                            findGlossaryTermForElement(el.name, displayName)
+                          )}
                           {compiledItem?.isHorizontalStep && (
                             <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400 shrink-0">
                               · уступ
@@ -3779,6 +3867,29 @@ export default function CadDesigner() {
                 <span>Скачать .JSON</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Glossary Definition Tooltip */}
+      {termTooltip && (
+        <div
+          role="tooltip"
+          style={{
+            left: `${termTooltip.left}px`,
+            top: `${termTooltip.top}px`,
+            transform: termTooltip.placeAbove ? 'translateY(-100%)' : undefined,
+          }}
+          className="fixed z-50 w-[280px] pointer-events-none bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 rounded-md shadow-lg p-2.5 space-y-1 text-left"
+        >
+          <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+            {termTooltip.term.locales.ru.name}
+          </div>
+          <p className="text-[11px] leading-relaxed text-slate-600 dark:text-neutral-300">
+            {termTooltip.term.locales.ru.description}
+          </p>
+          <div className="text-[10px] font-medium text-amber-700 dark:text-amber-400 pt-0.5">
+            Нажмите, чтобы открыть в словаре →
           </div>
         </div>
       )}

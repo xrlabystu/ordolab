@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import TermsGlossary from '@/components/TermsGlossary';
 
 export const metadata = {
@@ -7,5 +8,9 @@ export const metadata = {
 };
 
 export default function TermsPage() {
-  return <TermsGlossary />;
+  return (
+    <Suspense fallback={null}>
+      <TermsGlossary />
+    </Suspense>
+  );
 }

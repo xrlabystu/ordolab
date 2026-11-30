@@ -62,9 +62,15 @@ export default function AboutPage() {
       <header className="h-14 shrink-0 bg-white dark:bg-neutral-900 border-b border-slate-200 dark:border-neutral-800 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8">
         <Link
           href="/"
-          className="text-base font-bold tracking-tight text-slate-900 dark:text-neutral-100 whitespace-nowrap shrink-0 hover:text-amber-700 dark:hover:text-neutral-300 transition-colors"
+          className="inline-flex items-center gap-1.5 text-base font-bold tracking-tight text-slate-900 dark:text-neutral-100 whitespace-nowrap shrink-0 hover:text-amber-700 dark:hover:text-neutral-300 transition-colors"
         >
-          OrdoLab
+          <span>OrdoLab</span>
+          <span
+            title="Бета-версия сервиса"
+            className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider leading-none rounded border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300"
+          >
+            beta
+          </span>
         </Link>
 
         <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 dark:text-neutral-400 overflow-x-auto">
@@ -346,7 +352,12 @@ export default function AboutPage() {
 
       <footer className="border-t border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-5 py-5">
         <div className="max-w-[1200px] mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-neutral-400">
-          <span className="font-semibold text-slate-800 dark:text-neutral-200">OrdoLab</span>
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-neutral-200">
+            <span>OrdoLab</span>
+            <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider leading-none rounded border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+              beta
+            </span>
+          </span>
           <div className="flex items-center gap-5">
             <Link href="/about" className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors">
               О сервисе

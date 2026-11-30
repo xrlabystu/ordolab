@@ -1555,9 +1555,15 @@ export default function CadDesigner() {
       <header className="h-14 shrink-0 bg-white dark:bg-neutral-900 border-b border-slate-200 dark:border-neutral-800 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8">
         <Link
           href="/"
-          className="text-base font-bold tracking-tight text-slate-900 dark:text-neutral-50 whitespace-nowrap shrink-0 hover:text-amber-700 dark:hover:text-neutral-300 transition-colors"
+          className="inline-flex items-center gap-1.5 text-base font-bold tracking-tight text-slate-900 dark:text-neutral-50 whitespace-nowrap shrink-0 hover:text-amber-700 dark:hover:text-neutral-300 transition-colors"
         >
-          OrdoLab
+          <span>OrdoLab</span>
+          <span
+            title="Бета-версия сервиса"
+            className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider leading-none rounded border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300"
+          >
+            beta
+          </span>
         </Link>
 
         <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 dark:text-neutral-400 overflow-x-auto">
@@ -1729,11 +1735,12 @@ export default function CadDesigner() {
                   </div>
                   <button
                     type="button"
+                    title="Добавить"
+                    aria-label="Добавить"
                     onClick={() => addBasePrimitive(prim.name)}
-                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+                    className="p-1.5 text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded transition-colors shrink-0 flex items-center justify-center cursor-pointer"
                   >
-                    <Plus className="w-3 h-3" />
-                    <span>Добавить</span>
+                    <Plus className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
@@ -1761,11 +1768,12 @@ export default function CadDesigner() {
                   </div>
                   <button
                     type="button"
+                    title="Добавить"
+                    aria-label="Добавить"
                     onClick={() => addLibraryNode(key)}
-                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+                    className="p-1.5 text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded transition-colors shrink-0 flex items-center justify-center cursor-pointer"
                   >
-                    <Plus className="w-3 h-3" />
-                    <span>Добавить</span>
+                    <Plus className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
@@ -1793,11 +1801,12 @@ export default function CadDesigner() {
                   </div>
                   <button
                     type="button"
+                    title="Добавить"
+                    aria-label="Добавить"
                     onClick={() => addLibraryNode(key)}
-                    className="px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+                    className="p-1.5 text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded transition-colors shrink-0 flex items-center justify-center cursor-pointer"
                   >
-                    <Plus className="w-3 h-3" />
-                    <span>Добавить</span>
+                    <Plus className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
@@ -1825,11 +1834,12 @@ export default function CadDesigner() {
                   </div>
                   <button
                     type="button"
+                    title="Добавить"
+                    aria-label="Добавить"
                     onClick={() => addLibraryNode(key)}
-                    className="px-2.5 py-1.5 text-xs font-medium text-violet-800 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/60 hover:bg-violet-100 dark:hover:bg-violet-900/60 rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+                    className="p-1.5 text-violet-800 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/60 hover:bg-violet-100 dark:hover:bg-violet-900/60 rounded transition-colors shrink-0 flex items-center justify-center cursor-pointer"
                   >
-                    <Plus className="w-3 h-3" />
-                    <span>Добавить</span>
+                    <Plus className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
@@ -1861,15 +1871,16 @@ export default function CadDesigner() {
                       </div>
                       <button
                         type="button"
+                        title="Добавить"
+                        aria-label="Добавить"
                         onClick={() => addLibraryNode(key)}
-                        className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer ${
+                        className={`p-1.5 rounded transition-colors shrink-0 flex items-center justify-center cursor-pointer ${
                           node.level >= 1
                             ? 'text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60'
                             : 'text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700'
                         }`}
                       >
-                        <Plus className="w-3 h-3" />
-                        <span>Добавить</span>
+                        <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   ))}

@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import CadSessionProvider from '@/components/CadSessionProvider';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -34,10 +35,10 @@ export default function RootLayout({
         />
       </head>
       <body
-        className="font-sans antialiased bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 selection:bg-amber-200 dark:selection:bg-amber-500/30 selection:text-slate-900 dark:selection:text-amber-100"
+        className="font-sans antialiased bg-slate-50 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100 selection:bg-amber-200 dark:selection:bg-neutral-700 selection:text-slate-900 dark:selection:text-neutral-50"
         suppressHydrationWarning
       >
-        {children}
+        <CadSessionProvider>{children}</CadSessionProvider>
       </body>
     </html>
   );

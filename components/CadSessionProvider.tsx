@@ -1,0 +1,205 @@
+'use client';
+
+import React, { createContext, useContext, useMemo, useState } from 'react';
+import type { ConstructorElement } from '@/lib/cad-engine';
+import type { InsertPositionMode } from '@/lib/element-tree';
+import type { GridStepMode, GridUnit } from '@/lib/grid';
+import { DEFAULT_PARTS_DATASET, type PartsDataset } from '@/lib/parts-library';
+
+export type UnitMode = 'parts' | 'mm';
+export type ViewportTheme = 'light' | 'dark';
+
+export interface DrawingSnapshot {
+  elements: ConstructorElement[];
+  profileName: string;
+  partMm: number;
+  moduleParts: 12 | 18;
+  startXParts: number;
+  closeContour: boolean;
+}
+
+export interface DrawingHistoryState {
+  past: DrawingSnapshot[];
+  present: DrawingSnapshot;
+  future: DrawingSnapshot[];
+  lastEditMeta: { key: string; time: number } | null;
+}
+
+export const PRESET_TUSCAN_PEDESTAL: {
+  name: string;
+  startXParts: number;
+  close: boolean;
+  elements: ConstructorElement[];
+} = {
+  name: 'tuskanskiy_pyedestal',
+  startXParts: 20.5,
+  close: true,
+  elements: [
+    { id: 'el-1', name: 'polochka', args: { length: ['part', '*', 2] } },
+    { id: 'el-2', name: 'line', args: { width: ['part', '*', -0.5], height: 0 } },
+    {
+      id: 'el-3',
+      name: 'kabluchok',
+      args: { width: ['part', '*', 3], height: ['part', '*', 4] },
+    },
+    { id: 'el-4', name: 'line', args: { width: ['part', '*', -0.5], height: 0 } },
+    { id: 'el-5', name: 'polochka', args: { length: ['part', '*', 42] } },
+    { id: 'el-6', name: 'vikruzhka_bottom', args: { height: ['part', '*', 2] } },
+    { id: 'el-7', name: 'polochka', args: { length: ['part', '*', 1] } },
+    { id: 'el-8', name: 'line', args: { width: ['part', '*', 2], height: 0 } },
+    { id: 'el-9', name: 'polochka', args: { length: ['part', '*', 5] } },
+  ],
+};
+
+interface CadSessionContextValue {
+  dataset: PartsDataset;
+  setDataset: React.Dispatch<React.SetStateAction<PartsDataset>>;
+  history: DrawingHistoryState;
+  setHistory: React.Dispatch<React.SetStateAction<DrawingHistoryState>>;
+  scaleSizeTarget: 'part' | 'module';
+  setScaleSizeTarget: React.Dispatch<React.SetStateAction<'part' | 'module'>>;
+  unitMode: UnitMode;
+  setUnitMode: React.Dispatch<React.SetStateAction<UnitMode>>;
+  librarySearch: string;
+  setLibrarySearch: React.Dispatch<React.SetStateAction<string>>;
+  collapsedSections: Record<string, boolean>;
+  setCollapsedSections: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+  selectedId: string | null;
+  setSelectedId: React.Dispatch<React.SetStateAction<string | null>>;
+  selectionAnchorId: string | null;
+  setSelectionAnchorId: React.Dispatch<React.SetStateAction<string | null>>;
+  insertPosition: InsertPositionMode;
+  setInsertPosition: React.Dispatch<React.SetStateAction<InsertPositionMode>>;
+  selectedGroupIds: string[];
+  setSelectedGroupIds: React.Dispatch<React.SetStateAction<string[]>>;
+  viewportTheme: ViewportTheme;
+  setViewportTheme: React.Dispatch<React.SetStateAction<ViewportTheme>>;
+  gridUnit: GridUnit;
+  setGridUnit: React.Dispatch<React.SetStateAction<GridUnit>>;
+  gridStepMode: GridStepMode;
+  setGridStepMode: React.Dispatch<React.SetStateAction<GridStepMode>>;
+  gridCustomStep: number;
+  setGridCustomStep: React.Dispatch<React.SetStateAction<number>>;
+  gridBrightness: number;
+  setGridBrightness: React.Dispatch<React.SetStateAction<number>>;
+  zoom: number;
+  setZoom: React.Dispatch<React.SetStateAction<number>>;
+  pan: { x: number; y: number };
+  setPan: React.Dispatch<React.SetStateAction<{ x: number; y: number }>>;
+  hasInitialFit: boolean;
+  setHasInitialFit: React.Dispatch<React.SetStateAction<boolean>>;
+}
+
+const CadSessionContext = createContext<CadSessionContextValue | null>(null);
+
+export default function CadSessionProvider({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  const [dataset, setDataset] = useState<PartsDataset>(DEFAULT_PARTS_DATASET);
+  const [history, setHistory] = useState<DrawingHistoryState>(() => ({
+    past: [],
+    present: {
+      elements: PRESET_TUSCAN_PEDESTAL.elements,
+      profileName: PRESET_TUSCAN_PEDESTAL.name,
+      partMm: 10,
+      moduleParts: 12,
+      startXParts: PRESET_TUSCAN_PEDESTAL.startXParts,
+      closeContour: PRESET_TUSCAN_PEDESTAL.close,
+    },
+    future: [],
+    lastEditMeta: null,
+  }));
+  const [scaleSizeTarget, setScaleSizeTarget] = useState<'part' | 'module'>('part');
+  const [unitMode, setUnitMode] = useState<UnitMode>('parts');
+  const [librarySearch, setLibrarySearch] = useState<string>('');
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
+  const [insertPosition, setInsertPosition] = useState<InsertPositionMode>('bottom');
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [viewportTheme, setViewportTheme] = useState<ViewportTheme>('dark');
+  const [gridUnit, setGridUnit] = useState<GridUnit>('parts');
+  const [gridStepMode, setGridStepMode] = useState<GridStepMode>('auto');
+  const [gridCustomStep, setGridCustomStep] = useState<number>(1);
+  const [gridBrightness, setGridBrightness] = useState<number>(100);
+  const [zoom, setZoom] = useState<number>(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [hasInitialFit, setHasInitialFit] = useState<boolean>(false);
+
+  const value = useMemo<CadSessionContextValue>(
+    () => ({
+      dataset,
+      setDataset,
+      history,
+      setHistory,
+      scaleSizeTarget,
+      setScaleSizeTarget,
+      unitMode,
+      setUnitMode,
+      librarySearch,
+      setLibrarySearch,
+      collapsedSections,
+      setCollapsedSections,
+      selectedId,
+      setSelectedId,
+      selectionAnchorId,
+      setSelectionAnchorId,
+      insertPosition,
+      setInsertPosition,
+      selectedGroupIds,
+      setSelectedGroupIds,
+      viewportTheme,
+      setViewportTheme,
+      gridUnit,
+      setGridUnit,
+      gridStepMode,
+      setGridStepMode,
+      gridCustomStep,
+      setGridCustomStep,
+      gridBrightness,
+      setGridBrightness,
+      zoom,
+      setZoom,
+      pan,
+      setPan,
+      hasInitialFit,
+      setHasInitialFit,
+    }),
+    [
+      dataset,
+      history,
+      scaleSizeTarget,
+      unitMode,
+      librarySearch,
+      collapsedSections,
+      selectedId,
+      selectionAnchorId,
+      insertPosition,
+      selectedGroupIds,
+      viewportTheme,
+      gridUnit,
+      gridStepMode,
+      gridCustomStep,
+      gridBrightness,
+      zoom,
+      pan,
+      hasInitialFit,
+    ]
+  );
+
+  return (
+    <CadSessionContext.Provider value={value}>
+      {children}
+    </CadSessionContext.Provider>
+  );
+}
+
+export function useCadSession(): CadSessionContextValue {
+  const ctx = useContext(CadSessionContext);
+  if (!ctx) {
+    throw new Error('useCadSession must be used within CadSessionProvider');
+  }
+  return ctx;
+}

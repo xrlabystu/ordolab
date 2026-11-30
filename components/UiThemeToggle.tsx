@@ -60,11 +60,11 @@ export default function UiThemeToggle({ className = '' }: { className?: string }
           ? 'Переключить интерфейс на светлую тему'
           : 'Переключить интерфейс на тёмную тему'
       }
-      className={`px-3 py-1.5 sm:py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${className}`}
+      className={`px-3 py-1.5 sm:py-2 text-xs font-medium text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 border border-slate-200 dark:border-neutral-700 rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${className}`}
     >
       {isDark ? (
         <>
-          <Sun className="w-3.5 h-3.5 text-amber-400" />
+          <Sun className="w-3.5 h-3.5 text-neutral-300" />
           <span className="hidden sm:inline">Светлая тема</span>
         </>
       ) : (

@@ -1652,7 +1652,7 @@ export default function CadDesigner() {
           <div className="flex-1 overflow-y-auto p-3 space-y-4">
             {/* Base Primitives */}
             <CollapsibleLibrarySection
-              title="Базовые операции"
+              title="Примитивы"
               count={filteredPrimitives.length}
               isCollapsed={Boolean(collapsedSections.base)}
               onToggle={() => toggleSection('base')}
@@ -1684,7 +1684,7 @@ export default function CadDesigner() {
 
             {/* Level 0 Moldings */}
             <CollapsibleLibrarySection
-              title="Обломы (level: 0)"
+              title="Базовые элементы (level: 0)"
               count={level0Entries.length}
               isCollapsed={Boolean(collapsedSections['level-0'])}
               onToggle={() => toggleSection('level-0')}
@@ -1716,7 +1716,7 @@ export default function CadDesigner() {
 
             {/* Composite Nodes level: 1 */}
             <CollapsibleLibrarySection
-              title="Составные узлы (level: 1)"
+              title="Обломы (level: 1)"
               count={level1Entries.length}
               isCollapsed={Boolean(collapsedSections['level-1'])}
               onToggle={() => toggleSection('level-1')}
@@ -1748,7 +1748,7 @@ export default function CadDesigner() {
 
             {/* Constructions level: 2+ */}
             <CollapsibleLibrarySection
-              title="Конструкции (level: 2+)"
+              title="Конструкции (level: 2)"
               count={level2Entries.length}
               isCollapsed={Boolean(collapsedSections['level-2+'])}
               onToggle={() => toggleSection('level-2+')}

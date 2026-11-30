@@ -10,14 +10,14 @@ export const GROUP_LEVEL_META: Record<
   { title: string; shortLabel: string; badge: string; defaultPrefix: string }
 > = {
   0: {
-    title: 'Облом',
-    shortLabel: 'Облом',
+    title: 'Базовый элемент',
+    shortLabel: 'Баз. элемент',
     badge: 'level: 0',
     defaultPrefix: 'oblom',
   },
   1: {
-    title: 'Составной узел',
-    shortLabel: 'Узел',
+    title: 'Облом',
+    shortLabel: 'Облом',
     badge: 'level: 1',
     defaultPrefix: 'uzel',
   },

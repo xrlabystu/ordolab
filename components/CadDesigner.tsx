@@ -13,6 +13,7 @@ import {
   Copy,
   Download,
   Expand,
+  FoldVertical,
   FolderPlus,
   Grid3x3,
   GripVertical,
@@ -1062,74 +1063,70 @@ export default function CadDesigner() {
     }
   };
 
-  const unpackCompositeElement = (
-    parentId: string | null,
-    index: number,
-    el: ConstructorElement
-  ) => {
+  const expandCompositeElement = (el: ConstructorElement) => {
     const node = dataset[el.name];
     if (!node || node.level < 1) return;
 
-    // Scale sub-parts by the element's part argument if present
-    const scale = el.args.part !== undefined ? getArgMultiplier(el.args.part) : 1;
+    const evalScope: Record<string, number | boolean> = { part: 1 };
+    for (const [k, v] of Object.entries(el.args)) {
+      if (typeof v === 'boolean') {
+        evalScope[k] = v;
+      } else {
+        evalScope[k] = decodeParam(v, { part: 1 });
+      }
+    }
 
-    const expandNode = (
-      nodeName: string,
-      currentScale: number,
-      depth = 0
-    ): ConstructorElement[] => {
-      if (depth > 8) return [];
-      const def = dataset[nodeName];
-      if (!def) {
-        return [{ id: makeId(), name: nodeName, args: {} }];
-      }
-      if (def.level === 0) {
-        return [{ id: makeId(), name: nodeName, args: {} }];
-      }
-      const out: ConstructorElement[] = [];
-      for (const sub of def.parts) {
-        const subDef = dataset[sub.name];
-        if (subDef && subDef.level >= 1) {
-          const childPartScale =
-            sub.args.part !== undefined ? getArgMultiplier(sub.args.part) : 1;
-          out.push(...expandNode(sub.name, currentScale * childPartScale, depth + 1));
+    const expandedChildren: ConstructorElement[] = node.parts.map((sub) => {
+      const scaledArgs: Record<string, ParamExpr | boolean> = {};
+      for (const [k, v] of Object.entries(sub.args)) {
+        if (typeof v === 'boolean') {
+          scaledArgs[k] = v;
+        } else if (
+          typeof v === 'string' &&
+          v in evalScope &&
+          typeof evalScope[v] === 'boolean'
+        ) {
+          scaledArgs[k] = evalScope[v];
+        } else if (DIMENSIONLESS_KEYS.has(k)) {
+          scaledArgs[k] =
+            typeof v === 'string' && v in el.args
+              ? el.args[v]
+              : decodeParam(v, evalScope);
         } else {
-          const scaledArgs: Record<string, ParamExpr | boolean> = {};
-          for (const [k, v] of Object.entries(sub.args)) {
-            if (typeof v === 'boolean' || DIMENSIONLESS_KEYS.has(k)) {
-              scaledArgs[k] = v;
-            } else {
-              scaledArgs[k] = makePartExpr(getArgMultiplier(v) * currentScale);
-            }
-          }
-          out.push({ id: makeId(), name: sub.name, args: scaledArgs });
+          scaledArgs[k] = makePartExpr(decodeParam(v, evalScope));
         }
       }
-      return out;
-    };
-
-    const expanded = expandNode(el.name, scale);
-    const replaceInList = (
-      list: ConstructorElement[],
-      targetParentId: string | null
-    ): ConstructorElement[] => {
-      if (targetParentId === null) {
-        const copy = [...list];
-        copy.splice(index, 1, ...expanded);
-        return copy;
+      const subDef = dataset[sub.name];
+      if (
+        subDef &&
+        subDef.level >= 1 &&
+        scaledArgs.part === undefined &&
+        subDef.args.includes('part')
+      ) {
+        scaledArgs.part = makePartExpr(
+          typeof evalScope.part === 'number' ? evalScope.part : 1
+        );
       }
-      return list.map((item) =>
-        item.id === targetParentId && item.isGroup && item.children
-          ? { ...item, children: replaceInList(item.children, null) }
-          : item.isGroup && item.children
-            ? { ...item, children: replaceInList(item.children, targetParentId) }
-            : item
-      );
-    };
+      return {
+        id: makeId(),
+        name: sub.name,
+        args: scaledArgs,
+      };
+    });
+
+    const targetGroupLevel: GroupLevel =
+      node.level >= 2 ? 2 : node.level === 1 ? 1 : 0;
 
     commitDrawingChange((curr) => ({
       ...curr,
-      elements: replaceInList(curr.elements, parentId),
+      elements: updateElementInTree(curr.elements, el.id, (target) => ({
+        ...target,
+        isGroup: true,
+        groupLevel: targetGroupLevel,
+        label: target.label || node.label || target.name,
+        collapsed: false,
+        children: expandedChildren,
+      })),
     }));
   };
 
@@ -2130,24 +2127,24 @@ export default function CadDesigner() {
                   </>
                 )}
 
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   {(
                     [
                       {
                         level: 0 as GroupLevel,
-                        label: 'Облом (L0)',
+                        label: 'Базовый элемент (level: 0)',
                         activeCls:
                           'bg-sky-600 text-white hover:bg-sky-700 border-sky-600',
                       },
                       {
                         level: 1 as GroupLevel,
-                        label: 'Узел (L1)',
+                        label: 'Облом (level: 1)',
                         activeCls:
                           'bg-amber-600 text-white hover:bg-amber-700 border-amber-600',
                       },
                       {
                         level: 2 as GroupLevel,
-                        label: 'Конструкция (L2)',
+                        label: 'Конструкция (level: 2)',
                         activeCls:
                           'bg-violet-600 text-white hover:bg-violet-700 border-violet-600',
                       },
@@ -2158,13 +2155,13 @@ export default function CadDesigner() {
                       type="button"
                       disabled={!canGroupSelected}
                       onClick={() => handleCreateGroup(btn.level)}
-                      className={`py-1 px-2 text-[11px] font-semibold rounded border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      className={`py-1 px-2 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                         canGroupSelected
                           ? btn.activeCls
                           : 'bg-slate-50 dark:bg-neutral-800 text-slate-600 dark:text-neutral-400 border-slate-200 dark:border-neutral-700'
                       }`}
                     >
-                      + {btn.label}
+                      +{btn.label}
                     </button>
                   ))}
                 </div>
@@ -2322,11 +2319,7 @@ export default function CadDesigner() {
                             <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-neutral-500 shrink-0 cursor-grab" />
                             <button
                               type="button"
-                              title={
-                                el.collapsed
-                                  ? 'Показать элементы объединения'
-                                  : 'Скрыть элементы объединения'
-                              }
+                              title="Развернуть/свернуть"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleToggleGroupCollapse(el.id);
@@ -2359,13 +2352,28 @@ export default function CadDesigner() {
                               }
                               className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border shrink-0 cursor-pointer focus:outline-none ${levelStyles.badge}`}
                             >
-                              <option value={0}>Облом L0</option>
-                              <option value={1}>Узел L1</option>
-                              <option value={2}>Констр. L2</option>
+                              <option value={0}>Баз. эл. (L0)</option>
+                              <option value={1}>Облом (L1)</option>
+                              <option value={2}>Констр. (L2)</option>
                             </select>
                           </div>
 
                           <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              title="Развернуть/свернуть"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleGroupCollapse(el.id);
+                              }}
+                              className="p-1 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded cursor-pointer"
+                            >
+                              {el.collapsed ? (
+                                <UnfoldVertical className="w-3.5 h-3.5" />
+                              ) : (
+                                <FoldVertical className="w-3.5 h-3.5" />
+                              )}
+                            </button>
                             <button
                               type="button"
                               title="Вверх"
@@ -2552,10 +2560,10 @@ export default function CadDesigner() {
                           {isComposite && (
                             <button
                               type="button"
-                              title="Развернуть узел на обломы"
+                              title="Развернуть/свернуть"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                unpackCompositeElement(parentId, index, el);
+                                expandCompositeElement(el);
                               }}
                               className="p-1 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded cursor-pointer"
                             >

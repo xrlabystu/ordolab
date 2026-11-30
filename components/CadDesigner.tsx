@@ -407,6 +407,10 @@ export default function CadDesigner() {
     setPan,
     hasInitialFit,
     setHasInitialFit,
+    leftColWidth,
+    setLeftColWidth,
+    centerColWidth,
+    setCenterColWidth,
   } = useCadSession();
 
   const { elements, profileName, partMm, moduleParts, startXParts, closeContour } =
@@ -477,6 +481,8 @@ export default function CadDesigner() {
   const [isCanvasFullscreen, setIsCanvasFullscreen] = useState<boolean>(false);
   const [canvasSettingsOpen, setCanvasSettingsOpen] = useState<boolean>(false);
   const canvasSettingsRef = useRef<HTMLDivElement | null>(null);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const [activeResizer, setActiveResizer] = useState<'left' | 'center' | null>(null);
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({
     w: 1200,
     h: 800,
@@ -610,6 +616,51 @@ export default function CadDesigner() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isCanvasFullscreen, fitToScreen]);
+
+  const startColumnResize = (which: 'left' | 'center', e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const initialLeft = leftColWidth;
+    const initialCenter = centerColWidth;
+    const workspaceWidth =
+      workspaceRef.current?.getBoundingClientRect().width ?? window.innerWidth;
+    const minCanvasWidth = 280;
+
+    setActiveResizer(which);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const delta = moveEvent.clientX - startX;
+      if (which === 'left') {
+        const maxLeft = Math.max(220, workspaceWidth - initialCenter - minCanvasWidth);
+        const nextLeft = Math.round(
+          Math.max(220, Math.min(maxLeft, initialLeft + delta))
+        );
+        setLeftColWidth(nextLeft);
+      } else {
+        const maxCenter = Math.max(300, workspaceWidth - initialLeft - minCanvasWidth);
+        const nextCenter = Math.round(
+          Math.max(300, Math.min(maxCenter, initialCenter + delta))
+        );
+        setCenterColWidth(nextCenter);
+      }
+    };
+
+    const stopResize = () => {
+      setActiveResizer(null);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', stopResize);
+      window.removeEventListener('blur', stopResize);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', stopResize);
+    window.addEventListener('blur', stopResize);
+  };
 
   useEffect(() => {
     if (!canvasSettingsOpen) return;
@@ -1545,9 +1596,18 @@ export default function CadDesigner() {
       </header>
 
       {/* Main 3-Column CAD Workspace */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0">
+      <div
+        ref={workspaceRef}
+        style={
+          {
+            '--left-col-w': `${leftColWidth}px`,
+            '--center-col-w': `${centerColWidth}px`,
+          } as React.CSSProperties
+        }
+        className="flex-1 flex flex-col lg:flex-row min-h-0"
+      >
         {/* LEFT COLUMN: Library (parts.json) */}
-        <aside className="w-full lg:w-[310px] shrink-0 bg-white dark:bg-neutral-900 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-neutral-800 flex flex-col min-h-0">
+        <aside className="w-full lg:w-[var(--left-col-w)] shrink-0 bg-white dark:bg-neutral-900 border-b lg:border-b-0 flex flex-col min-h-0">
           <div className="p-4 border-b border-slate-200 dark:border-neutral-800 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-neutral-100 flex items-center gap-2">
@@ -1819,8 +1879,35 @@ export default function CadDesigner() {
           </div>
         </aside>
 
+        {/* Resize Handle: Library <-> Parameters */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Изменить ширину библиотеки"
+          title="Перетащите для изменения ширины (двойной клик — сброс)"
+          onMouseDown={(e) => startColumnResize('left', e)}
+          onDoubleClick={() => setLeftColWidth(310)}
+          className={`hidden lg:flex relative w-1 shrink-0 cursor-col-resize select-none group items-center justify-center transition-colors ${
+            activeResizer === 'left'
+              ? 'bg-amber-500'
+              : 'bg-slate-200 dark:bg-neutral-800 hover:bg-amber-500 dark:hover:bg-amber-500'
+          }`}
+        >
+          <div className="absolute inset-y-0 -left-1.5 -right-1.5 z-10" />
+          <div
+            className={`w-0.5 h-8 rounded-full transition-colors pointer-events-none ${
+              activeResizer === 'left'
+                ? 'bg-amber-100'
+                : 'bg-transparent group-hover:bg-amber-100'
+            }`}
+          />
+          {activeResizer === 'left' && (
+            <div className="fixed inset-0 z-50 cursor-col-resize" />
+          )}
+        </div>
+
         {/* CENTER COLUMN: Profile Builder (Top to Bottom) */}
-        <section className="w-full lg:w-[460px] shrink-0 bg-slate-50 dark:bg-neutral-950 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-neutral-800 flex flex-col min-h-0">
+        <section className="w-full lg:w-[var(--center-col-w)] shrink-0 bg-slate-50 dark:bg-neutral-950 border-b lg:border-b-0 flex flex-col min-h-0">
           {/* Global Drawing Parameters */}
           <div className="p-4 bg-white dark:bg-neutral-900 border-b border-slate-200 dark:border-neutral-800 space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -2759,6 +2846,33 @@ export default function CadDesigner() {
             )}
           </div>
         </section>
+
+        {/* Resize Handle: Parameters <-> Canvas */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Изменить ширину параметров чертежа"
+          title="Перетащите для изменения ширины (двойной клик — сброс)"
+          onMouseDown={(e) => startColumnResize('center', e)}
+          onDoubleClick={() => setCenterColWidth(460)}
+          className={`hidden lg:flex relative w-1 shrink-0 cursor-col-resize select-none group items-center justify-center transition-colors ${
+            activeResizer === 'center'
+              ? 'bg-amber-500'
+              : 'bg-slate-200 dark:bg-neutral-800 hover:bg-amber-500 dark:hover:bg-amber-500'
+          }`}
+        >
+          <div className="absolute inset-y-0 -left-1.5 -right-1.5 z-10" />
+          <div
+            className={`w-0.5 h-8 rounded-full transition-colors pointer-events-none ${
+              activeResizer === 'center'
+                ? 'bg-amber-100'
+                : 'bg-transparent group-hover:bg-amber-100'
+            }`}
+          />
+          {activeResizer === 'center' && (
+            <div className="fixed inset-0 z-50 cursor-col-resize" />
+          )}
+        </div>
 
         {/* RIGHT COLUMN: Interactive SVG Viewport */}
         <main

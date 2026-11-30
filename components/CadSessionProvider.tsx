@@ -88,6 +88,10 @@ interface CadSessionContextValue {
   setPan: React.Dispatch<React.SetStateAction<{ x: number; y: number }>>;
   hasInitialFit: boolean;
   setHasInitialFit: React.Dispatch<React.SetStateAction<boolean>>;
+  leftColWidth: number;
+  setLeftColWidth: React.Dispatch<React.SetStateAction<number>>;
+  centerColWidth: number;
+  setCenterColWidth: React.Dispatch<React.SetStateAction<number>>;
 }
 
 const CadSessionContext = createContext<CadSessionContextValue | null>(null);
@@ -127,6 +131,8 @@ export default function CadSessionProvider({
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [hasInitialFit, setHasInitialFit] = useState<boolean>(false);
+  const [leftColWidth, setLeftColWidth] = useState<number>(310);
+  const [centerColWidth, setCenterColWidth] = useState<number>(460);
 
   const value = useMemo<CadSessionContextValue>(
     () => ({
@@ -166,6 +172,10 @@ export default function CadSessionProvider({
       setPan,
       hasInitialFit,
       setHasInitialFit,
+      leftColWidth,
+      setLeftColWidth,
+      centerColWidth,
+      setCenterColWidth,
     }),
     [
       dataset,
@@ -186,6 +196,8 @@ export default function CadSessionProvider({
       zoom,
       pan,
       hasInitialFit,
+      leftColWidth,
+      centerColWidth,
     ]
   );
 

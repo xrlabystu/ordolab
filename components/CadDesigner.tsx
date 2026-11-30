@@ -13,6 +13,7 @@ import {
   Copy,
   Download,
   Expand,
+  FileArchive,
   FoldVertical,
   FolderPlus,
   Grid3x3,
@@ -30,11 +31,13 @@ import {
   Undo2,
   UnfoldVertical,
   Ungroup,
+  Upload,
   X,
   ZoomIn,
   ZoomOut,
   Check,
 } from 'lucide-react';
+import JSZip from 'jszip';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   computeGridConfig,
@@ -43,8 +46,10 @@ import {
 } from '@/lib/grid';
 import {
   BASE_PRIMITIVES,
+  normalizeSingleOrDatasetJson,
   validatePartsDatasetInput,
   type ParamExpr,
+  type PartsDataset,
 } from '@/lib/parts-library';
 import {
   DXFBuilder,
@@ -516,6 +521,15 @@ export default function CadDesigner() {
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
   const [importText, setImportText] = useState<string>('');
   const [importError, setImportError] = useState<string | null>(null);
+  const [importBatch, setImportBatch] = useState<{
+    dataset: PartsDataset;
+    fileCount: number;
+    nodeCount: number;
+    skipped: string[];
+  } | null>(null);
+  const [isParsingImport, setIsParsingImport] = useState<boolean>(false);
+  const [isDraggingImport, setIsDraggingImport] = useState<boolean>(false);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [exportJsonModalOpen, setExportJsonModalOpen] = useState<boolean>(false);
   const [copiedJson, setCopiedJson] = useState<boolean>(false);
@@ -1312,44 +1326,234 @@ export default function CadDesigner() {
     return JSON.stringify(payload, null, 2);
   }, [dataset, elements, profileName]);
 
-  // Import custom JSON into library
-  const handleImportJson = async () => {
+  const closeImportModal = () => {
+    setImportModalOpen(false);
     setImportError(null);
+    setImportBatch(null);
+    setIsDraggingImport(false);
+    setIsParsingImport(false);
+  };
+
+  const commitImportedDataset = async (parsedDataset: PartsDataset) => {
+    if (!IS_STATIC_EXPORT) {
+      try {
+        const res = await fetch('/api/parts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(parsedDataset),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setDataset((prev) => ({ ...prev, ...data.dataset }));
+          return true;
+        }
+        if (res.status === 400) {
+          const data = await res.json();
+          setImportError(data.error || 'Некорректный формат parts.json');
+          return false;
+        }
+      } catch {
+        // Fall back to validated client-side dataset if API is unreachable
+      }
+    }
+
+    setDataset((prev) => ({ ...prev, ...parsedDataset }));
+    return true;
+  };
+
+  const processImportFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    setImportError(null);
+    setIsParsingImport(true);
+
     try {
-      const parsed = JSON.parse(importText);
-      const localCheck = validatePartsDatasetInput(parsed);
-      if (!localCheck.ok) {
-        setImportError(localCheck.error);
+      const merged: PartsDataset = {};
+      const skipped: string[] = [];
+      let jsonFileCount = 0;
+
+      const ingestJsonText = (fileName: string, rawText: string) => {
+        try {
+          const cleaned = rawText.replace(/^\uFEFF/, '');
+          const parsed = normalizeSingleOrDatasetJson(
+            JSON.parse(cleaned),
+            fileName
+          );
+          const check = validatePartsDatasetInput(parsed);
+          if (!check.ok) {
+            skipped.push(`${fileName}: ${check.error}`);
+            return;
+          }
+          const entries = Object.entries(check.dataset);
+          if (entries.length === 0) {
+            skipped.push(`${fileName}: пустой объект`);
+            return;
+          }
+          for (const [k, node] of entries) {
+            merged[k] = node;
+          }
+          jsonFileCount += 1;
+        } catch {
+          skipped.push(`${fileName}: ошибка синтаксиса JSON`);
+        }
+      };
+
+      for (const file of files) {
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('.rar')) {
+          skipped.push(
+            `${file.name}: архивы .rar не поддерживаются в браузере — используйте .zip или выберите .json файлы`
+          );
+          continue;
+        }
+
+        if (lower.endsWith('.zip')) {
+          try {
+            const buffer = await file.arrayBuffer();
+            const zip = await JSZip.loadAsync(buffer);
+            const entries = Object.values(zip.files).filter((entry) => {
+              if (entry.dir) return false;
+              if (entry.name.startsWith('__MACOSX/')) return false;
+              const base = entry.name.split('/').pop() || '';
+              if (base.startsWith('._')) return false;
+              return entry.name.toLowerCase().endsWith('.json');
+            });
+
+            if (entries.length === 0) {
+              skipped.push(`${file.name}: в архиве не найдено .json файлов`);
+              continue;
+            }
+
+            for (const entry of entries) {
+              const text = await entry.async('string');
+              ingestJsonText(entry.name, text);
+            }
+          } catch {
+            skipped.push(`${file.name}: не удалось распаковать ZIP-архив`);
+          }
+          continue;
+        }
+
+        if (lower.endsWith('.json') || file.type === 'application/json') {
+          const text = await file.text();
+          ingestJsonText(file.name, text);
+          continue;
+        }
+
+        skipped.push(`${file.name}: неподдерживаемый формат (нужен .json или .zip)`);
+      }
+
+      const nodeCount = Object.keys(merged).length;
+      if (nodeCount === 0) {
+        setImportBatch(null);
+        setImportError(
+          skipped.length > 0
+            ? skipped.slice(0, 3).join(' · ')
+            : 'Не найдено подходящих JSON-файлов.'
+        );
         return;
       }
 
-      if (!IS_STATIC_EXPORT) {
-        try {
-          const res = await fetch('/api/parts', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(parsed),
+      setImportBatch({
+        dataset: merged,
+        fileCount: jsonFileCount,
+        nodeCount,
+        skipped,
+      });
+    } finally {
+      setIsParsingImport(false);
+    }
+  };
+
+  const handleImportDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingImport(false);
+
+    const items = Array.from(e.dataTransfer.items || []);
+    const collected: File[] = [];
+
+    const readEntry = async (entry: FileSystemEntry): Promise<void> => {
+      if (entry.isFile) {
+        await new Promise<void>((resolve) => {
+          (entry as FileSystemFileEntry).file(
+            (file) => {
+              collected.push(file);
+              resolve();
+            },
+            () => resolve()
+          );
+        });
+      } else if (entry.isDirectory) {
+        const reader = (entry as FileSystemDirectoryEntry).createReader();
+        const readAll = async (): Promise<FileSystemEntry[]> => {
+          const batch = await new Promise<FileSystemEntry[]>((resolve) => {
+            reader.readEntries(resolve, () => resolve([]));
           });
-          if (res.ok) {
-            const data = await res.json();
-            setDataset((prev) => ({ ...prev, ...data.dataset }));
-            setImportModalOpen(false);
-            setImportText('');
-            return;
-          }
-          if (res.status === 400) {
-            const data = await res.json();
-            setImportError(data.error || 'Некорректный формат parts.json');
-            return;
-          }
-        } catch {
-          // Fall back to validated client-side dataset if API is unreachable
+          if (batch.length === 0) return [];
+          const rest = await readAll();
+          return [...batch, ...rest];
+        };
+        const children = await readAll();
+        for (const child of children) {
+          await readEntry(child);
         }
       }
+    };
 
-      setDataset((prev) => ({ ...prev, ...localCheck.dataset }));
-      setImportModalOpen(false);
-      setImportText('');
+    const entries = items
+      .map((item) => item.webkitGetAsEntry?.())
+      .filter((entry): entry is FileSystemEntry => Boolean(entry));
+
+    if (entries.length > 0) {
+      for (const entry of entries) {
+        await readEntry(entry);
+      }
+    } else {
+      collected.push(...Array.from(e.dataTransfer.files || []));
+    }
+
+    await processImportFiles(collected);
+  };
+
+  // Import custom JSON or staged batch into library
+  const handleImportJson = async () => {
+    setImportError(null);
+
+    if (importBatch && !importText.trim()) {
+      const ok = await commitImportedDataset(importBatch.dataset);
+      if (ok) {
+        setImportBatch(null);
+        setImportModalOpen(false);
+      }
+      return;
+    }
+
+    try {
+      let merged: PartsDataset = importBatch ? { ...importBatch.dataset } : {};
+      if (importText.trim()) {
+        const parsed = normalizeSingleOrDatasetJson(
+          JSON.parse(importText.replace(/^\uFEFF/, '')),
+          'custom_node.json'
+        );
+        const localCheck = validatePartsDatasetInput(parsed);
+        if (!localCheck.ok) {
+          setImportError(localCheck.error);
+          return;
+        }
+        merged = { ...merged, ...localCheck.dataset };
+      }
+
+      if (Object.keys(merged).length === 0) {
+        setImportError('Выберите файлы / ZIP-архив или вставьте JSON-текст.');
+        return;
+      }
+
+      const ok = await commitImportedDataset(merged);
+      if (ok) {
+        setImportModalOpen(false);
+        setImportText('');
+        setImportBatch(null);
+      }
     } catch {
       setImportError('Ошибка синтаксиса JSON. Проверьте скобки и запятые.');
     }
@@ -3762,31 +3966,117 @@ export default function CadDesigner() {
         </main>
       </div>
 
-      {/* Modal: Import JSON */}
+      {/* Modal: Import JSON / Batch / ZIP */}
       {importModalOpen && (
-        <div className="fixed inset-0 z-50 bg-neutral-950/80 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-800 rounded-lg w-full max-w-xl p-5 space-y-4 shadow-lg">
+        <div
+          onClick={closeImportModal}
+          className="fixed inset-0 z-50 bg-neutral-950/80 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-800 rounded-lg w-full max-w-xl p-5 space-y-4 shadow-lg max-h-[90vh] overflow-y-auto"
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-50">
-                Импорт узлов в формате parts.json
+                Импорт узлов в библиотеку parts.json
               </h3>
               <button
                 type="button"
-                onClick={() => setImportModalOpen(false)}
+                onClick={closeImportModal}
                 className="p-1 text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p className="text-xs text-slate-600 dark:text-neutral-400">
-              Вставьте JSON-объект с описанием обломов (`level: 0`) или составных узлов (`level: 1+`), чтобы добавить их в левую панель библиотеки.
-            </p>
+            {/* Batch File & ZIP Dropzone */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDraggingImport(true);
+              }}
+              onDragLeave={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDraggingImport(false);
+              }}
+              onDrop={handleImportDrop}
+              onClick={() => importFileInputRef.current?.click()}
+              className={`border-2 border-dashed rounded-md p-4 text-center transition-colors cursor-pointer space-y-2 ${
+                isDraggingImport
+                  ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/30'
+                  : 'border-slate-300 dark:border-neutral-700 bg-slate-50/70 dark:bg-neutral-950/60 hover:border-slate-400 dark:hover:border-neutral-500'
+              }`}
+            >
+              <input
+                ref={importFileInputRef}
+                type="file"
+                multiple
+                accept=".json,.zip,application/json,application/zip"
+                onChange={(e) => {
+                  const list = Array.from(e.target.files || []);
+                  void processImportFiles(list);
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+              <div className="flex items-center justify-center gap-2 text-slate-700 dark:text-neutral-200">
+                <Upload className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <FileArchive className="w-4 h-4 text-slate-500 dark:text-neutral-400" />
+                <span className="text-xs font-semibold">
+                  {isParsingImport
+                    ? 'Обработка файлов...'
+                    : 'Выберите файлы или перетащите сюда'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-neutral-400">
+                Поддерживается массовый выбор нескольких <span className="font-mono">.json</span> файлов, перетаскивание папки или <span className="font-mono">.zip</span> архив со всей библиотекой
+              </p>
+            </div>
+
+            {importBatch && (
+              <div className="p-3 rounded-md bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                    Готово к добавлению: {importBatch.nodeCount} эл. из {importBatch.fileCount} JSON-файлов
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setImportBatch(null)}
+                    className="text-[11px] text-emerald-800 dark:text-emerald-300 hover:underline cursor-pointer"
+                  >
+                    Очистить
+                  </button>
+                </div>
+                {importBatch.skipped.length > 0 && (
+                  <div className="text-[11px] text-amber-800 dark:text-amber-300 space-y-0.5">
+                    <div>Пропущено ({importBatch.skipped.length}):</div>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      {importBatch.skipped.slice(0, 4).map((msg, i) => (
+                        <li key={i} className="truncate">
+                          {msg}
+                        </li>
+                      ))}
+                      {importBatch.skipped.length > 4 && (
+                        <li>и ещё {importBatch.skipped.length - 4}…</li>
+                      )}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 text-[11px] text-slate-400 dark:text-neutral-500">
+              <div className="flex-1 h-px bg-slate-200 dark:bg-neutral-800" />
+              <span>или вставьте JSON вручную</span>
+              <div className="flex-1 h-px bg-slate-200 dark:bg-neutral-800" />
+            </div>
 
             <textarea
               value={importText}
               onChange={(e) => setImportText(e.target.value)}
-              rows={10}
+              rows={7}
               placeholder='{"moj_karniz": {"level": 1, "args": ["part"], "parts": [...]}}'
               className="w-full p-3 text-xs font-mono bg-slate-50 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100 placeholder:text-slate-400 dark:placeholder:text-neutral-500 border border-slate-200 dark:border-neutral-800 rounded-md focus:outline-none focus:border-slate-400 dark:focus:border-neutral-600"
             />
@@ -3798,17 +4088,20 @@ export default function CadDesigner() {
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setImportModalOpen(false)}
+                onClick={closeImportModal}
                 className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800 rounded-md cursor-pointer"
               >
                 Отмена
               </button>
               <button
                 type="button"
+                disabled={isParsingImport}
                 onClick={handleImportJson}
-                className="px-4 py-2 text-xs font-semibold text-white dark:text-neutral-950 bg-slate-900 dark:bg-neutral-50 hover:bg-slate-800 dark:hover:bg-neutral-200 rounded-md cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold text-white dark:text-neutral-950 bg-slate-900 dark:bg-neutral-50 hover:bg-slate-800 dark:hover:bg-neutral-200 rounded-md cursor-pointer disabled:opacity-50"
               >
-                Добавить в библиотеку
+                {importBatch
+                  ? `Добавить в библиотеку (${importBatch.nodeCount})`
+                  : 'Добавить в библиотеку'}
               </button>
             </div>
           </div>

@@ -71,6 +71,35 @@ export function validatePartsDatasetInput(
   return { ok: true, dataset: validated };
 }
 
+export function normalizeSingleOrDatasetJson(
+  parsed: unknown,
+  fileName: string
+): unknown {
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const obj = parsed as Record<string, unknown>;
+    if (
+      typeof obj.level === 'number' &&
+      Array.isArray(obj.args) &&
+      Array.isArray(obj.parts)
+    ) {
+      const baseName =
+        fileName
+          .replace(/\.json$/i, '')
+          .split(/[\\/]/)
+          .pop() || 'imported_part';
+      const cleanKey =
+        baseName
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]/g, '_')
+          .replace(/_+/g, '_')
+          .replace(/^_|_$/g, '') || 'imported_part';
+      return { [cleanKey]: obj };
+    }
+  }
+  return parsed;
+}
+
 export interface BasePrimitiveSpec {
   name: string;
   label: string;

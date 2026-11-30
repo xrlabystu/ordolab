@@ -138,10 +138,10 @@ export default function AboutPage() {
           </div>
 
           {/* Live Compiled Architectural Preview */}
-          <div className="lg:col-span-5 bg-[#0B1120] border border-slate-200 dark:border-neutral-800 rounded-lg overflow-hidden flex flex-col">
-            <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between text-xs text-slate-300">
+          <div className="lg:col-span-5 bg-neutral-950 border border-slate-200 dark:border-neutral-800 rounded-lg overflow-hidden flex flex-col">
+            <div className="px-4 py-2.5 border-b border-neutral-800 flex items-center justify-between text-xs text-neutral-300">
               <span className="font-medium">Тосканская капитель и шейка</span>
-              <span className="font-mono tabular-nums text-slate-400">
+              <span className="font-mono tabular-nums text-neutral-400">
                 1 м. = 12 п.
               </span>
             </div>
@@ -153,7 +153,7 @@ export default function AboutPage() {
                 role="img"
                 aria-label="Пример профиля тосканской капители в OrdoLab"
               >
-                <g stroke="#1E293B" strokeWidth={1} vectorEffect="non-scaling-stroke">
+                <g stroke="#262626" strokeWidth={1} vectorEffect="non-scaling-stroke">
                   {gridXs.map((gx) => (
                     <line
                       key={`gx-${gx}`}
@@ -190,7 +190,7 @@ export default function AboutPage() {
                   <path
                     d={samplePreview.compiled.closedSegmentsSvgPath}
                     fill="none"
-                    stroke="#64748B"
+                    stroke="#737373"
                     strokeDasharray="3 3"
                     strokeWidth={1.1}
                     vectorEffect="non-scaling-stroke"
@@ -202,7 +202,7 @@ export default function AboutPage() {
                     key={item.instanceId}
                     d={item.svgPath}
                     fill="none"
-                    stroke={idx === 0 ? '#F59E0B' : '#38BDF8'}
+                    stroke={idx === 0 ? '#F59E0B' : '#F5F5F5'}
                     strokeWidth={2.2}
                     strokeLinecap="round"
                     strokeLinejoin="round"

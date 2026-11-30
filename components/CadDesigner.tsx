@@ -144,11 +144,11 @@ function getGridPalette(isDark: boolean, brightnessPct: number) {
   if (isDark) {
     return {
       opacity,
-      minor: lerpHexColor('#152033', '#2D3F5E', boost),
-      major: lerpHexColor('#24344D', '#526D96', boost),
-      superMajor: lerpHexColor('#364B6B', '#84A0C7', boost),
-      baseline: lerpHexColor('#475569', '#94A3B8', boost),
-      label: lerpHexColor('#94A3B8', '#E2E8F0', boost),
+      minor: lerpHexColor('#171717', '#333333', boost),
+      major: lerpHexColor('#262626', '#525252', boost),
+      superMajor: lerpHexColor('#3A3A3A', '#737373', boost),
+      baseline: lerpHexColor('#525252', '#A3A3A3', boost),
+      label: lerpHexColor('#A3A3A3', '#F5F5F5', boost),
       labelOpacity: clamped === 0 ? 0 : clamped <= 100 ? Math.max(0.2, opacity) : 1,
     };
   }
@@ -2862,7 +2862,7 @@ export default function CadDesigner() {
           {/* SVG Drawing Canvas */}
           <div
             className={`relative flex-1 overflow-hidden select-none ${
-              isDarkCanvas ? 'bg-[#0B1120]' : 'bg-[#FAFBFD]'
+              isDarkCanvas ? 'bg-neutral-950' : 'bg-slate-50'
             }`}
           >
             <svg
@@ -3064,7 +3064,7 @@ export default function CadDesigner() {
                   <path
                     d={compiled.closedSegmentsSvgPath}
                     fill="none"
-                    stroke={isDarkCanvas ? '#64748B' : '#94A3B8'}
+                    stroke={isDarkCanvas ? '#737373' : '#94A3B8'}
                     strokeWidth={1.5 / zoom}
                     strokeDasharray={`${5 / zoom} ${3 / zoom}`}
                   />
@@ -3095,7 +3095,7 @@ export default function CadDesigner() {
                               isHighlighted
                                 ? '#F59E0B'
                                 : isDarkCanvas
-                                  ? '#38BDF8'
+                                  ? '#F5F5F5'
                                   : '#0F172A'
                             }
                             strokeWidth={(isHighlighted ? 3.5 : 2) / zoom}
@@ -3130,7 +3130,7 @@ export default function CadDesigner() {
                                 cy={-leaf.start.y}
                                 r={4.2 / zoom}
                                 fill="#EF4444"
-                                stroke={isDarkCanvas ? '#0B1120' : '#FFFFFF'}
+                                stroke={isDarkCanvas ? '#0A0A0A' : '#F8FAFC'}
                                 strokeWidth={1.5 / zoom}
                                 onMouseEnter={() =>
                                   setHoveredJunction({
@@ -3147,7 +3147,7 @@ export default function CadDesigner() {
                               cy={ptY}
                               r={(isLast ? 4.2 : 3.4) / zoom}
                               fill={isLast ? '#EF4444' : isStep ? '#F59E0B' : '#22C55E'}
-                              stroke={isDarkCanvas ? '#0B1120' : '#FFFFFF'}
+                              stroke={isDarkCanvas ? '#0A0A0A' : '#F8FAFC'}
                               strokeWidth={1.2 / zoom}
                               onMouseEnter={() =>
                                 setHoveredJunction({
@@ -3172,14 +3172,20 @@ export default function CadDesigner() {
               <div
                 className={`px-2.5 py-1 rounded text-[11px] font-mono tabular-nums ${
                   isDarkCanvas
-                    ? 'bg-slate-900/90 text-slate-300 border border-slate-800'
+                    ? 'bg-neutral-900/90 text-neutral-300 border border-neutral-800'
                     : 'bg-white/90 text-slate-700 border border-slate-200'
                 }`}
               >
                 Ось X = 0 · Сетка: {gridConfig.minorStepDisplay} / осн. {gridConfig.majorStepDisplay}
               </div>
               {hoveredJunction && (
-                <div className="px-2.5 py-1 rounded text-[11px] font-mono tabular-nums bg-slate-900 text-amber-300 border border-slate-700">
+                <div
+                  className={`px-2.5 py-1 rounded text-[11px] font-mono tabular-nums border ${
+                    isDarkCanvas
+                      ? 'bg-neutral-900 text-amber-300 border-neutral-700'
+                      : 'bg-white/95 text-amber-800 border-slate-200 shadow-xs'
+                  }`}
+                >
                   {hoveredJunction.label}
                 </div>
               )}
@@ -3198,9 +3204,9 @@ export default function CadDesigner() {
                 }}
                 className={`px-3 py-1.5 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
                   canvasSettingsOpen
-                    ? 'bg-amber-500 text-slate-950 border-amber-500 font-semibold'
+                    ? 'bg-amber-500 text-neutral-950 border-amber-500 font-semibold'
                     : isDarkCanvas
-                      ? 'bg-slate-900/95 border-slate-700 text-slate-200 hover:bg-slate-800'
+                      ? 'bg-neutral-900/95 border-neutral-700 text-neutral-200 hover:bg-neutral-800'
                       : 'bg-white/95 border-slate-200 text-slate-700 hover:bg-slate-50'
                 }`}
               >
@@ -3214,13 +3220,13 @@ export default function CadDesigner() {
                   onPointerDown={(e) => e.stopPropagation()}
                   className={`mt-2 w-[320px] sm:w-[350px] rounded-lg border p-3.5 shadow-xl space-y-3.5 text-xs ${
                     isDarkCanvas
-                      ? 'bg-slate-900/95 border-slate-700 text-slate-200'
+                      ? 'bg-neutral-900/95 border-neutral-700 text-neutral-200'
                       : 'bg-white/95 border-slate-200 text-slate-800'
                   }`}
                 >
                   <div
                     className={`flex items-center justify-between border-b pb-2 ${
-                      isDarkCanvas ? 'border-slate-800' : 'border-slate-200'
+                      isDarkCanvas ? 'border-neutral-800' : 'border-slate-200'
                     }`}
                   >
                     <span className="font-semibold flex items-center gap-1.5">
@@ -3231,7 +3237,7 @@ export default function CadDesigner() {
                       type="button"
                       onClick={() => setCanvasSettingsOpen(false)}
                       aria-label="Закрыть настройки"
-                      className="p-1 rounded hover:bg-slate-500/20 cursor-pointer"
+                      className="p-1 rounded hover:bg-neutral-500/20 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -3239,12 +3245,12 @@ export default function CadDesigner() {
 
                   {/* Grid Units */}
                   <div className="flex items-center justify-between gap-2">
-                    <span className={isDarkCanvas ? 'text-slate-400' : 'text-slate-600'}>
+                    <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
                       Единицы сетки
                     </span>
                     <div
                       className={`flex p-0.5 rounded-md ${
-                        isDarkCanvas ? 'bg-slate-800' : 'bg-slate-100'
+                        isDarkCanvas ? 'bg-neutral-800' : 'bg-slate-100'
                       }`}
                     >
                       <button
@@ -3253,10 +3259,10 @@ export default function CadDesigner() {
                         className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
                           gridUnit === 'parts'
                             ? isDarkCanvas
-                              ? 'bg-slate-700 text-white'
+                              ? 'bg-neutral-700 text-neutral-50'
                               : 'bg-white text-slate-900 shadow-xs'
                             : isDarkCanvas
-                              ? 'text-slate-400 hover:text-slate-200'
+                              ? 'text-neutral-400 hover:text-neutral-200'
                               : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
@@ -3268,10 +3274,10 @@ export default function CadDesigner() {
                         className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
                           gridUnit === 'mm'
                             ? isDarkCanvas
-                              ? 'bg-slate-700 text-white'
+                              ? 'bg-neutral-700 text-neutral-50'
                               : 'bg-white text-slate-900 shadow-xs'
                             : isDarkCanvas
-                              ? 'text-slate-400 hover:text-slate-200'
+                              ? 'text-neutral-400 hover:text-neutral-200'
                               : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
@@ -3283,7 +3289,7 @@ export default function CadDesigner() {
                   {/* Step & Presets */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <span className={isDarkCanvas ? 'text-slate-400' : 'text-slate-600'}>
+                      <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
                         Шаг сетки
                       </span>
                       <button
@@ -3291,9 +3297,9 @@ export default function CadDesigner() {
                         onClick={() => setGridStepMode('auto')}
                         className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
                           gridStepMode === 'auto'
-                            ? 'bg-amber-500 text-slate-950 border-amber-500 font-semibold'
+                            ? 'bg-amber-500 text-neutral-950 border-amber-500 font-semibold'
                             : isDarkCanvas
-                              ? 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-500'
+                              ? 'bg-neutral-800 text-neutral-300 border-neutral-700 hover:border-neutral-500'
                               : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
                         }`}
                       >
@@ -3332,7 +3338,7 @@ export default function CadDesigner() {
                               isActive
                                 ? 'bg-amber-100 text-amber-900 border-amber-300 font-semibold'
                                 : isDarkCanvas
-                                  ? 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-500'
+                                  ? 'bg-neutral-800 text-neutral-300 border-neutral-700 hover:border-neutral-500'
                                   : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
                             }`}
                           >
@@ -3344,7 +3350,7 @@ export default function CadDesigner() {
                       <div
                         className={`flex items-center border rounded focus-within:border-amber-500 ${
                           isDarkCanvas
-                            ? 'bg-slate-800 border-slate-700'
+                            ? 'bg-neutral-800 border-neutral-700'
                             : 'bg-slate-50 border-slate-200'
                         }`}
                       >
@@ -3359,7 +3365,7 @@ export default function CadDesigner() {
                           }}
                           className="w-14 px-1.5 py-0.5 text-[11px] font-mono tabular-nums bg-transparent focus:outline-none"
                         />
-                        <span className="pr-1.5 text-[10px] text-slate-400">
+                        <span className={`pr-1.5 text-[10px] ${isDarkCanvas ? 'text-neutral-400' : 'text-slate-400'}`}>
                           {gridUnit === 'mm' ? 'мм' : 'п.'}
                         </span>
                       </div>
@@ -3369,11 +3375,11 @@ export default function CadDesigner() {
                   {/* Coordinate Grid Brightness */}
                   <div
                     className={`space-y-1.5 pt-2 border-t ${
-                      isDarkCanvas ? 'border-slate-800' : 'border-slate-200'
+                      isDarkCanvas ? 'border-neutral-800' : 'border-slate-200'
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className={isDarkCanvas ? 'text-slate-400' : 'text-slate-600'}>
+                      <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
                         Яркость координатной сетки
                       </span>
                       <span className="font-mono tabular-nums text-[11px] font-semibold">
@@ -3403,9 +3409,9 @@ export default function CadDesigner() {
                           onClick={() => setGridBrightness(preset.value)}
                           className={`py-1 text-[11px] rounded border transition-colors cursor-pointer ${
                             gridBrightness === preset.value
-                              ? 'bg-amber-500 text-slate-950 border-amber-500 font-semibold'
+                              ? 'bg-amber-500 text-neutral-950 border-amber-500 font-semibold'
                               : isDarkCanvas
-                                ? 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-500'
+                                ? 'bg-neutral-800 text-neutral-300 border-neutral-700 hover:border-neutral-500'
                                 : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
                           }`}
                         >
@@ -3419,7 +3425,7 @@ export default function CadDesigner() {
                   <div
                     className={`pt-2 border-t text-[11px] font-mono tabular-nums ${
                       isDarkCanvas
-                        ? 'border-slate-800 text-slate-400'
+                        ? 'border-neutral-800 text-neutral-400'
                         : 'border-slate-200 text-slate-600'
                     }`}
                   >
@@ -3445,7 +3451,7 @@ export default function CadDesigner() {
               onPointerDown={(e) => e.stopPropagation()}
               className={`absolute bottom-4 left-4 z-10 flex items-center gap-1 p-1 rounded-md border ${
                 isDarkCanvas
-                  ? 'bg-slate-900/95 border-slate-800 text-slate-200'
+                  ? 'bg-neutral-900/95 border-neutral-800 text-neutral-200'
                   : 'bg-white/95 border-slate-200 text-slate-700'
               }`}
             >
@@ -3457,7 +3463,7 @@ export default function CadDesigner() {
                 aria-label="Шаг назад"
                 className={`px-2.5 py-1.5 text-xs font-medium rounded flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
                   isDarkCanvas
-                    ? 'hover:bg-slate-800 disabled:hover:bg-transparent'
+                    ? 'hover:bg-neutral-800 disabled:hover:bg-transparent'
                     : 'hover:bg-slate-100 disabled:hover:bg-transparent'
                 }`}
               >
@@ -3472,7 +3478,7 @@ export default function CadDesigner() {
                 aria-label="Шаг вперед"
                 className={`px-2.5 py-1.5 text-xs font-medium rounded flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
                   isDarkCanvas
-                    ? 'hover:bg-slate-800 disabled:hover:bg-transparent'
+                    ? 'hover:bg-neutral-800 disabled:hover:bg-transparent'
                     : 'hover:bg-slate-100 disabled:hover:bg-transparent'
                 }`}
               >
@@ -3485,7 +3491,7 @@ export default function CadDesigner() {
             <div
               className={`absolute bottom-4 right-4 flex items-center gap-1 p-1 rounded-md border ${
                 isDarkCanvas
-                  ? 'bg-slate-900/95 border-slate-800 text-slate-200'
+                  ? 'bg-neutral-900/95 border-neutral-800 text-neutral-200'
                   : 'bg-white/95 border-slate-200 text-slate-700'
               }`}
             >

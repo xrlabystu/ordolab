@@ -37,7 +37,7 @@ function TermBlueprintSvg({
   const preview = useMemo(() => compileTermBlueprint(term), [term]);
   const isDark = theme === 'dark';
 
-  const bgStroke = isDark ? '#475569' : '#94A3B8';
+  const bgStroke = isDark ? '#737373' : '#94A3B8';
   const focusStroke = isDark ? '#F59E0B' : '#B45309';
   const fillColor = isDark ? 'rgba(245, 158, 11, 0.08)' : 'rgba(180, 83, 9, 0.08)';
   const axisStroke = isDark ? '#EF4444' : '#DC2626';
@@ -66,7 +66,7 @@ function TermBlueprintSvg({
     >
       {/* Blueprint modular grid (1 part) */}
       <g
-        stroke={isDark ? '#1E293B' : '#E2E8F0'}
+        stroke={isDark ? '#262626' : '#E2E8F0'}
         strokeWidth={1}
         vectorEffect="non-scaling-stroke"
       >
@@ -152,7 +152,7 @@ function TermBlueprintSvg({
           x={vx + vw - 6}
           y={vy + 14}
           textAnchor="end"
-          fill={isDark ? '#94A3B8' : '#475569'}
+          fill={isDark ? '#A3A3A3' : '#475569'}
           fontSize={Math.max(5, vw * 0.06)}
           fontFamily="var(--font-mono), monospace"
         >
@@ -401,7 +401,7 @@ export default function TermsGlossary() {
                   {/* Blueprint Fragment Preview */}
                   <div
                     className={`relative border-b border-slate-200 dark:border-neutral-800 ${
-                      blueprintTheme === 'dark' ? 'bg-[#0B1120]' : 'bg-slate-100'
+                      blueprintTheme === 'dark' ? 'bg-neutral-950' : 'bg-slate-50'
                     }`}
                   >
                     <TermBlueprintSvg
@@ -539,7 +539,7 @@ export default function TermsGlossary() {
 
             <div
               className={`border-b border-slate-200 dark:border-neutral-800 ${
-                blueprintTheme === 'dark' ? 'bg-[#0B1120]' : 'bg-slate-100'
+                blueprintTheme === 'dark' ? 'bg-neutral-950' : 'bg-slate-50'
               }`}
             >
               <TermBlueprintSvg

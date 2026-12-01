@@ -1927,7 +1927,6 @@ export default function CadDesigner() {
     [isDarkCanvas, gridBrightness]
   );
   const totalHeightParts = compiled.totalHeight / partMm;
-  const maxXParts = compiled.maxX / partMm;
 
   const showTermTooltip = (
     term: ArchitecturalTerm,
@@ -2012,15 +2011,6 @@ export default function CadDesigner() {
 
         <div className="flex items-center gap-2.5 shrink-0">
           <UiThemeToggle />
-          <button
-            type="button"
-            onClick={handleExportDxf}
-            disabled={isExporting || elements.length === 0}
-            className="px-3.5 sm:px-4 py-2 text-xs font-semibold bg-slate-900 dark:bg-neutral-50 text-white dark:text-neutral-950 rounded-md hover:bg-slate-800 dark:hover:bg-neutral-200 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Скачать .DXF</span>
-          </button>
         </div>
       </header>
 
@@ -2691,7 +2681,7 @@ export default function CadDesigner() {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-3 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pt-1">
                     <div className="flex items-center gap-2">
                       <label className="text-[11px] font-medium text-slate-600 dark:text-neutral-400 whitespace-nowrap">
                         Выступ X₀:
@@ -2719,7 +2709,18 @@ export default function CadDesigner() {
                       </span>
                     </div>
 
-                    <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-neutral-300 cursor-pointer select-none">
+                    <div className="text-[11px]">
+                      <span className="text-slate-500 dark:text-neutral-400">Общая высота (∑ΔY): </span>
+                      <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-neutral-100">
+                        {formatNum(totalHeightParts)} п.
+                      </span>
+                      <span className="text-slate-400 dark:text-neutral-600 mx-1">·</span>
+                      <span className="font-mono tabular-nums text-slate-600 dark:text-neutral-300">
+                        {formatModulesAndParts(totalHeightParts, moduleParts)} ({formatNum(compiled.totalHeight)} мм)
+                      </span>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-neutral-300 cursor-pointer select-none whitespace-nowrap">
                       <input
                         type="checkbox"
                         checked={closeContour}
@@ -3508,31 +3509,7 @@ export default function CadDesigner() {
           }
         >
           {/* Viewport Action Header */}
-          <div className="px-4 py-3 bg-white dark:bg-neutral-900 border-b border-slate-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3">
-            {/* Control Dimensions */}
-            <div className="flex flex-wrap items-center gap-5 text-xs">
-              <div>
-                <span className="text-slate-500 dark:text-neutral-400">Общая высота (∑ΔY): </span>
-                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-neutral-100">
-                  {formatNum(totalHeightParts)} п.
-                </span>
-                <span className="text-slate-400 dark:text-neutral-600 mx-1">·</span>
-                <span className="font-mono tabular-nums text-slate-600 dark:text-neutral-300">
-                  {formatModulesAndParts(totalHeightParts, moduleParts)} ({formatNum(compiled.totalHeight)} мм)
-                </span>
-              </div>
-
-              <div>
-                <span className="text-slate-500 dark:text-neutral-400">Макс. выступ (Xₘₐₓ): </span>
-                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-neutral-100">
-                  {formatNum(maxXParts)} п.
-                </span>
-                <span className="text-slate-400 dark:text-neutral-600 mx-1">·</span>
-                <span className="font-mono tabular-nums text-slate-600 dark:text-neutral-300">
-                  {formatNum(compiled.maxX)} мм
-                </span>
-              </div>
-            </div>
+          <div className="px-4 py-3 bg-white dark:bg-neutral-900 border-b border-slate-200 dark:border-neutral-800 flex flex-wrap items-center justify-end gap-3">
 
             {/* Viewport Export Actions */}
             <div className="flex flex-wrap items-center gap-2">

@@ -198,6 +198,9 @@ function formatRulerModulesAndParts(
     rem = 0;
   }
   const remStr = formatNum(rem).replace('.', ',');
+  if (m === 0) {
+    return `${remStr}p`;
+  }
   return `${m}m ${remStr}p`;
 }
 

@@ -3,7 +3,14 @@ import type {
   ConstructorElement,
   GroupLevel,
 } from './cad-engine';
-import type { LibraryNode, PartCall, PartsDataset } from './parts-library';
+import {
+  sanitizeDatasetKey,
+  type LibraryNode,
+  type PartCall,
+  type PartsDataset,
+} from './parts-library';
+
+export { sanitizeDatasetKey };
 
 export const GROUP_LEVEL_META: Record<
   GroupLevel,
@@ -341,6 +348,7 @@ export function deepCloneElement(
   return {
     ...el,
     id: makeId(),
+    libraryKey: undefined,
     args: { ...el.args },
     children: el.children
       ? el.children.map((child) => deepCloneElement(child, makeId))
@@ -415,14 +423,10 @@ export function groupSiblingsInTree(
 
     const picked = list.filter((el) => selectedSet.has(el.id));
     const groupId = makeId();
-    const cleanKey =
-      label
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]/g, '_')
-        .replace(/_+/g, '_')
-        .replace(/^_|_$/g, '') ||
-      `${GROUP_LEVEL_META[groupLevel].defaultPrefix}_${groupId.slice(-4)}`;
+    const cleanKey = sanitizeDatasetKey(
+      label,
+      `${GROUP_LEVEL_META[groupLevel].defaultPrefix}_${groupId.slice(-4)}`
+    );
 
     const groupNode: ConstructorElement = {
       id: groupId,
@@ -500,37 +504,88 @@ export function flattenCompiledLeaves(
   return out;
 }
 
-export function sanitizeDatasetKey(raw: string, fallback: string): string {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_|_$/g, '');
-  return cleaned || fallback;
+const BUILTIN_PRIMITIVE_KEYS = new Set([
+  'line',
+  'quart_arc',
+  'relo_part',
+  'spec_arc',
+  'column',
+]);
+
+function collectLeafNames(
+  elements: ConstructorElement[],
+  target: Set<string>
+): void {
+  for (const el of elements) {
+    if (el.isGroup && el.children) {
+      collectLeafNames(el.children, target);
+    } else if (el.name) {
+      target.add(el.name);
+    }
+  }
 }
 
 export function serializeElementsToPartsJson(
   elements: ConstructorElement[],
   rootKey: string,
   rootLabel?: string,
-  dataset?: PartsDataset
+  dataset?: PartsDataset,
+  options?: {
+    skipSingleGroupWrapper?: boolean;
+    reservedKeys?: Iterable<string>;
+    reuseExistingLibraryKeys?: boolean;
+  }
 ): PartsDataset {
   const nodes: PartsDataset = {};
+  const usedKeys = new Set<string>(BUILTIN_PRIMITIVE_KEYS);
+  const allocatedInCall = new Set<string>();
+  if (options?.reservedKeys) {
+    for (const k of options.reservedKeys) {
+      usedKeys.add(k);
+    }
+  }
+  collectLeafNames(elements, usedKeys);
+
+  const shouldSkipWrapper =
+    Boolean(options?.skipSingleGroupWrapper) &&
+    elements.length === 1 &&
+    Boolean(elements[0]?.isGroup && elements[0]?.children);
+
+  if (!shouldSkipWrapper) {
+    usedKeys.add(rootKey);
+    allocatedInCall.add(rootKey);
+  }
 
   const serializeList = (list: ConstructorElement[]): PartCall[] => {
     const calls: PartCall[] = [];
     for (const el of list) {
       if (el.isGroup && el.children) {
-        const baseKey = sanitizeDatasetKey(
-          el.label || el.name,
-          `${GROUP_LEVEL_META[el.groupLevel ?? 1].defaultPrefix}_${el.id.slice(-4)}`
-        );
-        let key = baseKey;
-        let suffix = 2;
-        while (key in nodes || key === rootKey) {
-          key = `${baseKey}_${suffix++}`;
+        let key: string;
+        if (
+          options?.reuseExistingLibraryKeys &&
+          el.libraryKey &&
+          dataset &&
+          el.libraryKey in dataset &&
+          !allocatedInCall.has(el.libraryKey) &&
+          !BUILTIN_PRIMITIVE_KEYS.has(el.libraryKey)
+        ) {
+          key = el.libraryKey;
+        } else {
+          const preferredBase = el.label || el.name;
+          const baseKey = sanitizeDatasetKey(
+            preferredBase,
+            `${GROUP_LEVEL_META[el.groupLevel ?? 1].defaultPrefix}_${el.id.slice(-4)}`
+          );
+          key = baseKey;
+          let suffix = 2;
+          while (usedKeys.has(key)) {
+            key = `${baseKey}_${suffix++}`;
+          }
         }
+        // Reserve key before recursing so nested/sibling groups never collide or self-reference
+        usedKeys.add(key);
+        allocatedInCall.add(key);
+
         const childParts = serializeList(el.children);
         const nodeDef: LibraryNode = {
           level: el.groupLevel ?? 1,
@@ -548,6 +603,10 @@ export function serializeElementsToPartsJson(
   };
 
   const rootParts = serializeList(elements);
+  if (shouldSkipWrapper) {
+    return nodes;
+  }
+
   const maxChildLevel = elements.reduce((acc, el) => {
     const lvl = el.isGroup
       ? (el.groupLevel ?? 1)
@@ -572,20 +631,34 @@ export function serializeGroupForLibrary(
   group: ConstructorElement,
   existingDataset: PartsDataset
 ): { rootKey: string; entries: PartsDataset } {
-  const baseKey = sanitizeDatasetKey(
-    group.label || group.name,
-    `${GROUP_LEVEL_META[group.groupLevel ?? 1].defaultPrefix}_${group.id.slice(-4)}`
-  );
-  let rootKey = baseKey;
-  let suffix = 2;
-  while (rootKey in existingDataset) {
-    rootKey = `${baseKey}_${suffix++}`;
+  let rootKey: string;
+  if (
+    group.libraryKey &&
+    group.libraryKey in existingDataset &&
+    !BUILTIN_PRIMITIVE_KEYS.has(group.libraryKey)
+  ) {
+    rootKey = group.libraryKey;
+  } else {
+    const baseKey = sanitizeDatasetKey(
+      group.label || group.name,
+      `${GROUP_LEVEL_META[group.groupLevel ?? 1].defaultPrefix}_${group.id.slice(-4)}`
+    );
+    rootKey = baseKey;
+    let suffix = 2;
+    while (rootKey in existingDataset || BUILTIN_PRIMITIVE_KEYS.has(rootKey)) {
+      rootKey = `${baseKey}_${suffix++}`;
+    }
   }
   const entries = serializeElementsToPartsJson(
     group.children ?? [],
     rootKey,
     group.label || group.name,
-    existingDataset
+    existingDataset,
+    {
+      skipSingleGroupWrapper: false,
+      reservedKeys: Object.keys(existingDataset),
+      reuseExistingLibraryKeys: true,
+    }
   );
   entries[rootKey] = {
     ...entries[rootKey],

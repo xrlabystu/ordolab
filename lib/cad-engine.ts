@@ -60,6 +60,7 @@ export interface ConstructorElement {
   groupLevel?: GroupLevel;
   label?: string;
   collapsed?: boolean;
+  libraryKey?: string;
   children?: ConstructorElement[];
 }
 
@@ -421,7 +422,8 @@ export class DXFBuilder {
     name: string,
     rawArgs: Record<string, ParamExpr | boolean>,
     scope: Record<string, number | boolean>,
-    depth = 0
+    depth = 0,
+    visiting: Set<string> = new Set()
   ): void {
     if (depth > 16) return;
 
@@ -481,17 +483,22 @@ export class DXFBuilder {
     }
 
     const node = this.dataset[name];
-    if (!node) return;
+    if (!node || visiting.has(name)) return;
 
-    const childScope: Record<string, number | boolean> = { ...scope };
-    for (const argName of node.args) {
-      if (argName in evalArgs) {
-        childScope[argName] = evalArgs[argName];
+    visiting.add(name);
+    try {
+      const childScope: Record<string, number | boolean> = { ...scope };
+      for (const argName of node.args) {
+        if (argName in evalArgs) {
+          childScope[argName] = evalArgs[argName];
+        }
       }
-    }
 
-    for (const part of node.parts) {
-      this.runNode(shape, part.name, part.args, childScope, depth + 1);
+      for (const part of node.parts) {
+        this.runNode(shape, part.name, part.args, childScope, depth + 1, visiting);
+      }
+    } finally {
+      visiting.delete(name);
     }
   }
 

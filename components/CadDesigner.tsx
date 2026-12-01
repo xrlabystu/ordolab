@@ -46,6 +46,7 @@ import {
 } from '@/lib/grid';
 import {
   BASE_PRIMITIVES,
+  DEFAULT_PARTS_DATASET,
   normalizeSingleOrDatasetJson,
   validatePartsDatasetInput,
   type ParamExpr,
@@ -66,6 +67,7 @@ import {
   findParentId,
   flattenCompiledLeaves,
   getRangeSelectionIds,
+  GROUP_LEVEL_META,
   groupSiblingsInTree,
   hasAnyGroups,
   insertElementInTree,
@@ -73,6 +75,7 @@ import {
   removeElementFromTree,
   removeElementsFromTree,
   reorderInList,
+  sanitizeDatasetKey,
   serializeElementsToPartsJson,
   serializeGroupForLibrary,
   setAllGroupsCollapsed,
@@ -532,6 +535,7 @@ export default function CadDesigner() {
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [exportJsonModalOpen, setExportJsonModalOpen] = useState<boolean>(false);
+  const [exportModalTab, setExportModalTab] = useState<'profile' | 'custom'>('profile');
   const [copiedJson, setCopiedJson] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
 
@@ -904,10 +908,18 @@ export default function CadDesigner() {
   };
 
   const removeElement = (id: string) => {
-    commitDrawingChange((curr) => ({
-      ...curr,
-      elements: removeElementFromTree(curr.elements, id),
-    }));
+    commitDrawingChange((curr) => {
+      const nextElements = removeElementFromTree(curr.elements, id);
+      return {
+        ...curr,
+        elements: nextElements,
+        profileName:
+          nextElements.length === 0 &&
+          curr.profileName === PRESET_TUSCAN_PEDESTAL.name
+            ? 'custom_profile'
+            : curr.profileName,
+      };
+    });
     setSelectedGroupIds((prev) => prev.filter((item) => item !== id));
     if (selectedId === id) setSelectedId(null);
     if (selectionAnchorId === id) setSelectionAnchorId(null);
@@ -976,10 +988,18 @@ export default function CadDesigner() {
   const removeSelectedElements = useCallback(() => {
     if (activeSelectionIds.length === 0) return;
     const removeSet = new Set(activeSelectionIds);
-    commitDrawingChange((curr) => ({
-      ...curr,
-      elements: removeElementsFromTree(curr.elements, removeSet),
-    }));
+    commitDrawingChange((curr) => {
+      const nextElements = removeElementsFromTree(curr.elements, removeSet);
+      return {
+        ...curr,
+        elements: nextElements,
+        profileName:
+          nextElements.length === 0 &&
+          curr.profileName === PRESET_TUSCAN_PEDESTAL.name
+            ? 'custom_profile'
+            : curr.profileName,
+      };
+    });
     setSelectedGroupIds([]);
     if (selectedId && removeSet.has(selectedId)) {
       setSelectedId(null);
@@ -1151,7 +1171,9 @@ export default function CadDesigner() {
       }
     }
 
-    const expandedChildren: ConstructorElement[] = node.parts.map((sub) => {
+    const expandedChildren: ConstructorElement[] = node.parts
+      .filter((sub) => sub.name !== el.name)
+      .map((sub) => {
       const scaledArgs: Record<string, ParamExpr | boolean> = {};
       for (const [k, v] of Object.entries(sub.args)) {
         if (typeof v === 'boolean') {
@@ -1227,6 +1249,9 @@ export default function CadDesigner() {
     return selectedGroupIds.every((id) => findParentId(elements, id) === firstParent);
   }, [elements, selectedGroupIds]);
 
+  const getLibrarySectionKeyForLevel = (level: GroupLevel): string =>
+    level === 0 ? 'level-0' : level === 1 ? 'level-1' : 'level-2+';
+
   const handleCreateGroup = (level: GroupLevel) => {
     if (selectedGroupIds.length === 0) return;
     const parentId = findParentId(elements, selectedGroupIds[0]);
@@ -1236,17 +1261,46 @@ export default function CadDesigner() {
     );
     if (siblingIds.length === 0) return;
 
-    commitDrawingChange((curr) => ({
-      ...curr,
-      elements: groupSiblingsInTree(
+    const newGroupId = makeId();
+    const previewTree = groupSiblingsInTree(
+      elements,
+      parentId,
+      siblingIds,
+      level,
+      groupNameInput,
+      () => newGroupId
+    );
+    const createdGroup = findElementById(previewTree, newGroupId);
+    let savedRootKey: string | undefined;
+    if (createdGroup) {
+      const { rootKey, entries } = serializeGroupForLibrary(createdGroup, dataset);
+      savedRootKey = rootKey;
+      setDataset((prev) => ({ ...prev, ...entries }));
+      const sectionKey = getLibrarySectionKeyForLevel(level);
+      setCollapsedSections((prev) =>
+        prev[sectionKey] ? { ...prev, [sectionKey]: false } : prev
+      );
+    }
+
+    commitDrawingChange((curr) => {
+      const nextTree = groupSiblingsInTree(
         curr.elements,
         parentId,
         siblingIds,
         level,
         groupNameInput,
-        makeId
-      ),
-    }));
+        () => newGroupId
+      );
+      return {
+        ...curr,
+        elements: savedRootKey
+          ? updateElementInTree(nextTree, newGroupId, (el) => ({
+              ...el,
+              libraryKey: savedRootKey,
+            }))
+          : nextTree,
+      };
+    });
     setSelectedGroupIds([]);
     setGroupNameInput('');
   };
@@ -1261,6 +1315,25 @@ export default function CadDesigner() {
   };
 
   const handleRenameGroup = (groupId: string, nextLabel: string) => {
+    const targetEl = findElementById(elements, groupId);
+    if (
+      targetEl?.libraryKey &&
+      !(targetEl.libraryKey in DEFAULT_PARTS_DATASET)
+    ) {
+      const libKey = targetEl.libraryKey;
+      const fallbackTitle = GROUP_LEVEL_META[targetEl.groupLevel ?? 1].title;
+      setDataset((prev) => {
+        if (!prev[libKey]) return prev;
+        return {
+          ...prev,
+          [libKey]: {
+            ...prev[libKey],
+            label: nextLabel.trim() || fallbackTitle,
+          },
+        };
+      });
+    }
+
     commitDrawingChange(
       (curr) => ({
         ...curr,
@@ -1274,6 +1347,28 @@ export default function CadDesigner() {
   };
 
   const handleChangeGroupLevel = (groupId: string, nextLevel: GroupLevel) => {
+    const targetEl = findElementById(elements, groupId);
+    if (
+      targetEl?.libraryKey &&
+      !(targetEl.libraryKey in DEFAULT_PARTS_DATASET)
+    ) {
+      const libKey = targetEl.libraryKey;
+      setDataset((prev) => {
+        if (!prev[libKey]) return prev;
+        return {
+          ...prev,
+          [libKey]: {
+            ...prev[libKey],
+            level: nextLevel,
+          },
+        };
+      });
+      const sectionKey = getLibrarySectionKeyForLevel(nextLevel);
+      setCollapsedSections((prev) =>
+        prev[sectionKey] ? { ...prev, [sectionKey]: false } : prev
+      );
+    }
+
     commitDrawingChange((curr) => ({
       ...curr,
       elements: updateElementInTree(curr.elements, groupId, (el) => ({
@@ -1292,12 +1387,34 @@ export default function CadDesigner() {
   };
 
   const handleSaveGroupToLibrary = (group: ConstructorElement) => {
-    const { entries } = serializeGroupForLibrary(group, dataset);
+    const { rootKey, entries } = serializeGroupForLibrary(group, dataset);
     setDataset((prev) => ({ ...prev, ...entries }));
+    if (group.libraryKey !== rootKey) {
+      replacePresentElements((prev) =>
+        updateElementInTree(prev, group.id, (el) => ({
+          ...el,
+          libraryKey: rootKey,
+        }))
+      );
+    }
+    const sectionKey = getLibrarySectionKeyForLevel(group.groupLevel ?? 1);
+    setCollapsedSections((prev) =>
+      prev[sectionKey] ? { ...prev, [sectionKey]: false } : prev
+    );
     setSavedGroupId(group.id);
     setTimeout(() => {
       setSavedGroupId((curr) => (curr === group.id ? null : curr));
     }, 1800);
+  };
+
+  const removeCustomLibraryNode = (key: string) => {
+    if (key in DEFAULT_PARTS_DATASET) return;
+    setDataset((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   };
 
   const loadPreset = (preset: typeof PRESET_TUSCAN_PEDESTAL) => {
@@ -1315,16 +1432,45 @@ export default function CadDesigner() {
 
   // JSON Export payload matching parts.json schema
   const generatedPartsJson = useMemo(() => {
-    const cleanKey =
-      profileName.trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'custom_profile';
+    const cleanKey = sanitizeDatasetKey(profileName, 'custom_profile');
+    const trimmedProfile = profileName.trim();
+    const isSingleGroup = elements.length === 1 && Boolean(elements[0]?.isGroup);
+    const singleGroupKey = isSingleGroup
+      ? sanitizeDatasetKey(elements[0].label || elements[0].name, '')
+      : '';
+    const skipSingleGroupWrapper =
+      isSingleGroup &&
+      (!trimmedProfile ||
+        cleanKey === 'custom_profile' ||
+        cleanKey === 'tuskanskiy_pyedestal' ||
+        (singleGroupKey !== '' && singleGroupKey === cleanKey));
+
     const payload = serializeElementsToPartsJson(
       elements,
       cleanKey,
-      profileName.trim() || undefined,
-      dataset
+      trimmedProfile || undefined,
+      dataset,
+      { skipSingleGroupWrapper }
     );
     return JSON.stringify(payload, null, 2);
   }, [dataset, elements, profileName]);
+
+  // Batch export of all user-created / custom elements & groups
+  const userCreatedDataset = useMemo(() => {
+    const custom: PartsDataset = {};
+    for (const [key, node] of Object.entries(dataset)) {
+      if (!(key in DEFAULT_PARTS_DATASET)) {
+        custom[key] = node;
+      }
+    }
+    return custom;
+  }, [dataset]);
+
+  const userCreatedCount = Object.keys(userCreatedDataset).length;
+  const userCreatedPartsJson = useMemo(
+    () => JSON.stringify(userCreatedDataset, null, 2),
+    [userCreatedDataset]
+  );
 
   const closeImportModal = () => {
     setImportModalOpen(false);
@@ -1335,12 +1481,18 @@ export default function CadDesigner() {
   };
 
   const commitImportedDataset = async (parsedDataset: PartsDataset) => {
+    const preCheck = validatePartsDatasetInput(parsedDataset);
+    if (!preCheck.ok) {
+      setImportError(preCheck.error);
+      return false;
+    }
+
     if (!IS_STATIC_EXPORT) {
       try {
         const res = await fetch('/api/parts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(parsedDataset),
+          body: JSON.stringify(preCheck.dataset),
         });
         if (res.ok) {
           const data = await res.json();
@@ -1357,7 +1509,7 @@ export default function CadDesigner() {
       }
     }
 
-    setDataset((prev) => ({ ...prev, ...parsedDataset }));
+    setDataset((prev) => ({ ...prev, ...preCheck.dataset }));
     return true;
   };
 
@@ -1612,13 +1764,23 @@ export default function CadDesigner() {
   };
 
   const handleDownloadJsonFile = () => {
-    const blob = new Blob([generatedPartsJson], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${profileName || 'profile'}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const isCustom = exportModalTab === 'custom';
+    const content = isCustom ? userCreatedPartsJson : generatedPartsJson;
+    const filename = isCustom
+      ? 'ordolab_custom_parts.json'
+      : `${profileName || 'profile'}.json`;
+    const blob = new Blob([content], { type: 'application/json' });
+    downloadBlob(blob, filename);
+  };
+
+  const handleDownloadCustomZipFile = async () => {
+    if (userCreatedCount === 0) return;
+    const zip = new JSZip();
+    for (const [key, node] of Object.entries(userCreatedDataset)) {
+      zip.file(`${key}.json`, JSON.stringify({ [key]: node }, null, 2));
+    }
+    const blob = await zip.generateAsync({ type: 'blob' });
+    downloadBlob(blob, 'ordolab_custom_parts.zip');
   };
 
   // Filtered library lists & dynamic sections
@@ -1877,28 +2039,50 @@ export default function CadDesigner() {
                 <Layers className="w-4 h-4 text-slate-500 dark:text-neutral-400" />
                 <span>Библиотека parts.json</span>
               </h2>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={toggleAllSections}
-                  title={allSectionsCollapsed ? 'Развернуть все разделы' : 'Свернуть все разделы'}
-                  className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 hover:bg-slate-100 dark:hover:bg-neutral-800 rounded transition-colors cursor-pointer"
-                >
-                  {allSectionsCollapsed ? (
-                    <ChevronsUpDown className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronsDownUp className="w-3.5 h-3.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setImportModalOpen(true)}
-                  className="text-xs font-medium text-amber-700 dark:text-neutral-300 hover:text-amber-800 dark:hover:text-neutral-50 flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                >
-                  <FolderPlus className="w-3.5 h-3.5" />
-                  <span>Импорт</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={toggleAllSections}
+                title={allSectionsCollapsed ? 'Развернуть все разделы' : 'Свернуть все разделы'}
+                className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 hover:bg-slate-100 dark:hover:bg-neutral-800 rounded transition-colors cursor-pointer"
+              >
+                {allSectionsCollapsed ? (
+                  <ChevronsUpDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronsDownUp className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(true)}
+                className="px-2 py-1.5 text-xs font-medium text-amber-700 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100/80 dark:hover:bg-amber-950/60 border border-amber-200/80 dark:border-amber-800/60 rounded-md flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                <span>Импорт</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExportModalTab('custom');
+                  setExportJsonModalOpen(true);
+                }}
+                title={
+                  userCreatedCount > 0
+                    ? `Экспортировать все созданные пользователем элементы и объединения (${userCreatedCount})`
+                    : 'Экспорт созданных пользователем элементов (пока пусто)'
+                }
+                className={`px-2 py-1.5 text-xs font-medium rounded-md border flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  userCreatedCount > 0
+                    ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/35 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800/70'
+                    : 'text-slate-500 dark:text-neutral-400 bg-slate-50 dark:bg-neutral-800/60 hover:bg-slate-100 dark:hover:bg-neutral-800 border-slate-200 dark:border-neutral-700'
+                }`}
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Экспорт{userCreatedCount > 0 ? ` (${userCreatedCount})` : ''}
+                </span>
+              </button>
             </div>
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 dark:text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -2018,35 +2202,61 @@ export default function CadDesigner() {
               isCollapsed={Boolean(collapsedSections['level-0'])}
               onToggle={() => toggleSection('level-0')}
             >
-              {level0Entries.map(([key, node]) => (
-                <div
-                  key={key}
-                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-neutral-800/60 transition-colors"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
-                        {node.label || key}
+              {level0Entries.map(([key, node]) => {
+                const isUserNode = !(key in DEFAULT_PARTS_DATASET);
+                return (
+                  <div
+                    key={key}
+                    title={isUserNode ? 'Элемент создан пользователем' : undefined}
+                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                      isUserNode
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50 border-l-2 border-l-emerald-500 dark:border-l-emerald-400'
+                        : 'hover:bg-slate-50 dark:hover:bg-neutral-800/60'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
+                          {node.label || key}
+                        </div>
+                        {renderTermInfoLink(
+                          findGlossaryTermForElement(key, node.label)
+                        )}
                       </div>
-                      {renderTermInfoLink(
-                        findGlossaryTermForElement(key, node.label)
-                      )}
+                      <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
+                        {key} · {node.args.join(', ')}
+                        {isUserNode && (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-sans font-medium">
+                            {' '}· своё
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
-                      {key} · {node.args.join(', ')}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isUserNode && (
+                        <button
+                          type="button"
+                          title="Удалить из библиотеки"
+                          aria-label="Удалить из библиотеки"
+                          onClick={() => removeCustomLibraryNode(key)}
+                          className="p-1.5 text-slate-400 dark:text-neutral-500 hover:text-red-600 dark:hover:text-red-400 rounded transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title="Добавить"
+                        aria-label="Добавить"
+                        onClick={() => addLibraryNode(key)}
+                        className="p-1.5 text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded transition-colors flex items-center justify-center cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    title="Добавить"
-                    aria-label="Добавить"
-                    onClick={() => addLibraryNode(key)}
-                    className="p-1.5 text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded transition-colors shrink-0 flex items-center justify-center cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </CollapsibleLibrarySection>
 
             {/* Composite Nodes level: 1 */}
@@ -2056,35 +2266,61 @@ export default function CadDesigner() {
               isCollapsed={Boolean(collapsedSections['level-1'])}
               onToggle={() => toggleSection('level-1')}
             >
-              {level1Entries.map(([key, node]) => (
-                <div
-                  key={key}
-                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-neutral-800/60 transition-colors"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
-                        {node.label || key}
+              {level1Entries.map(([key, node]) => {
+                const isUserNode = !(key in DEFAULT_PARTS_DATASET);
+                return (
+                  <div
+                    key={key}
+                    title={isUserNode ? 'Элемент создан пользователем' : undefined}
+                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                      isUserNode
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50 border-l-2 border-l-emerald-500 dark:border-l-emerald-400'
+                        : 'hover:bg-slate-50 dark:hover:bg-neutral-800/60'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
+                          {node.label || key}
+                        </div>
+                        {renderTermInfoLink(
+                          findGlossaryTermForElement(key, node.label)
+                        )}
                       </div>
-                      {renderTermInfoLink(
-                        findGlossaryTermForElement(key, node.label)
-                      )}
+                      <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
+                        level {node.level} · {key}
+                        {isUserNode && (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-sans font-medium">
+                            {' '}· своё
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
-                      level {node.level} · {key}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isUserNode && (
+                        <button
+                          type="button"
+                          title="Удалить из библиотеки"
+                          aria-label="Удалить из библиотеки"
+                          onClick={() => removeCustomLibraryNode(key)}
+                          className="p-1.5 text-slate-400 dark:text-neutral-500 hover:text-red-600 dark:hover:text-red-400 rounded transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title="Добавить"
+                        aria-label="Добавить"
+                        onClick={() => addLibraryNode(key)}
+                        className="p-1.5 text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded transition-colors flex items-center justify-center cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    title="Добавить"
-                    aria-label="Добавить"
-                    onClick={() => addLibraryNode(key)}
-                    className="p-1.5 text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded transition-colors shrink-0 flex items-center justify-center cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </CollapsibleLibrarySection>
 
             {/* Constructions level: 2+ */}
@@ -2094,35 +2330,61 @@ export default function CadDesigner() {
               isCollapsed={Boolean(collapsedSections['level-2+'])}
               onToggle={() => toggleSection('level-2+')}
             >
-              {level2Entries.map(([key, node]) => (
-                <div
-                  key={key}
-                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-neutral-800/60 transition-colors"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
-                        {node.label || key}
+              {level2Entries.map(([key, node]) => {
+                const isUserNode = !(key in DEFAULT_PARTS_DATASET);
+                return (
+                  <div
+                    key={key}
+                    title={isUserNode ? 'Элемент создан пользователем' : undefined}
+                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                      isUserNode
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50 border-l-2 border-l-emerald-500 dark:border-l-emerald-400'
+                        : 'hover:bg-slate-50 dark:hover:bg-neutral-800/60'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
+                          {node.label || key}
+                        </div>
+                        {renderTermInfoLink(
+                          findGlossaryTermForElement(key, node.label)
+                        )}
                       </div>
-                      {renderTermInfoLink(
-                        findGlossaryTermForElement(key, node.label)
-                      )}
+                      <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
+                        level {node.level} · {key}
+                        {isUserNode && (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-sans font-medium">
+                            {' '}· своё
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
-                      level {node.level} · {key}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isUserNode && (
+                        <button
+                          type="button"
+                          title="Удалить из библиотеки"
+                          aria-label="Удалить из библиотеки"
+                          onClick={() => removeCustomLibraryNode(key)}
+                          className="p-1.5 text-slate-400 dark:text-neutral-500 hover:text-red-600 dark:hover:text-red-400 rounded transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title="Добавить"
+                        aria-label="Добавить"
+                        onClick={() => addLibraryNode(key)}
+                        className="p-1.5 text-violet-800 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/60 hover:bg-violet-100 dark:hover:bg-violet-900/60 rounded transition-colors flex items-center justify-center cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    title="Добавить"
-                    aria-label="Добавить"
-                    onClick={() => addLibraryNode(key)}
-                    className="p-1.5 text-violet-800 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/60 hover:bg-violet-100 dark:hover:bg-violet-900/60 rounded transition-colors shrink-0 flex items-center justify-center cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </CollapsibleLibrarySection>
 
             {/* Dynamic Custom Sections */}
@@ -2136,39 +2398,65 @@ export default function CadDesigner() {
                   isCollapsed={Boolean(collapsedSections[sectionId])}
                   onToggle={() => toggleSection(sectionId)}
                 >
-                  {entries.map(([key, node]) => (
-                    <div
-                      key={key}
-                      className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-neutral-800/60 transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
-                            {node.label || key}
-                          </div>
-                          {renderTermInfoLink(
-                            findGlossaryTermForElement(key, node.label)
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
-                          level {node.level} · {key}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        title="Добавить"
-                        aria-label="Добавить"
-                        onClick={() => addLibraryNode(key)}
-                        className={`p-1.5 rounded transition-colors shrink-0 flex items-center justify-center cursor-pointer ${
-                          node.level >= 1
-                            ? 'text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60'
-                            : 'text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700'
+                  {entries.map(([key, node]) => {
+                    const isUserNode = !(key in DEFAULT_PARTS_DATASET);
+                    return (
+                      <div
+                        key={key}
+                        title={isUserNode ? 'Элемент создан пользователем' : undefined}
+                        className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                          isUserNode
+                            ? 'bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50 border-l-2 border-l-emerald-500 dark:border-l-emerald-400'
+                            : 'hover:bg-slate-50 dark:hover:bg-neutral-800/60'
                         }`}
                       >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
+                              {node.label || key}
+                            </div>
+                            {renderTermInfoLink(
+                              findGlossaryTermForElement(key, node.label)
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
+                            level {node.level} · {key}
+                            {isUserNode && (
+                              <span className="text-emerald-700 dark:text-emerald-400 font-sans font-medium">
+                                {' '}· своё
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isUserNode && (
+                            <button
+                              type="button"
+                              title="Удалить из библиотеки"
+                              aria-label="Удалить из библиотеки"
+                              onClick={() => removeCustomLibraryNode(key)}
+                              className="p-1.5 text-slate-400 dark:text-neutral-500 hover:text-red-600 dark:hover:text-red-400 rounded transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            title="Добавить"
+                            aria-label="Добавить"
+                            onClick={() => addLibraryNode(key)}
+                            className={`p-1.5 rounded transition-colors flex items-center justify-center cursor-pointer ${
+                              node.level >= 1
+                                ? 'text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60'
+                                : 'text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700'
+                            }`}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </CollapsibleLibrarySection>
               );
             })}
@@ -3274,8 +3562,11 @@ export default function CadDesigner() {
 
               <button
                 type="button"
-                onClick={() => setExportJsonModalOpen(true)}
-                disabled={elements.length === 0}
+                onClick={() => {
+                  setExportModalTab('profile');
+                  setExportJsonModalOpen(true);
+                }}
+                disabled={elements.length === 0 && userCreatedCount === 0}
                 className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-neutral-200 border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 hover:bg-slate-50 dark:hover:bg-neutral-700 disabled:opacity-40 rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <Braces className="w-3.5 h-3.5" />
@@ -4112,7 +4403,7 @@ export default function CadDesigner() {
       {exportJsonModalOpen && (
         <div className="fixed inset-0 z-50 bg-neutral-950/80 flex items-center justify-center p-4">
           <div className="bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-800 rounded-lg w-full max-w-xl p-5 space-y-4 shadow-lg">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-50">
                 Экспорт в формат parts.json
               </h3>
@@ -4125,19 +4416,64 @@ export default function CadDesigner() {
               </button>
             </div>
 
-            <pre className="max-h-96 overflow-auto p-3 text-xs font-mono bg-slate-950 dark:bg-neutral-950 text-slate-100 dark:text-neutral-100 border border-slate-800 dark:border-neutral-800 rounded-md">
-              {generatedPartsJson}
-            </pre>
-
-            <div className="flex items-center justify-end gap-2">
+            <div className="grid grid-cols-2 gap-1 bg-slate-100 dark:bg-neutral-800 p-1 rounded-md">
               <button
                 type="button"
+                onClick={() => setExportModalTab('profile')}
+                className={`py-1.5 px-2.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                  exportModalTab === 'profile'
+                    ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
+                    : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
+                }`}
+              >
+                Текущий чертёж
+              </button>
+              <button
+                type="button"
+                onClick={() => setExportModalTab('custom')}
+                className={`py-1.5 px-2.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                  exportModalTab === 'custom'
+                    ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
+                    : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
+                }`}
+              >
+                Мои элементы и объединения ({userCreatedCount})
+              </button>
+            </div>
+
+            {exportModalTab === 'custom' && userCreatedCount === 0 ? (
+              <div className="p-5 text-center rounded-md border border-dashed border-slate-200 dark:border-neutral-700 bg-slate-50/70 dark:bg-neutral-950/60 space-y-1.5">
+                <p className="text-xs font-medium text-slate-800 dark:text-neutral-200">
+                  В библиотеке пока нет созданных вами элементов или объединений
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-neutral-400">
+                  Выберите элементы в центре и нажмите «+Базовый элемент», «+Облом» или «+Конструкция», либо импортируйте свои JSON-файлы — они сразу появятся в библиотеке и станут доступны для пакетного экспорта.
+                </p>
+              </div>
+            ) : (
+              <pre className="max-h-96 overflow-auto p-3 text-xs font-mono bg-slate-950 dark:bg-neutral-950 text-slate-100 dark:text-neutral-100 border border-slate-800 dark:border-neutral-800 rounded-md">
+                {exportModalTab === 'custom' ? userCreatedPartsJson : generatedPartsJson}
+              </pre>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={
+                  exportModalTab === 'custom'
+                    ? userCreatedCount === 0
+                    : elements.length === 0
+                }
                 onClick={() => {
-                  navigator.clipboard.writeText(generatedPartsJson);
+                  const text =
+                    exportModalTab === 'custom'
+                      ? userCreatedPartsJson
+                      : generatedPartsJson;
+                  navigator.clipboard.writeText(text);
                   setCopiedJson(true);
                   setTimeout(() => setCopiedJson(false), 1800);
                 }}
-                className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-neutral-200 border border-slate-200 dark:border-neutral-700 hover:bg-slate-50 dark:hover:bg-neutral-800 rounded-md flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-neutral-200 border border-slate-200 dark:border-neutral-700 hover:bg-slate-50 dark:hover:bg-neutral-800 rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {copiedJson ? (
                   <>
@@ -4151,10 +4487,28 @@ export default function CadDesigner() {
                   </>
                 )}
               </button>
+
+              {exportModalTab === 'custom' && (
+                <button
+                  type="button"
+                  disabled={userCreatedCount === 0}
+                  onClick={handleDownloadCustomZipFile}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-neutral-200 border border-slate-200 dark:border-neutral-700 hover:bg-slate-50 dark:hover:bg-neutral-800 rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <FileArchive className="w-3.5 h-3.5" />
+                  <span>Скачать .ZIP ({userCreatedCount})</span>
+                </button>
+              )}
+
               <button
                 type="button"
+                disabled={
+                  exportModalTab === 'custom'
+                    ? userCreatedCount === 0
+                    : elements.length === 0
+                }
                 onClick={handleDownloadJsonFile}
-                className="px-4 py-2 text-xs font-semibold text-white dark:text-neutral-950 bg-slate-900 dark:bg-neutral-50 hover:bg-slate-800 dark:hover:bg-neutral-200 rounded-md flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold text-white dark:text-neutral-950 bg-slate-900 dark:bg-neutral-50 hover:bg-slate-800 dark:hover:bg-neutral-200 rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Скачать .JSON</span>

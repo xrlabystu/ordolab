@@ -19,6 +19,54 @@ export interface LibraryNode {
 
 export type PartsDataset = Record<string, LibraryNode>;
 
+const CYRILLIC_TO_LATIN: Record<string, string> = {
+  а: 'a',
+  б: 'b',
+  в: 'v',
+  г: 'g',
+  д: 'd',
+  е: 'e',
+  ё: 'yo',
+  ж: 'zh',
+  з: 'z',
+  и: 'i',
+  й: 'y',
+  к: 'k',
+  л: 'l',
+  м: 'm',
+  н: 'n',
+  о: 'o',
+  п: 'p',
+  р: 'r',
+  с: 's',
+  т: 't',
+  у: 'u',
+  ф: 'f',
+  х: 'kh',
+  ц: 'ts',
+  ч: 'ch',
+  ш: 'sh',
+  щ: 'shch',
+  ъ: '',
+  ы: 'y',
+  ь: '',
+  э: 'e',
+  ю: 'yu',
+  я: 'ya',
+};
+
+export function sanitizeDatasetKey(raw: string, fallback: string): string {
+  const transliterated = Array.from(raw.trim().toLowerCase())
+    .map((ch) => (ch in CYRILLIC_TO_LATIN ? CYRILLIC_TO_LATIN[ch] : ch))
+    .join('');
+
+  const cleaned = transliterated
+    .replace(/[^a-z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  return cleaned || fallback;
+}
+
 export function validatePartsDatasetInput(
   body: unknown
 ): { ok: true; dataset: PartsDataset } | { ok: false; error: string } {
@@ -68,6 +116,35 @@ export function validatePartsDatasetInput(
     };
   }
 
+  const visitState = new Map<string, 1 | 2>();
+  const findCycle = (nodeKey: string): string | null => {
+    const state = visitState.get(nodeKey);
+    if (state === 1) return nodeKey;
+    if (state === 2) return null;
+    visitState.set(nodeKey, 1);
+    const node = validated[nodeKey];
+    if (node) {
+      for (const part of node.parts) {
+        if (part.name && part.name in validated) {
+          const hit = findCycle(part.name);
+          if (hit) return hit;
+        }
+      }
+    }
+    visitState.set(nodeKey, 2);
+    return null;
+  };
+
+  for (const key of Object.keys(validated)) {
+    const cycleKey = findCycle(key);
+    if (cycleKey) {
+      return {
+        ok: false,
+        error: `Обнаружена циклическая ссылка в узле "${cycleKey}": элемент не может ссылаться сам на себя`,
+      };
+    }
+  }
+
   return { ok: true, dataset: validated };
 }
 
@@ -87,13 +164,7 @@ export function normalizeSingleOrDatasetJson(
           .replace(/\.json$/i, '')
           .split(/[\\/]/)
           .pop() || 'imported_part';
-      const cleanKey =
-        baseName
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9_-]/g, '_')
-          .replace(/_+/g, '_')
-          .replace(/^_|_$/g, '') || 'imported_part';
+      const cleanKey = sanitizeDatasetKey(baseName, 'imported_part');
       return { [cleanKey]: obj };
     }
   }

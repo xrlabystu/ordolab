@@ -5,6 +5,10 @@ import type { ConstructorElement } from '@/lib/cad-engine';
 import type { InsertPositionMode } from '@/lib/element-tree';
 import type { GridStepMode, GridUnit } from '@/lib/grid';
 import { DEFAULT_PARTS_DATASET, type PartsDataset } from '@/lib/parts-library';
+import type { SplineNode } from '@/lib/bezier-spline';
+import type { ConstructionMethodSpec } from '@/lib/primitive-methods';
+import type { AnalysisReport } from '@/lib/primitive-analyzer';
+import type { UnderlayState } from '@/lib/primitive-project';
 
 export type UnitMode = 'parts' | 'mm';
 export type ViewportTheme = 'light' | 'dark';
@@ -96,6 +100,16 @@ interface CadSessionContextValue {
   setLeftColWidth: React.Dispatch<React.SetStateAction<number>>;
   centerColWidth: number;
   setCenterColWidth: React.Dispatch<React.SetStateAction<number>>;
+  customConstructionMethods: ConstructionMethodSpec[];
+  setCustomConstructionMethods: React.Dispatch<
+    React.SetStateAction<ConstructionMethodSpec[]>
+  >;
+  primitiveSplineNodes: SplineNode[];
+  setPrimitiveSplineNodes: React.Dispatch<React.SetStateAction<SplineNode[]>>;
+  primitiveUnderlay: UnderlayState | null;
+  setPrimitiveUnderlay: React.Dispatch<React.SetStateAction<UnderlayState | null>>;
+  primitiveReport: AnalysisReport | null;
+  setPrimitiveReport: React.Dispatch<React.SetStateAction<AnalysisReport | null>>;
 }
 
 const CadSessionContext = createContext<CadSessionContextValue | null>(null);
@@ -139,6 +153,15 @@ export default function CadSessionProvider({
   const [hasInitialFit, setHasInitialFit] = useState<boolean>(false);
   const [leftColWidth, setLeftColWidth] = useState<number>(310);
   const [centerColWidth, setCenterColWidth] = useState<number>(460);
+  const [customConstructionMethods, setCustomConstructionMethods] = useState<
+    ConstructionMethodSpec[]
+  >([]);
+  const [primitiveSplineNodes, setPrimitiveSplineNodes] = useState<SplineNode[]>([]);
+  const [primitiveUnderlay, setPrimitiveUnderlay] =
+    useState<UnderlayState | null>(null);
+  const [primitiveReport, setPrimitiveReport] = useState<AnalysisReport | null>(
+    null
+  );
 
   const value = useMemo<CadSessionContextValue>(
     () => ({
@@ -186,6 +209,14 @@ export default function CadSessionProvider({
       setLeftColWidth,
       centerColWidth,
       setCenterColWidth,
+      customConstructionMethods,
+      setCustomConstructionMethods,
+      primitiveSplineNodes,
+      setPrimitiveSplineNodes,
+      primitiveUnderlay,
+      setPrimitiveUnderlay,
+      primitiveReport,
+      setPrimitiveReport,
     }),
     [
       dataset,
@@ -210,6 +241,10 @@ export default function CadSessionProvider({
       hasInitialFit,
       leftColWidth,
       centerColWidth,
+      customConstructionMethods,
+      primitiveSplineNodes,
+      primitiveUnderlay,
+      primitiveReport,
     ]
   );
 

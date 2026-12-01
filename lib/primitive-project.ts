@@ -1,0 +1,200 @@
+import type { Point2D } from './cad-engine';
+import type { SplineNode } from './bezier-spline';
+import type { ElementSourceInfo, LibraryNode } from './parts-library';
+import type { ConstructionMethodSpec } from './primitive-methods';
+
+export interface UnderlayState {
+  dataUrl: string;
+  fileName: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  /** Center position in CAD world coordinates (mm) */
+  xMm: number;
+  yMm: number;
+  /** Scale factor: mm per image pixel */
+  mmPerPixel: number;
+  scaleFactor: number;
+  rotationDeg: number;
+  opacity: number;
+  visible: boolean;
+  locked: boolean;
+}
+
+export interface PrimitiveLabProjectFile {
+  schemaVersion: '1.0.0';
+  name: string;
+  partMm: number;
+  moduleParts: 12 | 18;
+  spline: SplineNode[];
+  selectedMethod?: {
+    methodId: string;
+    methodVersion: string;
+    params: Record<string, number | boolean>;
+  };
+  customMethods?: ConstructionMethodSpec[];
+  savedPrimitive?: {
+    key: string;
+    node: LibraryNode;
+  };
+  source?: ElementSourceInfo;
+  exportedAt: string;
+}
+
+export interface SplinePreset {
+  id: string;
+  label: string;
+  description: string;
+  nodesInParts: Array<{
+    anchor: Point2D;
+    handleIn: Point2D | null;
+    handleOut: Point2D | null;
+    continuity: 'corner' | 'smooth' | 'symmetric';
+  }>;
+}
+
+/**
+ * Coordinates in parts (Y goes downward in OrdoLab CAD coordinates: start Y = 0, bottom Y < 0).
+ */
+export const PRIMITIVE_SPLINE_PRESETS: SplinePreset[] = [
+  {
+    id: 'preset_val_semicircle',
+    label: 'Вал полукруглый (6 п.)',
+    description: 'Классический полукруглый профиль высотой 6 парт и выступом 3 парты',
+    nodesInParts: [
+      {
+        anchor: { x: 10, y: 0 },
+        handleIn: null,
+        handleOut: { x: 11.6569, y: 0 },
+        continuity: 'smooth',
+      },
+      {
+        anchor: { x: 13, y: -3 },
+        handleIn: { x: 13, y: -1.3431 },
+        handleOut: { x: 13, y: -4.6569 },
+        continuity: 'symmetric',
+      },
+      {
+        anchor: { x: 10, y: -6 },
+        handleIn: { x: 11.6569, y: -6 },
+        handleOut: null,
+        continuity: 'smooth',
+      },
+    ],
+  },
+  {
+    id: 'preset_quarter_val',
+    label: 'Четвертной вал (4×4 п.)',
+    description: 'Выпуклая четверть окружности радиусом 4 парты (сверху вниз влево)',
+    nodesInParts: [
+      {
+        anchor: { x: 14, y: 0 },
+        handleIn: null,
+        handleOut: { x: 14, y: -2.2091 },
+        continuity: 'smooth',
+      },
+      {
+        anchor: { x: 10, y: -4 },
+        handleIn: { x: 12.2091, y: -4 },
+        handleOut: null,
+        continuity: 'smooth',
+      },
+    ],
+  },
+  {
+    id: 'preset_kabluchok',
+    label: 'Каблучок (3×4 п.)',
+    description: 'Волнообразный профиль (верх выпуклый, низ вогнутый)',
+    nodesInParts: [
+      {
+        anchor: { x: 13, y: 0 },
+        handleIn: null,
+        handleOut: { x: 13, y: -1.3 },
+        continuity: 'smooth',
+      },
+      {
+        anchor: { x: 11.5, y: -2 },
+        handleIn: { x: 12.15, y: -1.2 },
+        handleOut: { x: 10.85, y: -2.8 },
+        continuity: 'symmetric',
+      },
+      {
+        anchor: { x: 10, y: -4 },
+        handleIn: { x: 10, y: -2.7 },
+        handleOut: null,
+        continuity: 'smooth',
+      },
+    ],
+  },
+  {
+    id: 'preset_three_center',
+    label: 'Трёхцентровой профиль (6 п.)',
+    description: 'Асимметричная плавная кривая с переменным радиусом кривизны',
+    nodesInParts: [
+      {
+        anchor: { x: 10, y: 0 },
+        handleIn: null,
+        handleOut: { x: 12.8, y: 0 },
+        continuity: 'smooth',
+      },
+      {
+        anchor: { x: 14.2, y: -2.2 },
+        handleIn: { x: 14.2, y: -0.9 },
+        handleOut: { x: 14.2, y: -3.5 },
+        continuity: 'smooth',
+      },
+      {
+        anchor: { x: 11, y: -6 },
+        handleIn: { x: 13.1, y: -5.4 },
+        handleOut: null,
+        continuity: 'smooth',
+      },
+    ],
+  },
+];
+
+export function instantiatePresetSpline(
+  preset: SplinePreset,
+  partMm: number
+): SplineNode[] {
+  return preset.nodesInParts.map((n, idx) => ({
+    id: `preset-node-${idx + 1}-${Date.now().toString(36)}`,
+    anchor: { x: n.anchor.x * partMm, y: n.anchor.y * partMm },
+    handleIn: n.handleIn
+      ? { x: n.handleIn.x * partMm, y: n.handleIn.y * partMm }
+      : null,
+    handleOut: n.handleOut
+      ? { x: n.handleOut.x * partMm, y: n.handleOut.y * partMm }
+      : null,
+    continuity: n.continuity,
+  }));
+}
+
+export function createImageCoordinateHelpers(underlay: UnderlayState) {
+  const rad = (underlay.rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const effectiveMmPerPx = underlay.mmPerPixel * underlay.scaleFactor;
+
+  const pixelToWorld = (px: number, py: number): Point2D => {
+    const localX = (px - underlay.naturalWidth / 2) * effectiveMmPerPx;
+    // Image pixel Y goes downward; CAD world Y goes upward
+    const localY = -(py - underlay.naturalHeight / 2) * effectiveMmPerPx;
+    return {
+      x: underlay.xMm + localX * cos - localY * sin,
+      y: underlay.yMm + localX * sin + localY * cos,
+    };
+  };
+
+  const worldToPixel = (wx: number, wy: number): Point2D => {
+    const dx = wx - underlay.xMm;
+    const dy = wy - underlay.yMm;
+    const localX = dx * cos + dy * sin;
+    const localY = -dx * sin + dy * cos;
+    return {
+      x: underlay.naturalWidth / 2 + localX / Math.max(1e-9, effectiveMmPerPx),
+      y: underlay.naturalHeight / 2 - localY / Math.max(1e-9, effectiveMmPerPx),
+    };
+  };
+
+  return { pixelToWorld, worldToPixel, effectiveMmPerPx };
+}

@@ -1,0 +1,500 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DXFBuilder, Shape, type Point2D } from '../lib/cad-engine';
+import {
+  DEFAULT_PARTS_DATASET,
+  validatePartsDatasetInput,
+  type PartsDataset,
+} from '../lib/parts-library';
+import {
+  appendSplineNode,
+  evalCubicBezier,
+  makeSplineId,
+  mergeSegmentsAtNode,
+  moveSplineNodeAnchor,
+  moveSplineNodeHandle,
+  sampleSplineByArcLength,
+  setSplineNodeContinuity,
+  splitSplineSegment,
+  type SplineNode,
+} from '../lib/bezier-spline';
+import {
+  BUILT_IN_CONSTRUCTION_METHODS,
+  evaluateConstructionMethod,
+  evaluateDeclarativeMethod,
+  type ConstructionMethodSpec,
+} from '../lib/primitive-methods';
+import {
+  analyzeSplineAgainstMethods,
+  compareCurveAgainstPrimitives,
+  DEFAULT_ANALYSIS_WEIGHTS,
+  samplePrimitivesByArcLength,
+} from '../lib/primitive-analyzer';
+import {
+  createImageCoordinateHelpers,
+  instantiatePresetSpline,
+  PRIMITIVE_SPLINE_PRESETS,
+  type UnderlayState,
+} from '../lib/primitive-project';
+
+function fitSplineFromSampledCurve(points: Point2D[]): SplineNode[] {
+  // Convert polyline / arc samples into a multi-segment cubic Bezier spline whose anchors & handles lie cleanly along the curve
+  assert.ok(points.length >= 2);
+  const start = points[0];
+  const end = points[points.length - 1];
+  const segCount = Math.min(4, Math.max(2, Math.floor((points.length - 1) / 16)));
+  const nodes: SplineNode[] = [];
+
+  for (let s = 0; s <= segCount; s++) {
+    const idx = Math.round((s / segCount) * (points.length - 1));
+    const anchor = points[idx];
+    const prevIdx = Math.max(0, idx - 2);
+    const nextIdx = Math.min(points.length - 1, idx + 2);
+    const tx = points[nextIdx].x - points[prevIdx].x;
+    const ty = points[nextIdx].y - points[prevIdx].y;
+    const tLen = Math.hypot(tx, ty) || 1;
+    const ux = tx / tLen;
+    const uy = ty / tLen;
+
+    const segSpan = Math.hypot(end.x - start.x, end.y - start.y) / (segCount * 3);
+    nodes.push({
+      id: makeSplineId(`fit-${s}`),
+      anchor: { ...anchor },
+      handleIn:
+        s === 0 ? null : { x: anchor.x - ux * segSpan, y: anchor.y - uy * segSpan },
+      handleOut:
+        s === segCount
+          ? null
+          : { x: anchor.x + ux * segSpan, y: anchor.y + uy * segSpan },
+      continuity: 'smooth',
+    });
+  }
+  return nodes;
+}
+
+function getMethod(id: string): ConstructionMethodSpec {
+  const m = BUILT_IN_CONSTRUCTION_METHODS.find((item) => item.id === id);
+  assert.ok(m, `Expected method ${id} to exist`);
+  return m;
+}
+
+test('Geometry: Shape.chordArc builds exact minor and major circular arcs through endpoints', () => {
+  const shape = new Shape(100, 0);
+  const arcMinor = shape.chordArc(0, 60, 18, true);
+  assert.equal(arcMinor.kind, 'arc');
+  assert.ok(arcMinor.center && arcMinor.radius !== undefined);
+  assert.ok(Math.abs(arcMinor.start.x - 100) < 1e-6);
+  assert.ok(Math.abs(arcMinor.end.x - 100) < 1e-6);
+  assert.ok(Math.abs(arcMinor.end.y - -60) < 1e-6);
+
+  const rStart = Math.hypot(
+    arcMinor.start.x - arcMinor.center.x,
+    arcMinor.start.y - arcMinor.center.y
+  );
+  const rEnd = Math.hypot(
+    arcMinor.end.x - arcMinor.center.x,
+    arcMinor.end.y - arcMinor.center.y
+  );
+  assert.ok(Math.abs(rStart - arcMinor.radius) < 1e-5);
+  assert.ok(Math.abs(rEnd - arcMinor.radius) < 1e-5);
+
+  const shapeMajor = new Shape(100, 0);
+  const arcMajor = shapeMajor.chordArc(0, 40, 28, true);
+  assert.equal(arcMajor.kind, 'arc');
+  assert.ok(arcMajor.svgPath.includes(' 1 1 '), 'Major arc should set SVG large-arc-flag = 1');
+});
+
+test('Geometry: compound C1 arc methods maintain zero tangent kink across junctions and exact endpoints', () => {
+  const start: Point2D = { x: 100, y: 0 };
+  const end: Point2D = { x: 140, y: -60 };
+
+  for (const [id, params] of [
+    ['ogee_two_tangent_arcs', { inflectionU: 0.5, inflectionV: 0.02, tangentOffsetDeg: 22 }],
+    ['scotia_two_arcs', { junctionU: 0.38, junctionV: -0.28, tangentOffsetDeg: 14 }],
+    [
+      'three_center_compound_arc',
+      { u1: 0.28, v1: 0.24, u2: 0.72, v2: 0.22, tangent1OffsetDeg: 18 },
+    ],
+  ] as const) {
+    const method = getMethod(id);
+    const ev = evaluateConstructionMethod(method, start, end, { ...params });
+    assert.equal(ev.valid, true, `${id} should evaluate cleanly: ${ev.reason ?? ''}`);
+    assert.ok(ev.primitives.length >= 2);
+    assert.ok(
+      Math.hypot(ev.primitives[0].start.x - start.x, ev.primitives[0].start.y - start.y) <
+        1e-4
+    );
+    const last = ev.primitives[ev.primitives.length - 1];
+    assert.ok(Math.hypot(last.end.x - end.x, last.end.y - end.y) < 1e-4);
+
+    // Continuity of intermediate endpoints
+    for (let i = 0; i < ev.primitives.length - 1; i++) {
+      const a = ev.primitives[i];
+      const b = ev.primitives[i + 1];
+      assert.ok(Math.hypot(a.end.x - b.start.x, a.end.y - b.start.y) < 1e-4);
+    }
+
+    // C1 tangent continuity at every junction (< 0.1 deg)
+    for (const angle of ev.inspector.junctionAnglesDeg) {
+      assert.ok(angle < 0.1, `${id} junction kink ${angle}° should be < 0.1°`);
+    }
+  }
+});
+
+test('Geometry: underlay pixelToWorld and worldToPixel round-trip accurately with scale and rotation', () => {
+  const underlay: UnderlayState = {
+    dataUrl: 'data:image/png;base64,',
+    fileName: 'drawing.png',
+    naturalWidth: 800,
+    naturalHeight: 600,
+    xMm: 125.5,
+    yMm: -42.25,
+    mmPerPixel: 0.18,
+    scaleFactor: 1.35,
+    rotationDeg: 27.5,
+    opacity: 0.6,
+    visible: true,
+    locked: false,
+  };
+  const { pixelToWorld, worldToPixel } = createImageCoordinateHelpers(underlay);
+
+  for (const pxPt of [
+    { x: 0, y: 0 },
+    { x: 400, y: 300 },
+    { x: 612.4, y: 184.7 },
+  ]) {
+    const world = pixelToWorld(pxPt.x, pxPt.y);
+    const back = worldToPixel(world.x, world.y);
+    assert.ok(Math.abs(back.x - pxPt.x) < 1e-6);
+    assert.ok(Math.abs(back.y - pxPt.y) < 1e-6);
+  }
+});
+
+test('UI & Spline operations: continuity modes, De Casteljau split, merge admissibility, and underlay invariance', () => {
+  let nodes: SplineNode[] = [
+    {
+      id: 'n0',
+      anchor: { x: 100, y: 0 },
+      handleIn: null,
+      handleOut: { x: 120, y: 0 },
+      continuity: 'smooth',
+    },
+    {
+      id: 'n1',
+      anchor: { x: 140, y: -20 },
+      handleIn: { x: 130, y: -10 },
+      handleOut: { x: 150, y: -30 },
+      continuity: 'symmetric',
+    },
+    {
+      id: 'n2',
+      anchor: { x: 110, y: -60 },
+      handleIn: { x: 125, y: -55 },
+      handleOut: null,
+      continuity: 'smooth',
+    },
+  ];
+
+  // Moving outgoing handle of symmetric node n1 mirrors incoming handle in angle and length
+  nodes = moveSplineNodeHandle(nodes, 1, 'out', { x: 155, y: -20 });
+  const n1 = nodes[1];
+  assert.ok(n1.handleIn && n1.handleOut);
+  assert.ok(Math.abs(n1.handleIn.x - 125) < 1e-6);
+  assert.ok(Math.abs(n1.handleIn.y - -20) < 1e-6);
+
+  // Corner mode decouples handles
+  nodes = setSplineNodeContinuity(nodes, 1, 'corner');
+  nodes = moveSplineNodeHandle(nodes, 1, 'out', { x: 140, y: -40 });
+  assert.ok(Math.abs((nodes[1].handleIn?.x ?? 0) - 125) < 1e-6);
+
+  // De Casteljau split preserves exact point on Bezier curve at t = 0.4
+  const expectedMid = evalCubicBezier(
+    nodes[0].anchor,
+    nodes[0].handleOut!,
+    nodes[1].handleIn!,
+    nodes[1].anchor,
+    0.4
+  );
+  const splitRes = splitSplineSegment(nodes, 0, 0.4, 'inserted');
+  assert.equal(splitRes.insertedIndex, 1);
+  assert.ok(Math.hypot(splitRes.nodes[1].anchor.x - expectedMid.x, splitRes.nodes[1].anchor.y - expectedMid.y) < 1e-6);
+
+  // Moving anchor translates attached handles together without affecting anything external
+  const moved = moveSplineNodeAnchor(splitRes.nodes, 1, {
+    x: expectedMid.x + 12,
+    y: expectedMid.y - 8,
+  });
+  assert.ok(Math.abs((moved[1].handleOut?.x ?? 0) - (splitRes.nodes[1].handleOut!.x + 12)) < 1e-6);
+
+  // Merging at smooth inserted node succeeds; sharp reversal corner rejects
+  const merged = mergeSegmentsAtNode(splitRes.nodes, 1);
+  assert.equal(merged.ok, true);
+  assert.equal(merged.nodes.length, splitRes.nodes.length - 1);
+
+  const sharpCornerNodes: SplineNode[] = [
+    { id: 'a', anchor: { x: 100, y: 0 }, handleIn: null, handleOut: { x: 115, y: 0 }, continuity: 'smooth' },
+    { id: 'b', anchor: { x: 140, y: 0 }, handleIn: { x: 130, y: 0 }, handleOut: { x: 120, y: -2 }, continuity: 'corner' },
+    { id: 'c', anchor: { x: 90, y: -10 }, handleIn: { x: 100, y: -8 }, handleOut: null, continuity: 'smooth' },
+  ];
+  const badMerge = mergeSegmentsAtNode(sharpCornerNodes, 1);
+  assert.equal(badMerge.ok, false);
+
+  // Uniform arc-length resampling produces monotonic s and exact totalLength > chord
+  const arcSampled = sampleSplineByArcLength(nodes, 41, 120);
+  assert.equal(arcSampled.samples.length, 41);
+  assert.ok(arcSampled.totalLength > 0);
+  assert.ok(Math.abs(arcSampled.samples[0].s) < 1e-6);
+  assert.ok(Math.abs(arcSampled.samples[40].s - arcSampled.totalLength) < 1e-4);
+});
+
+test('Analyzer: recognizes presets (val semicircle, quarter val, ogee) and recovers accurate fit', async () => {
+  const partMm = 10;
+
+  // 1. Semicircle val preset -> val_two_quarters & circle_arc_one_center both closely fit semicircle
+  const valPreset = PRIMITIVE_SPLINE_PRESETS.find((p) => p.id === 'preset_val_semicircle')!;
+  const valNodes = instantiatePresetSpline(valPreset, partMm);
+  const valReport = await analyzeSplineAgainstMethods(valNodes, BUILT_IN_CONSTRUCTION_METHODS, {
+    partMm,
+    sampleCount: 100,
+    weights: DEFAULT_ANALYSIS_WEIGHTS,
+  });
+  assert.ok(valReport.results.length > 0);
+  assert.equal(valReport.qualityTier, 'exact');
+  assert.ok(valReport.results[0].metrics.rmseParts < 0.03);
+  assert.ok(
+    ['val_two_quarters', 'circle_arc_one_center'].includes(valReport.results[0].method.id)
+  );
+  // Expect treatise Fig. 9 incomplete records to be tracked without breaking analysis
+  assert.equal(valReport.skippedIncomplete.length, 3);
+  for (const inc of valReport.skippedIncomplete) {
+    assert.ok((inc.missingConditions?.length ?? 0) > 0);
+  }
+
+  // 2. Quarter val preset -> quart_circle_arc / quart_ellipse_arc / circle_arc_one_center exact fit
+  const qPreset = PRIMITIVE_SPLINE_PRESETS.find((p) => p.id === 'preset_quarter_val')!;
+  const qNodes = instantiatePresetSpline(qPreset, partMm);
+  const qReport = await analyzeSplineAgainstMethods(qNodes, BUILT_IN_CONSTRUCTION_METHODS, {
+    partMm,
+    sampleCount: 100,
+    weights: DEFAULT_ANALYSIS_WEIGHTS,
+  });
+  assert.equal(qReport.qualityTier, 'exact');
+  assert.ok(qReport.results[0].metrics.rmseParts < 0.02);
+});
+
+test('Analyzer: identifies synthesized ogee C1, scotia, 3-center compound curve, noise tolerance, and rejects mismatched shapes', async () => {
+  const partMm = 10;
+  const start: Point2D = { x: 100, y: 0 };
+  const end: Point2D = { x: 135, y: -55 };
+
+  // Synthesize ground truth C1 ogee
+  const ogeeMethod = getMethod('ogee_two_tangent_arcs');
+  const ogeeTruth = evaluateConstructionMethod(ogeeMethod, start, end, {
+    inflectionU: 0.48,
+    inflectionV: 0.05,
+    tangentOffsetDeg: 24,
+  });
+  assert.equal(ogeeTruth.valid, true);
+  const ogeeSampled = samplePrimitivesByArcLength(ogeeTruth.primitives, 49);
+  const ogeeSpline = fitSplineFromSampledCurve(ogeeSampled.samples.map((s) => s.point));
+
+  const ogeeReport = await analyzeSplineAgainstMethods(ogeeSpline, BUILT_IN_CONSTRUCTION_METHODS, {
+    partMm,
+    sampleCount: 90,
+    weights: DEFAULT_ANALYSIS_WEIGHTS,
+  });
+  const ogeeMatch = ogeeReport.results.find((r) => r.method.id === 'ogee_two_tangent_arcs');
+  assert.ok(ogeeMatch, 'Expected ogee_two_tangent_arcs in results');
+  assert.ok(ogeeMatch.metrics.rmseParts < 0.08, `Expected low RMSE, got ${ogeeMatch.metrics.rmseParts}`);
+
+  // Synthesize ground truth 3-center compound curve
+  const threeMethod = getMethod('three_center_compound_arc');
+  const threeTruth = evaluateConstructionMethod(threeMethod, start, { x: 110, y: -65 }, {
+    u1: 0.28,
+    v1: 0.25,
+    u2: 0.7,
+    v2: 0.26,
+    tangent1OffsetDeg: 20,
+  });
+  assert.equal(threeTruth.valid, true);
+  const threeSampled = samplePrimitivesByArcLength(threeTruth.primitives, 49);
+  const threeSpline = fitSplineFromSampledCurve(threeSampled.samples.map((s) => s.point));
+
+  // Add slight noise (±0.4 mm = 0.04 parts) to interior node
+  const noisyThreeSpline = moveSplineNodeAnchor(threeSpline, 1, {
+    x: threeSpline[1].anchor.x + 0.35,
+    y: threeSpline[1].anchor.y - 0.25,
+  });
+  const threeReport = await analyzeSplineAgainstMethods(
+    noisyThreeSpline,
+    BUILT_IN_CONSTRUCTION_METHODS,
+    { partMm, sampleCount: 90, weights: DEFAULT_ANALYSIS_WEIGHTS }
+  );
+  const threeMatch = threeReport.results.find(
+    (r) => r.method.id === 'three_center_compound_arc'
+  );
+  assert.ok(threeMatch && threeMatch.metrics.rmseParts < 0.12);
+
+  // Unsuitable jagged zigzag spline should be rated insufficient
+  let zig: SplineNode[] = appendSplineNode([], { x: 100, y: 0 });
+  zig = appendSplineNode(zig, { x: 160, y: -15 });
+  zig = appendSplineNode(zig, { x: 70, y: -35 });
+  zig = appendSplineNode(zig, { x: 175, y: -55 });
+  zig = appendSplineNode(zig, { x: 100, y: -80 });
+  const zigReport = await analyzeSplineAgainstMethods(zig, BUILT_IN_CONSTRUCTION_METHODS, {
+    partMm,
+    sampleCount: 90,
+    weights: DEFAULT_ANALYSIS_WEIGHTS,
+  });
+  assert.equal(zigReport.qualityTier, 'insufficient');
+});
+
+test('Declarative JSON method evaluator & incomplete_source guard work as specified', () => {
+  const fig9 = getMethod('val_treatise_fig9_v3');
+  const fig9Eval = evaluateConstructionMethod(fig9, { x: 100, y: 0 }, { x: 100, y: -70 }, {});
+  assert.equal(fig9Eval.valid, false);
+  assert.ok((fig9.missingConditions?.length ?? 0) >= 3);
+
+  const customDecl: ConstructionMethodSpec = {
+    id: 'custom_two_chord_test',
+    version: '1.0.0',
+    name: 'Тестовая двудужная кривая',
+    differentiatingFeature: 'Декларативный метод из 2 дуг через нормальное смещение',
+    geometricPrinciple: 'Узел M на нормали в середине хорды',
+    inputParams: [
+      {
+        key: 'midOffset',
+        label: 'Смещение M',
+        type: 'number',
+        min: -30,
+        max: 30,
+        step: 1,
+        defaultValue: 12,
+        unitKind: 'part',
+        description: 'Смещение промежуточного узла',
+      },
+    ],
+    dependentQuantities: [],
+    declarativeOps: ['1. Найти середину M со смещением midOffset', '2. Провести 2 дуги'],
+    declarativeSteps: [
+      { op: 'point_start', id: 'A' },
+      { op: 'point_end', id: 'B' },
+      { op: 'point_normal', id: 'M', from: 'A', to: 'B', t: 0.5, offset: 'midOffset' },
+      { op: 'emit_chord_arc', from: 'A', to: 'M', sagitta: 4, left: true },
+      { op: 'emit_chord_arc', from: 'M', to: 'B', sagitta: 4, left: true },
+    ],
+    admissibilityRules: ['|AB| > 0'],
+    status: 'ready',
+  };
+
+  const ev = evaluateDeclarativeMethod(customDecl, { x: 100, y: 0 }, { x: 100, y: -60 }, {
+    midOffset: 15,
+  });
+  assert.equal(ev.valid, true);
+  assert.equal(ev.primitives.length, 2);
+  assert.ok(Math.abs(ev.primitives[1].end.y - -60) < 1e-4);
+});
+
+test('Integration: saved primitive exports to parts.json schema, compiles and scales in DXFBuilder at 10mm and 15mm', () => {
+  const start: Point2D = { x: 100, y: 0 };
+  const end: Point2D = { x: 125, y: -50 };
+  const method = getMethod('three_center_compound_arc');
+  const ev = evaluateConstructionMethod(method, start, end, {
+    u1: 0.28,
+    v1: 0.22,
+    u2: 0.72,
+    v2: 0.22,
+    tangent1OffsetDeg: 18,
+  });
+  assert.equal(ev.valid, true);
+
+  const basePartMm = 10;
+  const exported = ev.exportToPartCalls('proportional', basePartMm);
+  assert.deepEqual(exported.args, ['width', 'height']);
+  assert.equal(exported.parts.length, 3);
+
+  const rawDataset: PartsDataset = {
+    ...DEFAULT_PARTS_DATASET,
+    custom_three_center_val: {
+      level: 0,
+      label: 'Тестовый трёхцентровой вал',
+      section: 'Обломы (базовые)',
+      differentiatingFeature: method.differentiatingFeature,
+      methodId: method.id,
+      methodVersion: method.version,
+      semanticTermId: 'val',
+      args: exported.args,
+      parts: exported.parts,
+      primitiveMeta: {
+        startOffset: { dx: 0, dy: 0 },
+        endOffset: { dx: (end.x - start.x) / basePartMm, dy: (start.y - end.y) / basePartMm },
+        solvedParams: { u1: 0.28, v1: 0.22, u2: 0.72, v2: 0.22, tangent1OffsetDeg: 18 },
+      },
+    },
+  };
+
+  const validation = validatePartsDatasetInput(rawDataset);
+  assert.equal(validation.ok, true);
+  if (!validation.ok) return;
+
+  const builder = new DXFBuilder(validation.dataset);
+
+  // Compile at scale 1 part = 10 mm with width = 2.5 part, height = 5 part
+  const c10 = builder.compileProfile(
+    [
+      {
+        id: 'el-1',
+        name: 'custom_three_center_val',
+        args: { width: ['part', '*', 2.5], height: ['part', '*', 5] },
+      },
+    ],
+    { partMm: 10, startXParts: 10, close: false }
+  );
+  assert.equal(c10.allPrimitives.length, 3);
+  assert.ok(Math.abs(c10.endPoint.x - 125) < 1e-3);
+  assert.ok(Math.abs(c10.endPoint.y - -50) < 1e-3);
+
+  // Compile at scale 1 part = 15 mm -> must scale cleanly 1.5x
+  const c15 = builder.compileProfile(
+    [
+      {
+        id: 'el-1',
+        name: 'custom_three_center_val',
+        args: { width: ['part', '*', 2.5], height: ['part', '*', 5] },
+      },
+    ],
+    { partMm: 15, startXParts: 10, close: false }
+  );
+  assert.ok(Math.abs(c15.endPoint.x - 150 - 37.5) < 1e-3);
+  assert.ok(Math.abs(c15.endPoint.y - -75) < 1e-3);
+
+  const dxf = builder.generateDxf(
+    [
+      {
+        id: 'el-1',
+        name: 'custom_three_center_val',
+        args: { width: ['part', '*', 2.5], height: ['part', '*', 5] },
+      },
+    ],
+    { partMm: 10, startXParts: 10, close: true }
+  );
+  assert.ok(dxf.includes('AcDbArc'), 'DXF should emit native ARC entities');
+  assert.ok(dxf.includes('EOF'));
+
+  // Modular mode export
+  const modExported = ev.exportToPartCalls('modular', basePartMm);
+  assert.deepEqual(modExported.args, ['part']);
+  const modMetrics = compareCurveAgainstPrimitives(
+    samplePrimitivesByArcLength(ev.primitives, 60).samples.map((s, i) => ({
+      ...s,
+      segmentIndex: 0,
+      t: i / 59,
+    })),
+    samplePrimitivesByArcLength(ev.primitives, 60).densePoints,
+    samplePrimitivesByArcLength(ev.primitives, 60).totalLength,
+    ev.primitives,
+    10,
+    DEFAULT_ANALYSIS_WEIGHTS
+  );
+  assert.ok(modMetrics.rmseMm < 1e-3);
+});

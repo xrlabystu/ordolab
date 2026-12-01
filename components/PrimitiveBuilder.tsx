@@ -1,0 +1,3406 @@
+'use client';
+
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import Link from 'next/link';
+import {
+  AlertTriangle,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  Crosshair,
+  Download,
+  Eye,
+  EyeOff,
+  FilePlus2,
+  Hand,
+  Image as ImageIcon,
+  Layers,
+  Lock,
+  Magnet,
+  MousePointer,
+  PenTool,
+  Play,
+  Plus,
+  Redo2,
+  RotateCcw,
+  Save,
+  Scissors,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Undo2,
+  Unlock,
+  Upload,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { useCadSession } from '@/components/CadSessionProvider';
+import UiThemeToggle from '@/components/UiThemeToggle';
+import type { Point2D } from '@/lib/cad-engine';
+import {
+  appendSplineNode,
+  closestPointOnSpline,
+  getSegmentControlPoints,
+  getSplineSegmentLength,
+  makeSplineId,
+  mergeSegmentsAtNode,
+  moveSplineNodeAnchor,
+  moveSplineNodeHandle,
+  removeSplineNodeAt,
+  sampleSplineByArcLength,
+  setSplineNodeContinuity,
+  splineSegmentToSvgPath,
+  splineToSvgPath,
+  splitSplineSegment,
+  type SplineContinuity,
+  type SplineNode,
+} from '@/lib/bezier-spline';
+import {
+  computeGridConfig,
+  formatGridAxisLabel,
+  formatGridNum,
+  type GridUnit,
+} from '@/lib/grid';
+import {
+  sanitizeDatasetKey,
+  sanitizeSourceInfo,
+  type LibraryNode,
+  type PrintedEditionInfo,
+  type SourceUrlEntry,
+} from '@/lib/parts-library';
+import {
+  BUILT_IN_CONSTRUCTION_METHODS,
+  evaluateConstructionMethod,
+  type ConstructionMethodSpec,
+  type EvaluatedConstruction,
+} from '@/lib/primitive-methods';
+import {
+  analyzeSplineAgainstMethods,
+  compareCurveAgainstPrimitives,
+  DEFAULT_ANALYSIS_WEIGHTS,
+  type AnalysisReport,
+  type AnalysisWeights,
+  type AnalyzedMethodResult,
+  type CurveComparisonMetrics,
+} from '@/lib/primitive-analyzer';
+import {
+  instantiatePresetSpline,
+  PRIMITIVE_SPLINE_PRESETS,
+  type PrimitiveLabProjectFile,
+  type UnderlayState,
+} from '@/lib/primitive-project';
+import { ARCHITECTURAL_TERMS } from '@/lib/terms-glossary';
+
+type EditorToolMode = 'draw' | 'select' | 'pan' | 'underlay';
+type RightPanelTab = 'params' | 'results' | 'methods';
+
+type DragAction =
+  | { kind: 'pan'; startClientX: number; startClientY: number; panX: number; panY: number }
+  | { kind: 'underlay'; startClientX: number; startClientY: number; origXMm: number; origYMm: number }
+  | { kind: 'anchor'; nodeIndex: number; baseNodes: SplineNode[] }
+  | { kind: 'handle'; nodeIndex: number; side: 'in' | 'out'; baseNodes: SplineNode[] }
+  | { kind: 'all'; startWorld: Point2D; baseNodes: SplineNode[] };
+
+const PRINTED_FIELDS: Array<{
+  key: keyof PrintedEditionInfo;
+  label: string;
+  placeholder: string;
+}> = [
+  { key: 'title', label: 'Основное заглавие', placeholder: 'Название книги / альбома' },
+  {
+    key: 'subtitle',
+    label: 'Сведения, относящиеся к заглавию',
+    placeholder: 'Подзаголовок, тип издания',
+  },
+  {
+    key: 'responsibility',
+    label: 'Сведения об ответственности',
+    placeholder: 'Автор, редактор, составитель',
+  },
+  { key: 'edition', label: 'Издание', placeholder: 'Если не первое издание' },
+  {
+    key: 'publication',
+    label: 'Выходные данные',
+    placeholder: 'Место, издательство, год',
+  },
+  { key: 'extent', label: 'Объём', placeholder: 'Общее количество страниц' },
+  { key: 'pages', label: 'Страница', placeholder: 'Диапазон страниц / номер рисунка' },
+];
+
+function roundDisplay(n: number, decimals = 2): string {
+  const f = 10 ** decimals;
+  const r = Math.round(n * f) / f;
+  if (Math.abs(r) < 1e-6) return '0';
+  return Number.isInteger(r) ? String(r) : r.toFixed(decimals).replace(/\.?0+$/, '');
+}
+
+function getPalette(isDark: boolean) {
+  return isDark
+    ? {
+        bg: '#0A0A0A',
+        minor: 'rgba(255,255,255,0.06)',
+        major: 'rgba(255,255,255,0.14)',
+        superMajor: 'rgba(255,255,255,0.24)',
+        axis: '#EF4444',
+        rulerBg: '#171717',
+        rulerBorder: '#262626',
+        rulerMinor: '#404040',
+        rulerMajor: '#737373',
+        rulerSuper: '#A3A3A3',
+        rulerLabel: '#A3A3A3',
+      }
+    : {
+        bg: '#FFFFFF',
+        minor: 'rgba(15,23,42,0.06)',
+        major: 'rgba(15,23,42,0.14)',
+        superMajor: 'rgba(15,23,42,0.26)',
+        axis: '#DC2626',
+        rulerBg: '#F8FAFC',
+        rulerBorder: '#E2E8F0',
+        rulerMinor: '#CBD5E1',
+        rulerMajor: '#64748B',
+        rulerSuper: '#334155',
+        rulerLabel: '#475569',
+      };
+}
+
+export default function PrimitiveBuilder() {
+  const {
+    dataset,
+    setDataset,
+    customConstructionMethods,
+    setCustomConstructionMethods,
+    primitiveSplineNodes,
+    setPrimitiveSplineNodes,
+    primitiveUnderlay,
+    setPrimitiveUnderlay,
+    primitiveReport,
+    setPrimitiveReport,
+  } = useCadSession();
+
+  // Initialize default preset on first visit if spline is completely empty
+  const [splinePast, setSplinePast] = useState<SplineNode[][]>([]);
+  const [splineFuture, setSplineFuture] = useState<SplineNode[][]>([]);
+
+  const nodes = primitiveSplineNodes;
+  const setNodesDirect = setPrimitiveSplineNodes;
+
+  const commitSplineChange = useCallback(
+    (updater: (prev: SplineNode[]) => SplineNode[], recordHistory = true) => {
+      setNodesDirect((prev) => {
+        const next = updater(prev);
+        if (recordHistory) {
+          setSplinePast((p) => [...p.slice(-60), prev]);
+          setSplineFuture([]);
+        }
+        return next;
+      });
+    },
+    [setNodesDirect]
+  );
+
+  // Modular & grid settings
+  const [partMm, setPartMm] = useState<number>(10);
+  const [moduleParts, setModuleParts] = useState<12 | 18>(12);
+  const [unitMode, setUnitMode] = useState<GridUnit>('parts');
+  const [snapStepParts, setSnapStepParts] = useState<number>(0.5);
+  const [snapBoundaries, setSnapBoundaries] = useState<boolean>(true);
+  const [snapIntermediate, setSnapIntermediate] = useState<boolean>(false);
+  const [showRulers, setShowRulers] = useState<boolean>(true);
+  const [showTangents, setShowTangents] = useState<boolean>(true);
+  const [showLengths, setShowLengths] = useState<boolean>(true);
+  const [isDarkCanvas, setIsDarkCanvas] = useState<boolean>(true);
+
+  // Editor state
+  const [toolMode, setToolMode] = useState<EditorToolMode>('draw');
+  const [rightTab, setRightTab] = useState<RightPanelTab>('params');
+  const [selectedNodeIdx, setSelectedNodeIdx] = useState<number | null>(null);
+  const [selectedSegIdx, setSelectedSegIdx] = useState<number | null>(null);
+  const [wholeCurveSelected, setWholeCurveSelected] = useState<boolean>(false);
+  const [cursorWorld, setCursorWorld] = useState<Point2D | null>(null);
+
+  // Viewport transform
+  const [zoom, setZoom] = useState<number>(4);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 80, y: 110 });
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({
+    w: 760,
+    h: 560,
+  });
+
+  // Analyzer config & state
+  const [sampleCount, setSampleCount] = useState<number>(120);
+  const [exactTolParts, setExactTolParts] = useState<number>(0.08);
+  const [weights, setWeights] = useState<AnalysisWeights>(DEFAULT_ANALYSIS_WEIGHTS);
+  const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+
+  // Selected result & manual refinement
+  const [selectedMethodId, setSelectedMethodId] = useState<string | null>(null);
+  const [manualParams, setManualParams] = useState<Record<string, number | boolean> | null>(
+    null
+  );
+  const [showOriginalCurve, setShowOriginalCurve] = useState<boolean>(true);
+  const [showMatchedCurve, setShowMatchedCurve] = useState<boolean>(true);
+  const [showDivergenceZones, setShowDivergenceZones] = useState<boolean>(true);
+  const [showMaxDeviation, setShowMaxDeviation] = useState<boolean>(true);
+  const [showAuxGeometry, setShowAuxGeometry] = useState<boolean>(true);
+
+  // Save modal
+  const [saveModalOpen, setSaveModalOpen] = useState<boolean>(false);
+  const [saveLabel, setSaveLabel] = useState<string>('');
+  const [saveKey, setSaveKey] = useState<string>('');
+  const [saveDiffFeature, setSaveDiffFeature] = useState<string>('');
+  const [saveParamMode, setSaveParamMode] = useState<'proportional' | 'modular'>(
+    'proportional'
+  );
+  const [saveTermId, setSaveTermId] = useState<string>('');
+  const [saveDescription, setSaveDescription] = useState<string>('');
+  const [saveUrls, setSaveUrls] = useState<SourceUrlEntry[]>([]);
+  const [savePrinted, setSavePrinted] = useState<PrintedEditionInfo>({});
+  const [statusMessage, setStatusMessage] = useState<{
+    kind: 'info' | 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Custom declarative method import modal
+  const [methodImportOpen, setMethodImportOpen] = useState<boolean>(false);
+  const [methodImportText, setMethodImportText] = useState<string>('');
+  const [methodImportErr, setMethodImportErr] = useState<string | null>(null);
+
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<DragAction | null>(null);
+  const analysisAbortRef = useRef<AbortController | null>(null);
+  const underlayInputRef = useRef<HTMLInputElement | null>(null);
+  const projectImportRef = useRef<HTMLInputElement | null>(null);
+
+  const allMethods = useMemo(
+    () => [...BUILT_IN_CONSTRUCTION_METHODS, ...customConstructionMethods],
+    [customConstructionMethods]
+  );
+
+  // Measure canvas wrapper cleanly with ResizeObserver
+  useEffect(() => {
+    const el = canvasWrapRef.current;
+    if (!el) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setViewportSize({ w: rect.width, h: rect.height });
+      }
+    };
+    update();
+    const obs = new ResizeObserver(update);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  // Coordinate helpers
+  const screenToWorld = useCallback(
+    (clientX: number, clientY: number): Point2D => {
+      const el = canvasWrapRef.current;
+      if (!el) return { x: 0, y: 0 };
+      const rect = el.getBoundingClientRect();
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
+      const svgX = (sx - pan.x) / zoom;
+      const svgY = (sy - pan.y) / zoom;
+      return { x: svgX, y: -svgY };
+    },
+    [pan.x, pan.y, zoom]
+  );
+
+  const snapWorldPoint = useCallback(
+    (pt: Point2D, shouldSnap: boolean): Point2D => {
+      if (!shouldSnap) return pt;
+      const stepMm =
+        unitMode === 'parts'
+          ? Math.max(0.05, snapStepParts) * partMm
+          : Math.max(0.5, snapStepParts);
+      return {
+        x: Math.round(pt.x / stepMm) * stepMm,
+        y: Math.round(pt.y / stepMm) * stepMm,
+      };
+    },
+    [partMm, snapStepParts, unitMode]
+  );
+
+  const fitCurveToCanvas = useCallback(
+    (targetNodes: SplineNode[]) => {
+      if (targetNodes.length === 0) {
+        setZoom(4);
+        setPan({ x: Math.round(viewportSize.w * 0.25), y: Math.round(viewportSize.h * 0.25) });
+        return;
+      }
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const n of targetNodes) {
+        const pts = [n.anchor, n.handleIn, n.handleOut].filter(Boolean) as Point2D[];
+        for (const p of pts) {
+          minX = Math.min(minX, p.x);
+          maxX = Math.max(maxX, p.x);
+          minY = Math.min(minY, -p.y);
+          maxY = Math.max(maxY, -p.y);
+        }
+      }
+      const w = Math.max(20, maxX - minX);
+      const h = Math.max(20, maxY - minY);
+      const pad = 110;
+      const z = Math.min(
+        24,
+        Math.max(
+          0.5,
+          Math.min(
+            (viewportSize.w - pad) / w,
+            (viewportSize.h - pad) / h
+          )
+        )
+      );
+      setZoom(z);
+      setPan({
+        x: viewportSize.w / 2 - ((minX + maxX) / 2) * z,
+        y: viewportSize.h / 2 - ((minY + maxY) / 2) * z,
+      });
+    },
+    [viewportSize.h, viewportSize.w]
+  );
+
+  const handleUndo = useCallback(() => {
+    setSplinePast((past) => {
+      if (past.length === 0) return past;
+      const prev = past[past.length - 1];
+      setNodesDirect((curr) => {
+        setSplineFuture((f) => [curr, ...f]);
+        return prev;
+      });
+      return past.slice(0, -1);
+    });
+  }, [setNodesDirect]);
+
+  const handleRedo = useCallback(() => {
+    setSplineFuture((future) => {
+      if (future.length === 0) return future;
+      const next = future[0];
+      setNodesDirect((curr) => {
+        setSplinePast((p) => [...p, curr]);
+        return next;
+      });
+      return future.slice(1);
+    });
+  }, [setNodesDirect]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+      } else if (e.key === 'Escape') {
+        setSelectedNodeIdx(null);
+        setSelectedSegIdx(null);
+        setWholeCurveSelected(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleRedo, handleUndo]);
+
+  // Underlay file upload
+  const handleUnderlayUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) {
+      setStatusMessage({
+        kind: 'error',
+        text: 'Поддерживаются только изображения PNG, JPG/JPEG и WEBP.',
+      });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      const img = new window.Image();
+      img.onload = () => {
+        // Fit image nicely in current world coordinates (~12 parts tall)
+        const targetHeightMm = 12 * partMm;
+        const mmPerPixel = targetHeightMm / Math.max(1, img.naturalHeight);
+        const centerWorld = screenToWorld(
+          (canvasWrapRef.current?.getBoundingClientRect().left ?? 0) +
+            viewportSize.w / 2,
+          (canvasWrapRef.current?.getBoundingClientRect().top ?? 0) +
+            viewportSize.h / 2
+        );
+        setPrimitiveUnderlay({
+          dataUrl,
+          fileName: file.name,
+          naturalWidth: img.naturalWidth,
+          naturalHeight: img.naturalHeight,
+          xMm: nodes.length >= 2 ? (nodes[0].anchor.x + nodes[nodes.length - 1].anchor.x) / 2 : centerWorld.x,
+          yMm: nodes.length >= 2 ? (nodes[0].anchor.y + nodes[nodes.length - 1].anchor.y) / 2 : centerWorld.y,
+          mmPerPixel,
+          scaleFactor: 1,
+          rotationDeg: 0,
+          opacity: 0.55,
+          visible: true,
+          locked: false,
+        });
+        setStatusMessage({
+          kind: 'info',
+          text: `Подложка «${file.name}» загружена (${img.naturalWidth}×${img.naturalHeight} пикс.).`,
+        });
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Run / Cancel analysis
+  const runAnalysis = async () => {
+    if (nodes.length < 2) {
+      setAnalysisError('Постройте кривую минимум из 2 узловых точек (начало и конец).');
+      return;
+    }
+    analysisAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    analysisAbortRef.current = ctrl;
+
+    setIsAnalyzing(true);
+    setAnalysisError(null);
+
+    try {
+      const report = await analyzeSplineAgainstMethods(
+        nodes,
+        allMethods,
+        {
+          partMm,
+          sampleCount,
+          weights,
+          exactRmseThresholdParts: exactTolParts,
+        },
+        ctrl.signal
+      );
+      setPrimitiveReport(report);
+      if (report.results.length > 0) {
+        const top = report.results[0];
+        setSelectedMethodId(top.method.id);
+        setManualParams({ ...top.params });
+      } else {
+        setSelectedMethodId(null);
+        setManualParams(null);
+      }
+      setRightTab('results');
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        setStatusMessage({ kind: 'info', text: 'Анализ отменён пользователем.' });
+      } else {
+        setAnalysisError('Ошибка при выполнении анализа геометрии.');
+      }
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const cancelAnalysis = () => {
+    analysisAbortRef.current?.abort();
+    setIsAnalyzing(false);
+  };
+
+  // Live evaluation & metrics for currently selected result + manual edits
+  const activeResultEntry: AnalyzedMethodResult | null = useMemo(() => {
+    if (!primitiveReport || primitiveReport.results.length === 0) return null;
+    if (selectedMethodId) {
+      const match = primitiveReport.results.find(
+        (r) => r.method.id === selectedMethodId
+      );
+      if (match) return match;
+    }
+    return primitiveReport.results[0];
+  }, [primitiveReport, selectedMethodId]);
+
+  const sampledSpline = useMemo(
+    () => sampleSplineByArcLength(nodes, sampleCount, 180),
+    [nodes, sampleCount]
+  );
+
+  const liveOverlay: {
+    method: ConstructionMethodSpec;
+    params: Record<string, number | boolean>;
+    evaluation: EvaluatedConstruction;
+    metrics: CurveComparisonMetrics | null;
+  } | null = useMemo(() => {
+    if (!activeResultEntry || nodes.length < 2) return null;
+    const params = manualParams ?? activeResultEntry.params;
+    const start = nodes[0].anchor;
+    const end = nodes[nodes.length - 1].anchor;
+    const evaluation = evaluateConstructionMethod(
+      activeResultEntry.method,
+      start,
+      end,
+      params
+    );
+    const metrics =
+      evaluation.valid && evaluation.primitives.length > 0
+        ? compareCurveAgainstPrimitives(
+            sampledSpline.samples,
+            sampledSpline.densePoints,
+            sampledSpline.totalLength,
+            evaluation.primitives,
+            partMm,
+            weights
+          )
+        : null;
+    return {
+      method: activeResultEntry.method,
+      params,
+      evaluation,
+      metrics,
+    };
+  }, [
+    activeResultEntry,
+    manualParams,
+    nodes,
+    partMm,
+    sampledSpline,
+    weights,
+  ]);
+
+  const handleSelectAnalysisResult = (entry: AnalyzedMethodResult) => {
+    setSelectedMethodId(entry.method.id);
+    setManualParams({ ...entry.params });
+  };
+
+  const handleResetManualToAnalyzed = () => {
+    if (!activeResultEntry) return;
+    setManualParams({ ...activeResultEntry.params });
+  };
+
+  // Pointer interactions on canvas
+  const handleCanvasPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button === 1 || toolMode === 'pan') {
+      dragRef.current = {
+        kind: 'pan',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        panX: pan.x,
+        panY: pan.y,
+      };
+      return;
+    }
+
+    if (toolMode === 'underlay' && primitiveUnderlay && !primitiveUnderlay.locked) {
+      dragRef.current = {
+        kind: 'underlay',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origXMm: primitiveUnderlay.xMm,
+        origYMm: primitiveUnderlay.yMm,
+      };
+      return;
+    }
+
+    const rawWorld = screenToWorld(e.clientX, e.clientY);
+
+    if (toolMode === 'draw') {
+      // Snap first point and new endpoint when boundary snapping enabled
+      const shouldSnap = nodes.length === 0 ? snapBoundaries : snapBoundaries || snapIntermediate;
+      const targetPt = snapWorldPoint(rawWorld, shouldSnap);
+      commitSplineChange((prev) => appendSplineNode(prev, targetPt));
+      setSelectedNodeIdx(nodes.length);
+      setSelectedSegIdx(null);
+      setWholeCurveSelected(false);
+      return;
+    }
+
+    if (toolMode === 'select') {
+      if (wholeCurveSelected && nodes.length >= 2) {
+        dragRef.current = {
+          kind: 'all',
+          startWorld: rawWorld,
+          baseNodes: nodes,
+        };
+        return;
+      }
+
+      // Check proximity to existing curve segment
+      const hit = closestPointOnSpline(nodes, rawWorld);
+      const tolWorld = 10 / zoom;
+      if (hit && hit.dist <= tolWorld) {
+        setSelectedSegIdx(hit.segIndex);
+        setSelectedNodeIdx(null);
+        setWholeCurveSelected(false);
+      } else {
+        setSelectedNodeIdx(null);
+        setSelectedSegIdx(null);
+        setWholeCurveSelected(false);
+      }
+    }
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const world = screenToWorld(e.clientX, e.clientY);
+    setCursorWorld(world);
+
+    const drag = dragRef.current;
+    if (!drag) return;
+
+    if (drag.kind === 'pan') {
+      setPan({
+        x: drag.panX + (e.clientX - drag.startClientX),
+        y: drag.panY + (e.clientY - drag.startClientY),
+      });
+    } else if (drag.kind === 'underlay') {
+      const dxMm = (e.clientX - drag.startClientX) / zoom;
+      const dyMm = -(e.clientY - drag.startClientY) / zoom;
+      setPrimitiveUnderlay((prev) =>
+        prev
+          ? {
+              ...prev,
+              xMm: drag.origXMm + dxMm,
+              yMm: drag.origYMm + dyMm,
+            }
+          : prev
+      );
+    } else if (drag.kind === 'anchor') {
+      const isBoundary =
+        drag.nodeIndex === 0 || drag.nodeIndex === drag.baseNodes.length - 1;
+      const snapped = snapWorldPoint(
+        world,
+        isBoundary ? snapBoundaries : snapIntermediate
+      );
+      setNodesDirect(moveSplineNodeAnchor(drag.baseNodes, drag.nodeIndex, snapped));
+    } else if (drag.kind === 'handle') {
+      const snapped = snapWorldPoint(world, snapIntermediate);
+      setNodesDirect(
+        moveSplineNodeHandle(drag.baseNodes, drag.nodeIndex, drag.side, snapped)
+      );
+    } else if (drag.kind === 'all') {
+      const dx = world.x - drag.startWorld.x;
+      const dy = world.y - drag.startWorld.y;
+      setNodesDirect(
+        drag.baseNodes.map((n) => ({
+          ...n,
+          anchor: { x: n.anchor.x + dx, y: n.anchor.y + dy },
+          handleIn: n.handleIn
+            ? { x: n.handleIn.x + dx, y: n.handleIn.y + dy }
+            : null,
+          handleOut: n.handleOut
+            ? { x: n.handleOut.x + dx, y: n.handleOut.y + dy }
+            : null,
+        }))
+      );
+    }
+  };
+
+  const handleCanvasPointerUp = () => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (
+      drag &&
+      (drag.kind === 'anchor' || drag.kind === 'handle' || drag.kind === 'all')
+    ) {
+      setSplinePast((p) => [...p.slice(-60), drag.baseNodes]);
+      setSplineFuture([]);
+    }
+  };
+
+  const handleWheelZoom = (e: React.WheelEvent<SVGSVGElement>) => {
+    e.preventDefault();
+    const el = canvasWrapRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    const nextZoom = Math.min(40, Math.max(0.4, zoom * factor));
+    const worldX = (sx - pan.x) / zoom;
+    const worldY = (sy - pan.y) / zoom;
+    setZoom(nextZoom);
+    setPan({
+      x: sx - worldX * nextZoom,
+      y: sy - worldY * nextZoom,
+    });
+  };
+
+  // Grid & Rulers calculations
+  const gridConfig = useMemo(
+    () =>
+      computeGridConfig({
+        zoom,
+        partMm,
+        moduleParts,
+        gridUnit: unitMode,
+        gridStepMode: 'auto',
+        manualStep: 1,
+      }),
+    [moduleParts, partMm, unitMode, zoom]
+  );
+
+  const gridBounds = useMemo(() => {
+    const w = viewportSize.w;
+    const h = viewportSize.h;
+    const worldLeft = -pan.x / zoom - 100 / zoom;
+    const worldRight = (w - pan.x) / zoom + 100 / zoom;
+    const worldTop = -pan.y / zoom - 100 / zoom;
+    const worldBottom = (h - pan.y) / zoom + 100 / zoom;
+
+    const sampleRange = (step: number, minVal: number, maxVal: number, maxCount: number) => {
+      if (!(step > 0) || !Number.isFinite(step)) return [] as number[];
+      const start = Math.floor(minVal / step) * step;
+      const end = Math.ceil(maxVal / step) * step;
+      const count = Math.ceil((end - start) / step);
+      if (count > maxCount) return [] as number[];
+      const arr: number[] = [];
+      for (let i = 0; i <= count; i++) arr.push(start + i * step);
+      return arr;
+    };
+
+    return {
+      worldLeft,
+      worldRight,
+      worldTop,
+      worldBottom,
+      minorXs: sampleRange(gridConfig.minorStepMm, worldLeft, worldRight, 240),
+      minorYs: sampleRange(gridConfig.minorStepMm, worldTop, worldBottom, 240),
+      majorXs: sampleRange(gridConfig.majorStepMm, worldLeft, worldRight, 120),
+      majorYs: sampleRange(gridConfig.majorStepMm, worldTop, worldBottom, 120),
+      superMajorXs: gridConfig.superMajorStepMm
+        ? sampleRange(gridConfig.superMajorStepMm, worldLeft, worldRight, 80)
+        : [],
+      superMajorYs: gridConfig.superMajorStepMm
+        ? sampleRange(gridConfig.superMajorStepMm, worldTop, worldBottom, 80)
+        : [],
+    };
+  }, [gridConfig, pan.x, pan.y, viewportSize.h, viewportSize.w, zoom]);
+
+  const palette = getPalette(isDarkCanvas);
+  const majorStepPx = gridConfig.majorStepMm * zoom;
+  const hrMajorLabelStride = majorStepPx < 22 ? 5 : majorStepPx < 44 ? 2 : 1;
+  const vrMajorLabelStride = majorStepPx < 14 ? 5 : majorStepPx < 24 ? 2 : 1;
+
+  // Save primitive modal handlers
+  const openSaveModal = () => {
+    if (!liveOverlay || !liveOverlay.evaluation.valid) return;
+    const m = liveOverlay.method;
+    setSaveLabel(m.name);
+    setSaveKey(sanitizeDatasetKey(`${m.name}_${m.id.slice(0, 6)}`, 'custom_primitive'));
+    setSaveDiffFeature(m.differentiatingFeature);
+    setSaveTermId(m.semanticTermId ?? '');
+    const exp = liveOverlay.evaluation.exportToPartCalls(saveParamMode, partMm);
+    setSaveDescription(exp.constructionDescription);
+    setSaveUrls(m.source?.urls ? [...m.source.urls] : []);
+    setSavePrinted(m.source?.printed ? { ...m.source.printed } : {});
+    setSaveModalOpen(true);
+  };
+
+  const handleSavePrimitiveToLibrary = () => {
+    if (!liveOverlay || !liveOverlay.evaluation.valid || nodes.length < 2) return;
+    const cleanKey = sanitizeDatasetKey(saveKey || saveLabel, 'custom_primitive');
+    const exp = liveOverlay.evaluation.exportToPartCalls(saveParamMode, partMm);
+    const start = nodes[0].anchor;
+    const end = nodes[nodes.length - 1].anchor;
+    const sanitizedSource = sanitizeSourceInfo({
+      urls: saveUrls,
+      printed: savePrinted,
+    });
+
+    const newNode: LibraryNode = {
+      level: 0,
+      label: saveLabel.trim() || liveOverlay.method.name,
+      description: saveDescription.trim() || exp.constructionDescription,
+      differentiatingFeature:
+        saveDiffFeature.trim() || liveOverlay.method.differentiatingFeature,
+      methodId: liveOverlay.method.id,
+      methodVersion: liveOverlay.method.version,
+      ...(saveTermId ? { semanticTermId: saveTermId } : {}),
+      ...(sanitizedSource ? { source: sanitizedSource } : {}),
+      primitiveMeta: {
+        startOffset: { dx: 0, dy: 0 },
+        endOffset: {
+          dx: Number(((end.x - start.x) / partMm).toFixed(4)),
+          dy: Number(((start.y - end.y) / partMm).toFixed(4)),
+        },
+        solvedParams: { ...liveOverlay.params },
+        constructionDescription: exp.constructionDescription,
+      },
+      args: exp.args,
+      parts: exp.parts,
+    };
+
+    setDataset((prev) => ({
+      ...prev,
+      [cleanKey]: newNode,
+    }));
+    setSaveModalOpen(false);
+    setStatusMessage({
+      kind: 'success',
+      text: `Примитив «${newNode.label}» (${cleanKey}) сохранён в библиотеку OrdoLab (level: 0). Теперь его можно использовать на вкладке «Чертеж».`,
+    });
+  };
+
+  const handleExportProject = () => {
+    const start = nodes[0]?.anchor;
+    const end = nodes[nodes.length - 1]?.anchor;
+    const proj: PrimitiveLabProjectFile = {
+      schemaVersion: '1.0.0',
+      name: saveLabel || 'primitive_project',
+      partMm,
+      moduleParts,
+      spline: nodes,
+      selectedMethod: liveOverlay
+        ? {
+            methodId: liveOverlay.method.id,
+            methodVersion: liveOverlay.method.version,
+            params: liveOverlay.params,
+          }
+        : undefined,
+      customMethods: customConstructionMethods,
+      source: sanitizeSourceInfo({ urls: saveUrls, printed: savePrinted }),
+      exportedAt: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(proj, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `primitive_project_${start && end ? 'curve' : 'draft'}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportProject = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text()) as Partial<PrimitiveLabProjectFile>;
+      if (!Array.isArray(parsed.spline)) {
+        setStatusMessage({ kind: 'error', text: 'Некорректный файл проекта примитива.' });
+        return;
+      }
+      if (typeof parsed.partMm === 'number' && parsed.partMm > 0) setPartMm(parsed.partMm);
+      if (parsed.moduleParts === 12 || parsed.moduleParts === 18) setModuleParts(parsed.moduleParts);
+      if (Array.isArray(parsed.customMethods)) {
+        setCustomConstructionMethods(parsed.customMethods);
+      }
+      commitSplineChange(() => parsed.spline as SplineNode[]);
+      setPrimitiveReport(null);
+      fitCurveToCanvas(parsed.spline as SplineNode[]);
+      setStatusMessage({ kind: 'success', text: `Проект «${file.name}» загружен.` });
+    } catch {
+      setStatusMessage({ kind: 'error', text: 'Не удалось разобрать JSON-файл проекта.' });
+    }
+  };
+
+  const handleImportCustomMethod = () => {
+    try {
+      const parsed = JSON.parse(methodImportText) as ConstructionMethodSpec;
+      if (!parsed.id || !parsed.name || !parsed.differentiatingFeature) {
+        setMethodImportErr('Требуются поля id, name и differentiatingFeature.');
+        return;
+      }
+      const normalized: ConstructionMethodSpec = {
+        ...parsed,
+        version: parsed.version || '1.0.0',
+        inputParams: Array.isArray(parsed.inputParams) ? parsed.inputParams : [],
+        dependentQuantities: Array.isArray(parsed.dependentQuantities)
+          ? parsed.dependentQuantities
+          : [],
+        declarativeOps: Array.isArray(parsed.declarativeOps)
+          ? parsed.declarativeOps
+          : [],
+        admissibilityRules: Array.isArray(parsed.admissibilityRules)
+          ? parsed.admissibilityRules
+          : [],
+        status: parsed.status === 'incomplete_source' ? 'incomplete_source' : 'ready',
+      };
+      setCustomConstructionMethods((prev) => [
+        ...prev.filter((m) => m.id !== normalized.id),
+        normalized,
+      ]);
+      setMethodImportErr(null);
+      setMethodImportOpen(false);
+      setMethodImportText('');
+      setStatusMessage({
+        kind: 'success',
+        text: `Метод «${normalized.name}» добавлен в библиотеку методов.`,
+      });
+    } catch {
+      setMethodImportErr('Невалидный JSON метода построения.');
+    }
+  };
+
+  const selectedNode =
+    selectedNodeIdx !== null && nodes[selectedNodeIdx] ? nodes[selectedNodeIdx] : null;
+  const selectedSegCp =
+    selectedSegIdx !== null ? getSegmentControlPoints(nodes, selectedSegIdx) : null;
+
+  const splinePath = useMemo(() => splineToSvgPath(nodes), [nodes]);
+  const chordMm =
+    nodes.length >= 2
+      ? Math.hypot(
+          nodes[nodes.length - 1].anchor.x - nodes[0].anchor.x,
+          nodes[nodes.length - 1].anchor.y - nodes[0].anchor.y
+        )
+      : 0;
+
+  return (
+    <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100 overflow-x-hidden">
+      {/* Top Bar (3-zone contract) */}
+      <header className="h-14 shrink-0 bg-white dark:bg-neutral-900 border-b border-slate-200 dark:border-neutral-800 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8">
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 text-base font-bold tracking-tight text-slate-900 dark:text-neutral-50 whitespace-nowrap shrink-0 hover:text-amber-700 dark:hover:text-neutral-300 transition-colors"
+        >
+          <span>OrdoLab</span>
+          <span
+            title="Бета-версия сервиса"
+            className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider leading-none rounded border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300"
+          >
+            beta
+          </span>
+        </Link>
+
+        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 dark:text-neutral-400 overflow-x-auto">
+          <Link
+            href="/about"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            О сервисе
+          </Link>
+          <Link
+            href="/"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            Чертеж
+          </Link>
+          <Link
+            href="/primitive"
+            className="text-slate-900 dark:text-neutral-50 font-semibold whitespace-nowrap shrink-0"
+          >
+            Построение примитива
+          </Link>
+          <Link
+            href="/terms"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            Словарь терминов
+          </Link>
+        </nav>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <UiThemeToggle />
+        </div>
+      </header>
+
+      {/* Secondary Action Bar (Main Actions per Section 11) */}
+      <div className="shrink-0 bg-white dark:bg-neutral-900 border-b border-slate-200 dark:border-neutral-800 px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              commitSplineChange(() => []);
+              setPrimitiveReport(null);
+              setSelectedMethodId(null);
+              setManualParams(null);
+              setSelectedNodeIdx(null);
+              setSelectedSegIdx(null);
+              setPrimitiveUnderlay(null);
+              setToolMode('draw');
+            }}
+            className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded-md flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+            <span>Новый проект</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => underlayInputRef.current?.click()}
+            className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded-md flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            <span>Загрузить подложку</span>
+          </button>
+          <input
+            ref={underlayInputRef}
+            type="file"
+            accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={handleUnderlayUpload}
+          />
+
+          <button
+            type="button"
+            onClick={() => {
+              commitSplineChange(() => []);
+              setPrimitiveReport(null);
+              setSelectedNodeIdx(null);
+              setSelectedSegIdx(null);
+              setToolMode('draw');
+            }}
+            disabled={nodes.length === 0}
+            className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 disabled:opacity-40 rounded-md flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Очистить</span>
+          </button>
+
+          <div className="h-4 w-px bg-slate-200 dark:bg-neutral-700 mx-1" />
+
+          <button
+            type="button"
+            title="Отменить (Ctrl+Z)"
+            onClick={handleUndo}
+            disabled={splinePast.length === 0}
+            className="p-1.5 text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 disabled:opacity-40 rounded-md cursor-pointer"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Повторить (Ctrl+Shift+Z)"
+            onClick={handleRedo}
+            disabled={splineFuture.length === 0}
+            className="p-1.5 text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 disabled:opacity-40 rounded-md cursor-pointer"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+
+          <select
+            aria-label="Загрузить тестовую кривую"
+            value=""
+            onChange={(e) => {
+              const preset = PRIMITIVE_SPLINE_PRESETS.find((p) => p.id === e.target.value);
+              if (!preset) return;
+              const nextNodes = instantiatePresetSpline(preset, partMm);
+              commitSplineChange(() => nextNodes);
+              setPrimitiveReport(null);
+              setSelectedMethodId(null);
+              setManualParams(null);
+              setToolMode('select');
+              fitCurveToCanvas(nextNodes);
+            }}
+            className="px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded-md text-slate-700 dark:text-neutral-200 cursor-pointer"
+          >
+            <option value="">Загрузить тестовый профиль...</option>
+            {PRIMITIVE_SPLINE_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => projectImportRef.current?.click()}
+            title="Импорт проекта примитива (.json)"
+            className="px-2 py-1.5 text-xs bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Импорт</span>
+          </button>
+          <input
+            ref={projectImportRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={handleImportProject}
+          />
+          <button
+            type="button"
+            onClick={handleExportProject}
+            title="Экспорт проекта примитива (.json)"
+            className="px-2 py-1.5 text-xs bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Экспорт</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {isAnalyzing ? (
+            <button
+              type="button"
+              onClick={cancelAnalysis}
+              className="px-3.5 py-1.5 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-md flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Отменить анализ</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={runAnalysis}
+              disabled={nodes.length < 2}
+              className="px-3.5 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white rounded-md flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>Анализ</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={openSaveModal}
+            disabled={!liveOverlay || !liveOverlay.evaluation.valid}
+            className="px-3.5 py-1.5 text-xs font-semibold bg-slate-900 dark:bg-neutral-50 text-white dark:text-neutral-950 hover:bg-slate-800 dark:hover:bg-neutral-200 disabled:opacity-40 rounded-md flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>Сохранить примитив</span>
+          </button>
+        </div>
+      </div>
+
+      {statusMessage && (
+        <div
+          className={`shrink-0 px-4 py-1.5 text-xs flex items-center justify-between gap-2 border-b ${
+            statusMessage.kind === 'error'
+              ? 'bg-red-50 dark:bg-red-950/50 text-red-800 dark:text-red-200 border-red-200 dark:border-red-900'
+              : statusMessage.kind === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-900'
+                : 'bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border-amber-200 dark:border-amber-900'
+          }`}
+        >
+          <span>{statusMessage.text}</span>
+          <button
+            type="button"
+            onClick={() => setStatusMessage(null)}
+            className="p-0.5 hover:opacity-70 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Main 3-Column Workspace */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
+        {/* LEFT PANEL: Tools, Grid & Underlay */}
+        <aside className="w-full lg:w-[290px] xl:w-[310px] shrink-0 bg-white dark:bg-neutral-900 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-neutral-800 overflow-y-auto p-3.5 space-y-5">
+          {/* Spline Tools */}
+          <section className="space-y-2.5">
+            <h2 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+              Инструменты сплайна
+            </h2>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { id: 'draw', label: 'Рисовать', icon: PenTool },
+                  { id: 'select', label: 'Узлы', icon: MousePointer },
+                  { id: 'pan', label: 'Холст', icon: Hand },
+                  { id: 'underlay', label: 'Подложка', icon: Layers },
+                ] as const
+              ).map((tool) => {
+                const Icon = tool.icon;
+                const active = toolMode === tool.id;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    disabled={tool.id === 'underlay' && !primitiveUnderlay}
+                    onClick={() => setToolMode(tool.id)}
+                    className={`px-2.5 py-2 text-xs font-medium rounded-md border flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-40 ${
+                      active
+                        ? 'bg-slate-900 dark:bg-neutral-100 text-white dark:text-neutral-950 border-slate-900 dark:border-neutral-100'
+                        : 'bg-slate-50 dark:bg-neutral-800/70 text-slate-700 dark:text-neutral-200 border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tool.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Node continuity & segment tools */}
+            <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-neutral-800">
+              <div className="text-[11px] font-medium text-slate-600 dark:text-neutral-400">
+                Сопряжение узла {selectedNodeIdx !== null ? `#${selectedNodeIdx + 1}` : ''}
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'corner', label: 'Угловое' },
+                    { id: 'smooth', label: 'Гладкое' },
+                    { id: 'symmetric', label: 'Симметр.' },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    disabled={selectedNodeIdx === null}
+                    onClick={() => {
+                      if (selectedNodeIdx === null) return;
+                      commitSplineChange((prev) =>
+                        setSplineNodeContinuity(prev, selectedNodeIdx, mode.id)
+                      );
+                    }}
+                    className={`py-1.5 px-1 text-[11px] font-medium rounded border whitespace-nowrap cursor-pointer disabled:opacity-40 ${
+                      selectedNode?.continuity === mode.id
+                        ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-400 dark:border-amber-600 text-amber-900 dark:text-amber-200'
+                        : 'bg-slate-50 dark:bg-neutral-800 border-slate-200 dark:border-neutral-700 text-slate-700 dark:text-neutral-300'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={selectedSegIdx === null}
+                  onClick={() => {
+                    if (selectedSegIdx === null) return;
+                    const res = splitSplineSegment(nodes, selectedSegIdx, 0.5, makeSplineId());
+                    if (res.insertedIndex >= 0) {
+                      commitSplineChange(() => res.nodes);
+                      setSelectedNodeIdx(res.insertedIndex);
+                      setSelectedSegIdx(null);
+                    }
+                  }}
+                  className="px-2 py-1.5 text-[11px] font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 disabled:opacity-40 rounded flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  <Scissors className="w-3 h-3" />
+                  <span>Разделить</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    selectedNodeIdx === null ||
+                    selectedNodeIdx <= 0 ||
+                    selectedNodeIdx >= nodes.length - 1
+                  }
+                  onClick={() => {
+                    if (selectedNodeIdx === null) return;
+                    const res = mergeSegmentsAtNode(nodes, selectedNodeIdx);
+                    if (!res.ok) {
+                      setStatusMessage({
+                        kind: 'error',
+                        text: res.reason || 'Невозможно объединить сегменты в этом узле.',
+                      });
+                      return;
+                    }
+                    commitSplineChange(() => res.nodes);
+                    setSelectedNodeIdx(null);
+                  }}
+                  className="px-2 py-1.5 text-[11px] font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 disabled:opacity-40 rounded flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Объединить</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedNodeIdx === null || nodes.length <= 2}
+                  onClick={() => {
+                    if (selectedNodeIdx === null) return;
+                    commitSplineChange((prev) => removeSplineNodeAt(prev, selectedNodeIdx));
+                    setSelectedNodeIdx(null);
+                  }}
+                  className="px-2 py-1.5 text-[11px] font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-red-50 dark:hover:bg-red-950/50 text-red-700 dark:text-red-300 disabled:opacity-40 rounded flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Удалить узел</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={nodes.length < 2}
+                  onClick={() => {
+                    setWholeCurveSelected((v) => !v);
+                    setSelectedNodeIdx(null);
+                    setSelectedSegIdx(null);
+                    setToolMode('select');
+                  }}
+                  className={`px-2 py-1.5 text-[11px] font-medium rounded flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-40 ${
+                    wholeCurveSelected
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700'
+                  }`}
+                >
+                  <Crosshair className="w-3 h-3" />
+                  <span>Вся кривая</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Grid & Snap Settings */}
+          <section className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-neutral-800">
+            <h2 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+              Сетка и привязка
+            </h2>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                  Единицы
+                </span>
+                <select
+                  value={unitMode}
+                  onChange={(e) => setUnitMode(e.target.value as GridUnit)}
+                  className="w-full px-2 py-1.5 text-xs bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                >
+                  <option value="parts">Парты (п.)</option>
+                  <option value="mm">Миллиметры</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                  Модуль
+                </span>
+                <select
+                  value={moduleParts}
+                  onChange={(e) => setModuleParts(Number(e.target.value) as 12 | 18)}
+                  className="w-full px-2 py-1.5 text-xs bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                >
+                  <option value={12}>12 парт</option>
+                  <option value={18}>18 парт</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                  1 парта (мм)
+                </span>
+                <input
+                  type="number"
+                  min={0.5}
+                  step={0.5}
+                  value={partMm}
+                  onChange={(e) => setPartMm(Math.max(0.5, Number(e.target.value) || 10))}
+                  className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                  Шаг привязки ({unitMode === 'parts' ? 'п.' : 'мм'})
+                </span>
+                <input
+                  type="number"
+                  min={0.05}
+                  step={0.25}
+                  value={snapStepParts}
+                  onChange={(e) =>
+                    setSnapStepParts(Math.max(0.05, Number(e.target.value) || 0.5))
+                  }
+                  className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-1.5 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={snapBoundaries}
+                  onChange={(e) => setSnapBoundaries(e.target.checked)}
+                />
+                <span>Привязка старта и финиша</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={snapIntermediate}
+                  onChange={(e) => setSnapIntermediate(e.target.checked)}
+                />
+                <span>Привязка промежуточных узлов и ручек</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showRulers}
+                  onChange={(e) => setShowRulers(e.target.checked)}
+                />
+                <span>Показать линейки</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showTangents}
+                  onChange={(e) => setShowTangents(e.target.checked)}
+                />
+                <span>Показать касательные и ручки</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showLengths}
+                  onChange={(e) => setShowLengths(e.target.checked)}
+                />
+                <span>Показать длины и расстояния</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isDarkCanvas}
+                  onChange={(e) => setIsDarkCanvas(e.target.checked)}
+                />
+                <span>Тёмный лист чертежа</span>
+              </label>
+            </div>
+          </section>
+
+          {/* Underlay Controls */}
+          <section className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-neutral-800">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                Изображение-подложка
+              </h2>
+              {primitiveUnderlay && (
+                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-neutral-400">
+                  {primitiveUnderlay.naturalWidth}×{primitiveUnderlay.naturalHeight}
+                </span>
+              )}
+            </div>
+
+            {!primitiveUnderlay ? (
+              <button
+                type="button"
+                onClick={() => underlayInputRef.current?.click()}
+                className="w-full py-2 px-3 text-xs font-medium border border-dashed border-slate-300 dark:border-neutral-700 rounded-md hover:border-amber-500 text-slate-600 dark:text-neutral-300 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Загрузить PNG / JPG / WEBP</span>
+              </button>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="text-[11px] text-slate-500 dark:text-neutral-400 truncate">
+                  {primitiveUnderlay.fileName}
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  <button
+                    type="button"
+                    title={primitiveUnderlay.visible ? 'Скрыть подложку' : 'Показать подложку'}
+                    onClick={() =>
+                      setPrimitiveUnderlay((u) => (u ? { ...u, visible: !u.visible } : u))
+                    }
+                    className="py-1.5 text-[11px] bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded flex items-center justify-center cursor-pointer"
+                  >
+                    {primitiveUnderlay.visible ? (
+                      <Eye className="w-3.5 h-3.5" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    title={
+                      primitiveUnderlay.locked
+                        ? 'Разблокировать перемещение'
+                        : 'Заблокировать от перемещения'
+                    }
+                    onClick={() =>
+                      setPrimitiveUnderlay((u) => (u ? { ...u, locked: !u.locked } : u))
+                    }
+                    className={`py-1.5 text-[11px] rounded flex items-center justify-center cursor-pointer ${
+                      primitiveUnderlay.locked
+                        ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                        : 'bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700'
+                    }`}
+                  >
+                    {primitiveUnderlay.locked ? (
+                      <Lock className="w-3.5 h-3.5" />
+                    ) : (
+                      <Unlock className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    title="Сбросить трансформацию подложки"
+                    onClick={() =>
+                      setPrimitiveUnderlay((u) =>
+                        u
+                          ? {
+                              ...u,
+                              xMm: 10 * partMm,
+                              yMm: -3 * partMm,
+                              scaleFactor: 1,
+                              rotationDeg: 0,
+                              opacity: 0.55,
+                            }
+                          : u
+                      )
+                    }
+                    className="py-1.5 text-[11px] bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded flex items-center justify-center cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Удалить подложку"
+                    onClick={() => setPrimitiveUnderlay(null)}
+                    className="py-1.5 text-[11px] bg-slate-100 dark:bg-neutral-800 hover:bg-red-100 dark:hover:bg-red-950/60 text-red-600 dark:text-red-400 rounded flex items-center justify-center cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-0.5">
+                    <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                      X центра (мм)
+                    </span>
+                    <input
+                      type="number"
+                      step={1}
+                      disabled={primitiveUnderlay.locked}
+                      value={Number(primitiveUnderlay.xMm.toFixed(2))}
+                      onChange={(e) =>
+                        setPrimitiveUnderlay((u) =>
+                          u ? { ...u, xMm: Number(e.target.value) || 0 } : u
+                        )
+                      }
+                      className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded disabled:opacity-50"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                      Y центра (мм)
+                    </span>
+                    <input
+                      type="number"
+                      step={1}
+                      disabled={primitiveUnderlay.locked}
+                      value={Number(primitiveUnderlay.yMm.toFixed(2))}
+                      onChange={(e) =>
+                        setPrimitiveUnderlay((u) =>
+                          u ? { ...u, yMm: Number(e.target.value) || 0 } : u
+                        )
+                      }
+                      className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded disabled:opacity-50"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                      Масштаб (%)
+                    </span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={1000}
+                      step={5}
+                      disabled={primitiveUnderlay.locked}
+                      value={Math.round(primitiveUnderlay.scaleFactor * 100)}
+                      onChange={(e) =>
+                        setPrimitiveUnderlay((u) =>
+                          u
+                            ? {
+                                ...u,
+                                scaleFactor: Math.max(0.1, (Number(e.target.value) || 100) / 100),
+                              }
+                            : u
+                        )
+                      }
+                      className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded disabled:opacity-50"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                      Поворот (°)
+                    </span>
+                    <input
+                      type="number"
+                      min={-180}
+                      max={180}
+                      step={0.5}
+                      disabled={primitiveUnderlay.locked}
+                      value={Number(primitiveUnderlay.rotationDeg.toFixed(1))}
+                      onChange={(e) =>
+                        setPrimitiveUnderlay((u) =>
+                          u ? { ...u, rotationDeg: Number(e.target.value) || 0 } : u
+                        )
+                      }
+                      className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded disabled:opacity-50"
+                    />
+                  </label>
+                </div>
+
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[11px] text-slate-500 dark:text-neutral-400">
+                    <span>Прозрачность</span>
+                    <span className="font-mono tabular-nums">
+                      {Math.round(primitiveUnderlay.opacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={100}
+                    value={Math.round(primitiveUnderlay.opacity * 100)}
+                    onChange={(e) =>
+                      setPrimitiveUnderlay((u) =>
+                        u ? { ...u, opacity: Number(e.target.value) / 100 } : u
+                      )
+                    }
+                    className="w-full accent-amber-600"
+                  />
+                </label>
+                <p className="text-[11px] text-slate-500 dark:text-neutral-400 leading-snug">
+                  Трансформация относительно центра изображения; координаты кривой не изменяются.
+                </p>
+              </div>
+            )}
+          </section>
+        </aside>
+
+        {/* CENTER WORKSPACE: Interactive Canvas + Rulers */}
+        <section className="flex-1 min-w-0 min-h-[420px] flex flex-col bg-neutral-950">
+          {/* Canvas Toolbar */}
+          <div className="shrink-0 px-3 py-1.5 bg-white dark:bg-neutral-900 border-b border-slate-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                title="Уменьшить"
+                onClick={() => setZoom((z) => Math.max(0.4, z / 1.2))}
+                className="p-1.5 rounded bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 cursor-pointer"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <span className="font-mono tabular-nums w-12 text-center text-[11px]">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                title="Увеличить"
+                onClick={() => setZoom((z) => Math.min(40, z * 1.2))}
+                className="p-1.5 rounded bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 cursor-pointer"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => fitCurveToCanvas(nodes)}
+                className="px-2 py-1 text-[11px] font-medium rounded bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 cursor-pointer"
+              >
+                Вписать
+              </button>
+
+              {liveOverlay && (
+                <div className="hidden xl:flex items-center gap-1.5 pl-2 ml-1 border-l border-slate-200 dark:border-neutral-700">
+                  <label className="inline-flex items-center gap-1 text-[11px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showOriginalCurve}
+                      onChange={(e) => setShowOriginalCurve(e.target.checked)}
+                    />
+                    <span className="text-amber-600 dark:text-amber-400 font-medium">
+                      Исходный
+                    </span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-[11px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showMatchedCurve}
+                      onChange={(e) => setShowMatchedCurve(e.target.checked)}
+                    />
+                    <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                      Метод
+                    </span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-[11px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showDivergenceZones}
+                      onChange={(e) => setShowDivergenceZones(e.target.checked)}
+                    />
+                    <span>Расхождения</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-[11px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showMaxDeviation}
+                      onChange={(e) => setShowMaxDeviation(e.target.checked)}
+                    />
+                    <span>Макс. откл.</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-[11px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showAuxGeometry}
+                      onChange={(e) => setShowAuxGeometry(e.target.checked)}
+                    />
+                    <span>Центры и радиусы</span>
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-slate-600 dark:text-neutral-400">
+              {cursorWorld && (
+                <span>
+                  Курсор: {roundDisplay(cursorWorld.x / partMm)}п ({roundDisplay(cursorWorld.x, 1)}мм),{' '}
+                  {roundDisplay(cursorWorld.y / partMm)}п ({roundDisplay(cursorWorld.y, 1)}мм)
+                </span>
+              )}
+              {nodes.length >= 2 && (
+                <span>
+                  L = {roundDisplay(sampledSpline.totalLength / partMm)}п · AB ={' '}
+                  {roundDisplay(chordMm / partMm)}п
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Grid + Rulers + SVG Canvas */}
+          <div
+            className={`flex-1 min-h-0 overflow-hidden ${
+              showRulers ? 'grid grid-cols-[84px_1fr] grid-rows-[32px_1fr]' : 'relative flex'
+            }`}
+            style={{ backgroundColor: palette.bg }}
+          >
+            {showRulers && (
+              <div
+                className="flex items-center justify-center border-r border-b text-[10px] font-mono font-semibold uppercase select-none"
+                style={{
+                  backgroundColor: palette.rulerBg,
+                  borderColor: palette.rulerBorder,
+                  color: palette.rulerLabel,
+                }}
+              >
+                {unitMode === 'parts' ? 'п / м' : 'мм'}
+              </div>
+            )}
+
+            {/* Horizontal Ruler */}
+            {showRulers && (
+              <div
+                className="relative overflow-hidden border-b select-none"
+                style={{
+                  backgroundColor: palette.rulerBg,
+                  borderColor: palette.rulerBorder,
+                }}
+              >
+                <svg className="w-full h-full block" aria-hidden="true">
+                  {gridBounds.minorXs.map((wx) => {
+                    const sx = wx * zoom + pan.x;
+                    if (sx < -4 || sx > viewportSize.w + 4) return null;
+                    return (
+                      <line
+                        key={`hr-m-${wx}`}
+                        x1={sx}
+                        y1={25}
+                        x2={sx}
+                        y2={32}
+                        stroke={palette.rulerMinor}
+                        strokeWidth={1}
+                      />
+                    );
+                  })}
+                  {gridBounds.majorXs.map((wx) => {
+                    const sx = wx * zoom + pan.x;
+                    if (sx < -20 || sx > viewportSize.w + 20) return null;
+                    const stepIndex = Math.round(wx / gridConfig.majorStepMm);
+                    const showLabel =
+                      Math.abs(wx) < 1e-6 || stepIndex % hrMajorLabelStride === 0;
+                    return (
+                      <g key={`hr-M-${wx}`}>
+                        <line
+                          x1={sx}
+                          y1={Math.abs(wx) < 1e-6 ? 0 : 14}
+                          x2={sx}
+                          y2={32}
+                          stroke={Math.abs(wx) < 1e-6 ? palette.axis : palette.rulerMajor}
+                          strokeWidth={Math.abs(wx) < 1e-6 ? 1.4 : 1}
+                        />
+                        {showLabel && (
+                          <text
+                            x={sx + 3}
+                            y={13}
+                            fill={Math.abs(wx) < 1e-6 ? palette.axis : palette.rulerLabel}
+                            fontSize={10}
+                            fontFamily="var(--font-mono), monospace"
+                          >
+                            {formatGridAxisLabel(
+                              wx,
+                              gridConfig.majorStepMm,
+                              unitMode,
+                              partMm,
+                              moduleParts
+                            )}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            )}
+
+            {/* Vertical Ruler (Horizontal readable digits) */}
+            {showRulers && (
+              <div
+                className="relative overflow-hidden border-r select-none"
+                style={{
+                  backgroundColor: palette.rulerBg,
+                  borderColor: palette.rulerBorder,
+                }}
+              >
+                <svg className="w-full h-full block" aria-hidden="true">
+                  {gridBounds.minorYs.map((wySvg) => {
+                    const sy = wySvg * zoom + pan.y;
+                    if (sy < -4 || sy > viewportSize.h + 4) return null;
+                    return (
+                      <line
+                        key={`vr-m-${wySvg}`}
+                        x1={77}
+                        y1={sy}
+                        x2={84}
+                        y2={sy}
+                        stroke={palette.rulerMinor}
+                        strokeWidth={1}
+                      />
+                    );
+                  })}
+                  {gridBounds.majorYs.map((wySvg) => {
+                    const sy = wySvg * zoom + pan.y;
+                    if (sy < -20 || sy > viewportSize.h + 20) return null;
+                    const stepIndex = Math.round(wySvg / gridConfig.majorStepMm);
+                    const showLabel =
+                      Math.abs(wySvg) < 1e-6 || stepIndex % vrMajorLabelStride === 0;
+                    const cadY = -wySvg;
+                    return (
+                      <g key={`vr-M-${wySvg}`}>
+                        <line
+                          x1={Math.abs(wySvg) < 1e-6 ? 0 : 66}
+                          y1={sy}
+                          x2={84}
+                          y2={sy}
+                          stroke={Math.abs(wySvg) < 1e-6 ? palette.axis : palette.rulerMajor}
+                          strokeWidth={Math.abs(wySvg) < 1e-6 ? 1.4 : 1}
+                        />
+                        {showLabel && (
+                          <text
+                            x={62}
+                            y={sy + 3.5}
+                            textAnchor="end"
+                            fill={Math.abs(wySvg) < 1e-6 ? palette.axis : palette.rulerLabel}
+                            fontSize={10}
+                            fontFamily="var(--font-mono), monospace"
+                          >
+                            {formatGridAxisLabel(
+                              cadY,
+                              gridConfig.majorStepMm,
+                              unitMode,
+                              partMm,
+                              moduleParts
+                            )}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            )}
+
+            {/* Interactive Drawing Viewport */}
+            <div ref={canvasWrapRef} className="relative flex-1 min-w-0 min-h-0 overflow-hidden">
+              <svg
+                className={`w-full h-full block select-none ${
+                  toolMode === 'pan'
+                    ? 'cursor-grab active:cursor-grabbing'
+                    : toolMode === 'draw'
+                      ? 'cursor-crosshair'
+                      : 'cursor-default'
+                }`}
+                onPointerDown={handleCanvasPointerDown}
+                onPointerMove={handleCanvasPointerMove}
+                onPointerUp={handleCanvasPointerUp}
+                onPointerLeave={() => {
+                  handleCanvasPointerUp();
+                  setCursorWorld(null);
+                }}
+                onWheel={handleWheelZoom}
+              >
+                <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+                  {/* Adaptive Coordinate Grid */}
+                  <g strokeWidth={1} vectorEffect="non-scaling-stroke">
+                    {gridBounds.minorXs.map((x) => (
+                      <line
+                        key={`gx-m-${x}`}
+                        x1={x}
+                        y1={gridBounds.worldTop}
+                        x2={x}
+                        y2={gridBounds.worldBottom}
+                        stroke={palette.minor}
+                      />
+                    ))}
+                    {gridBounds.minorYs.map((y) => (
+                      <line
+                        key={`gy-m-${y}`}
+                        x1={gridBounds.worldLeft}
+                        y1={y}
+                        x2={gridBounds.worldRight}
+                        y2={y}
+                        stroke={palette.minor}
+                      />
+                    ))}
+                    {gridBounds.majorXs.map((x) => (
+                      <line
+                        key={`gx-M-${x}`}
+                        x1={x}
+                        y1={gridBounds.worldTop}
+                        x2={x}
+                        y2={gridBounds.worldBottom}
+                        stroke={palette.major}
+                      />
+                    ))}
+                    {gridBounds.majorYs.map((y) => (
+                      <line
+                        key={`gy-M-${y}`}
+                        x1={gridBounds.worldLeft}
+                        y1={y}
+                        x2={gridBounds.worldRight}
+                        y2={y}
+                        stroke={palette.major}
+                      />
+                    ))}
+                    {gridBounds.superMajorXs.map((x) => (
+                      <line
+                        key={`gx-S-${x}`}
+                        x1={x}
+                        y1={gridBounds.worldTop}
+                        x2={x}
+                        y2={gridBounds.worldBottom}
+                        stroke={palette.superMajor}
+                      />
+                    ))}
+                    {gridBounds.superMajorYs.map((y) => (
+                      <line
+                        key={`gy-S-${y}`}
+                        x1={gridBounds.worldLeft}
+                        y1={y}
+                        x2={gridBounds.worldRight}
+                        y2={y}
+                        stroke={palette.superMajor}
+                      />
+                    ))}
+                  </g>
+
+                  {/* Origin Axes X=0 and Y=0 */}
+                  <line
+                    x1={0}
+                    y1={gridBounds.worldTop}
+                    x2={0}
+                    y2={gridBounds.worldBottom}
+                    stroke={palette.axis}
+                    strokeOpacity={0.55}
+                    strokeDasharray="5 5"
+                    strokeWidth={1.2}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  <line
+                    x1={gridBounds.worldLeft}
+                    y1={0}
+                    x2={gridBounds.worldRight}
+                    y2={0}
+                    stroke={palette.axis}
+                    strokeOpacity={0.35}
+                    strokeDasharray="4 6"
+                    strokeWidth={1}
+                    vectorEffect="non-scaling-stroke"
+                  />
+
+                  {/* Independent Underlay Image Layer */}
+                  {primitiveUnderlay && primitiveUnderlay.visible && (
+                    <g
+                      transform={`translate(${primitiveUnderlay.xMm}, ${-primitiveUnderlay.yMm}) rotate(${-primitiveUnderlay.rotationDeg})`}
+                      style={{ pointerEvents: 'none' }}
+                    >
+                      {(() => {
+                        const eff =
+                          primitiveUnderlay.mmPerPixel *
+                          primitiveUnderlay.scaleFactor;
+                        const wMm = primitiveUnderlay.naturalWidth * eff;
+                        const hMm = primitiveUnderlay.naturalHeight * eff;
+                        return (
+                          <image
+                            href={primitiveUnderlay.dataUrl}
+                            x={-wMm / 2}
+                            y={-hMm / 2}
+                            width={wMm}
+                            height={hMm}
+                            opacity={primitiveUnderlay.opacity}
+                            preserveAspectRatio="none"
+                          />
+                        );
+                      })()}
+                    </g>
+                  )}
+
+                  {/* Auxiliary Geometry for Selected Analysis Result */}
+                  {liveOverlay &&
+                    liveOverlay.evaluation.valid &&
+                    showAuxGeometry && (
+                      <g>
+                        {liveOverlay.evaluation.auxCircles.map((c, idx) => (
+                          <circle
+                            key={`aux-c-${idx}`}
+                            cx={c.center.x}
+                            cy={-c.center.y}
+                            r={c.radius}
+                            fill="none"
+                            stroke="#38BDF8"
+                            strokeOpacity={0.25}
+                            strokeDasharray="3 4"
+                            strokeWidth={1}
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        ))}
+                        {liveOverlay.evaluation.auxLines.map((l, idx) => (
+                          <line
+                            key={`aux-l-${idx}`}
+                            x1={l.from.x}
+                            y1={-l.from.y}
+                            x2={l.to.x}
+                            y2={-l.to.y}
+                            stroke={
+                              l.kind === 'radius'
+                                ? '#38BDF8'
+                                : l.kind === 'tangent'
+                                  ? '#A78BFA'
+                                  : '#94A3B8'
+                            }
+                            strokeOpacity={0.65}
+                            strokeDasharray="3 3"
+                            strokeWidth={1.1}
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        ))}
+                        {liveOverlay.evaluation.auxPoints.map((pt, idx) => (
+                          <g key={`aux-p-${idx}`}>
+                            <circle
+                              cx={pt.point.x}
+                              cy={-pt.point.y}
+                              r={pt.kind === 'center' ? 4 / zoom : 3 / zoom}
+                              fill={pt.kind === 'center' ? '#38BDF8' : '#10B981'}
+                              stroke="#0A0A0A"
+                              strokeWidth={1 / zoom}
+                            />
+                            <text
+                              x={pt.point.x + 6 / zoom}
+                              y={-pt.point.y - 5 / zoom}
+                              fill={pt.kind === 'center' ? '#7DD3FC' : '#6EE7B7'}
+                              fontSize={11 / zoom}
+                              fontFamily="var(--font-mono), monospace"
+                            >
+                              {pt.label}
+                            </text>
+                          </g>
+                        ))}
+                      </g>
+                    )}
+
+                  {/* Divergence Zones */}
+                  {liveOverlay &&
+                    liveOverlay.metrics &&
+                    showDivergenceZones && (
+                      <g>
+                        {liveOverlay.metrics.divergenceSamples
+                          .filter((_, i) => i % 2 === 0)
+                          .map((seg, idx) => (
+                            <line
+                              key={`div-${idx}`}
+                              x1={seg.onSpline.x}
+                              y1={-seg.onSpline.y}
+                              x2={seg.onCandidate.x}
+                              y2={-seg.onCandidate.y}
+                              stroke="#F43F5E"
+                              strokeOpacity={0.5}
+                              strokeWidth={1.1}
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          ))}
+                      </g>
+                    )}
+
+                  {/* Original User Cubic Bezier Spline */}
+                  {showOriginalCurve && splinePath && (
+                    <>
+                      <path
+                        d={splinePath}
+                        fill="none"
+                        stroke={wholeCurveSelected ? '#FBBF24' : '#F59E0B'}
+                        strokeWidth={wholeCurveSelected ? 3.2 : 2.5}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                      {/* Clickable segments for selection & double-click splitting */}
+                      {nodes.slice(0, -1).map((_, idx) => {
+                        const segPath = splineSegmentToSvgPath(nodes, idx);
+                        const isSelSeg = selectedSegIdx === idx;
+                        return (
+                          <path
+                            key={`seg-hit-${idx}`}
+                            d={segPath}
+                            fill="none"
+                            stroke={isSelSeg ? '#38BDF8' : 'transparent'}
+                            strokeOpacity={isSelSeg ? 0.9 : 0}
+                            strokeWidth={isSelSeg ? 3.5 : 14}
+                            vectorEffect="non-scaling-stroke"
+                            className="cursor-pointer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedSegIdx(idx);
+                              setSelectedNodeIdx(null);
+                              setWholeCurveSelected(false);
+                            }}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              const w = screenToWorld(e.clientX, e.clientY);
+                              const hit = closestPointOnSpline(nodes, w);
+                              if (hit && hit.segIndex === idx) {
+                                const res = splitSplineSegment(
+                                  nodes,
+                                  idx,
+                                  hit.t,
+                                  makeSplineId()
+                                );
+                                if (res.insertedIndex >= 0) {
+                                  commitSplineChange(() => res.nodes);
+                                  setSelectedNodeIdx(res.insertedIndex);
+                                  setSelectedSegIdx(null);
+                                }
+                              }
+                            }}
+                          />
+                        );
+                      })}
+                    </>
+                  )}
+
+                  {/* Matched Parametric Construction */}
+                  {liveOverlay &&
+                    liveOverlay.evaluation.valid &&
+                    showMatchedCurve && (
+                      <g>
+                        {liveOverlay.evaluation.primitives.map((prim, idx) => (
+                          <path
+                            key={`matched-p-${idx}`}
+                            d={prim.svgPath}
+                            fill="none"
+                            stroke="#10B981"
+                            strokeWidth={2.3}
+                            strokeDasharray="6 3"
+                            strokeLinecap="round"
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        ))}
+                      </g>
+                    )}
+
+                  {/* Max Deviation Highlight */}
+                  {liveOverlay &&
+                    liveOverlay.metrics &&
+                    showMaxDeviation &&
+                    liveOverlay.metrics.maxDeviationMm > 1e-3 && (
+                      <g>
+                        <line
+                          x1={liveOverlay.metrics.maxDeviationPair.onSpline.x}
+                          y1={-liveOverlay.metrics.maxDeviationPair.onSpline.y}
+                          x2={liveOverlay.metrics.maxDeviationPair.onCandidate.x}
+                          y2={-liveOverlay.metrics.maxDeviationPair.onCandidate.y}
+                          stroke="#EF4444"
+                          strokeWidth={2.5}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        <circle
+                          cx={liveOverlay.metrics.maxDeviationPair.onSpline.x}
+                          cy={-liveOverlay.metrics.maxDeviationPair.onSpline.y}
+                          r={4.5 / zoom}
+                          fill="#EF4444"
+                        />
+                      </g>
+                    )}
+
+                  {/* Draw Mode Next-Point Preview */}
+                  {toolMode === 'draw' &&
+                    nodes.length >= 1 &&
+                    cursorWorld && (
+                      <line
+                        x1={nodes[nodes.length - 1].anchor.x}
+                        y1={-nodes[nodes.length - 1].anchor.y}
+                        x2={
+                          snapWorldPoint(
+                            cursorWorld,
+                            snapBoundaries || snapIntermediate
+                          ).x
+                        }
+                        y2={
+                          -snapWorldPoint(
+                            cursorWorld,
+                            snapBoundaries || snapIntermediate
+                          ).y
+                        }
+                        stroke="#F59E0B"
+                        strokeOpacity={0.5}
+                        strokeDasharray="4 4"
+                        strokeWidth={1.3}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
+
+                  {/* Lengths & Distances Annotations */}
+                  {showLengths && nodes.length >= 2 && (
+                    <g>
+                      {nodes.slice(0, -1).map((n, idx) => {
+                        const cp = getSegmentControlPoints(nodes, idx);
+                        if (!cp) return null;
+                        const segLen = getSplineSegmentLength(
+                          cp[0],
+                          cp[1],
+                          cp[2],
+                          cp[3],
+                          32
+                        );
+                        const mx = (n.anchor.x + nodes[idx + 1].anchor.x) / 2;
+                        const my = -(n.anchor.y + nodes[idx + 1].anchor.y) / 2;
+                        return (
+                          <text
+                            key={`len-${n.id}`}
+                            x={mx + 6 / zoom}
+                            y={my}
+                            fill={isDarkCanvas ? '#FDE68A' : '#92400E'}
+                            fontSize={10 / zoom}
+                            fontFamily="var(--font-mono), monospace"
+                          >
+                            {unitMode === 'parts'
+                              ? `${roundDisplay(segLen / partMm)}п`
+                              : `${roundDisplay(segLen, 1)}мм`}
+                          </text>
+                        );
+                      })}
+                    </g>
+                  )}
+
+                  {/* Tangents, Handles & Anchor Points */}
+                  {showOriginalCurve &&
+                    nodes.map((node, idx) => {
+                      const isStart = idx === 0;
+                      const isEnd = idx === nodes.length - 1;
+                      const isSel = selectedNodeIdx === idx;
+                      const rAnchor = (isSel ? 5.5 : 4.5) / zoom;
+                      const rHandle = 3.5 / zoom;
+
+                      return (
+                        <g key={node.id}>
+                          {showTangents && node.handleIn && (
+                            <>
+                              <line
+                                x1={node.anchor.x}
+                                y1={-node.anchor.y}
+                                x2={node.handleIn.x}
+                                y2={-node.handleIn.y}
+                                stroke="#94A3B8"
+                                strokeWidth={1}
+                                vectorEffect="non-scaling-stroke"
+                              />
+                              <circle
+                                cx={node.handleIn.x}
+                                cy={-node.handleIn.y}
+                                r={rHandle}
+                                fill="#38BDF8"
+                                stroke="#0A0A0A"
+                                strokeWidth={1 / zoom}
+                                className="cursor-pointer"
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedNodeIdx(idx);
+                                  setSelectedSegIdx(null);
+                                  dragRef.current = {
+                                    kind: 'handle',
+                                    nodeIndex: idx,
+                                    side: 'in',
+                                    baseNodes: nodes,
+                                  };
+                                }}
+                              />
+                            </>
+                          )}
+                          {showTangents && node.handleOut && (
+                            <>
+                              <line
+                                x1={node.anchor.x}
+                                y1={-node.anchor.y}
+                                x2={node.handleOut.x}
+                                y2={-node.handleOut.y}
+                                stroke="#94A3B8"
+                                strokeWidth={1}
+                                vectorEffect="non-scaling-stroke"
+                              />
+                              <circle
+                                cx={node.handleOut.x}
+                                cy={-node.handleOut.y}
+                                r={rHandle}
+                                fill="#A78BFA"
+                                stroke="#0A0A0A"
+                                strokeWidth={1 / zoom}
+                                className="cursor-pointer"
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedNodeIdx(idx);
+                                  setSelectedSegIdx(null);
+                                  dragRef.current = {
+                                    kind: 'handle',
+                                    nodeIndex: idx,
+                                    side: 'out',
+                                    baseNodes: nodes,
+                                  };
+                                }}
+                              />
+                            </>
+                          )}
+                          <rect
+                            x={node.anchor.x - rAnchor}
+                            y={-node.anchor.y - rAnchor}
+                            width={rAnchor * 2}
+                            height={rAnchor * 2}
+                            fill={
+                              isStart
+                                ? '#10B981'
+                                : isEnd
+                                  ? '#F43F5E'
+                                  : isSel
+                                    ? '#FBBF24'
+                                    : '#F8FAFC'
+                            }
+                            stroke="#0A0A0A"
+                            strokeWidth={1.3 / zoom}
+                            className="cursor-pointer"
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              setSelectedNodeIdx(idx);
+                              setSelectedSegIdx(null);
+                              setWholeCurveSelected(false);
+                              dragRef.current = {
+                                kind: 'anchor',
+                                nodeIndex: idx,
+                                baseNodes: nodes,
+                              };
+                            }}
+                          />
+                        </g>
+                      );
+                    })}
+                </g>
+              </svg>
+
+              {/* Empty Canvas Hint */}
+              {nodes.length === 0 && (
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
+                  <div className="max-w-sm bg-neutral-900/90 text-neutral-100 border border-neutral-700 rounded-lg p-5 text-center space-y-2">
+                    <p className="text-sm font-semibold">
+                      Кликните по холсту, чтобы задать начальную и узловые точки
+                    </p>
+                    <p className="text-xs text-neutral-300 leading-relaxed">
+                      Или загрузите исторический чертёж-подложку / выберите тестовый профиль на верхней панели.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* RIGHT PANEL: Parameters, Analysis Results & Geometry Inspector, Methods Catalog */}
+        <aside className="w-full lg:w-[370px] xl:w-[400px] shrink-0 bg-white dark:bg-neutral-900 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-neutral-800 flex flex-col min-h-0">
+          {/* Right Panel Tab Selector */}
+          <div className="shrink-0 p-2 border-b border-slate-200 dark:border-neutral-800 grid grid-cols-3 gap-1 bg-slate-50 dark:bg-neutral-950/60">
+            {(
+              [
+                { id: 'params', label: 'Параметры' },
+                {
+                  id: 'results',
+                  label: primitiveReport
+                    ? `Результаты (${primitiveReport.results.length})`
+                    : 'Результаты',
+                },
+                { id: 'methods', label: `Методы (${allMethods.length})` },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setRightTab(t.id)}
+                className={`py-1.5 px-2 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  rightTab === t.id
+                    ? 'bg-white dark:bg-neutral-800 text-slate-900 dark:text-neutral-50 shadow-xs'
+                    : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+            {/* TAB 1: PARAMS & BOUNDARY CONDITIONS */}
+            {rightTab === 'params' && (
+              <>
+                <section className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                      Граничные точки (фиксированы при анализе)
+                    </h3>
+                    <Magnet className="w-3.5 h-3.5 text-slate-400" />
+                  </div>
+                  {nodes.length < 2 ? (
+                    <p className="text-xs text-slate-500 dark:text-neutral-400">
+                      Добавьте минимум 2 точки на холст для задания начала и конца кривой.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {[0, nodes.length - 1].map((idx) => {
+                        const isStart = idx === 0;
+                        const pt = nodes[idx].anchor;
+                        const divisor = unitMode === 'parts' ? partMm : 1;
+                        return (
+                          <div
+                            key={`boundary-${idx}`}
+                            className="p-2.5 rounded-md border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-800/40 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between text-xs font-medium">
+                              <span
+                                className={
+                                  isStart
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-rose-700 dark:text-rose-400'
+                                }
+                              >
+                                {isStart ? 'Начальная точка (Старт)' : 'Конечная точка (Финиш)'}
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-500">
+                                {roundDisplay(pt.x / partMm)}п, {roundDisplay(pt.y / partMm)}п
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <label className="space-y-0.5">
+                                <span className="text-[11px] text-slate-500">
+                                  X ({unitMode === 'parts' ? 'п.' : 'мм'})
+                                </span>
+                                <input
+                                  type="number"
+                                  step={unitMode === 'parts' ? 0.25 : 1}
+                                  value={Number((pt.x / divisor).toFixed(3))}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    if (!Number.isFinite(v)) return;
+                                    commitSplineChange((prev) =>
+                                      moveSplineNodeAnchor(prev, idx, {
+                                        x: v * divisor,
+                                        y: pt.y,
+                                      })
+                                    );
+                                  }}
+                                  className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 rounded"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <span className="text-[11px] text-slate-500">
+                                  Y ({unitMode === 'parts' ? 'п.' : 'мм'})
+                                </span>
+                                <input
+                                  type="number"
+                                  step={unitMode === 'parts' ? 0.25 : 1}
+                                  value={Number((pt.y / divisor).toFixed(3))}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    if (!Number.isFinite(v)) return;
+                                    commitSplineChange((prev) =>
+                                      moveSplineNodeAnchor(prev, idx, {
+                                        x: pt.x,
+                                        y: v * divisor,
+                                      })
+                                    );
+                                  }}
+                                  className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 rounded"
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                {/* Selected Node or Segment Details */}
+                {selectedNode && selectedNodeIdx !== null && (
+                  <section className="space-y-2 pt-3 border-t border-slate-200 dark:border-neutral-800">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                      Выделенный узел #{selectedNodeIdx + 1}
+                    </h3>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['x', 'y'] as const).map((axis) => {
+                        const divisor = unitMode === 'parts' ? partMm : 1;
+                        return (
+                          <label key={axis} className="space-y-0.5">
+                            <span className="text-[11px] text-slate-500">
+                              {axis.toUpperCase()} ({unitMode === 'parts' ? 'п.' : 'мм'})
+                            </span>
+                            <input
+                              type="number"
+                              step={0.1}
+                              value={Number((selectedNode.anchor[axis] / divisor).toFixed(3))}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (!Number.isFinite(val)) return;
+                                commitSplineChange((prev) =>
+                                  moveSplineNodeAnchor(prev, selectedNodeIdx, {
+                                    ...selectedNode.anchor,
+                                    [axis]: val * divisor,
+                                  })
+                                );
+                              }}
+                              className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-neutral-400">
+                      Режим сопряжения: {selectedNode.continuity}
+                    </div>
+                  </section>
+                )}
+
+                {selectedSegCp && selectedSegIdx !== null && (
+                  <section className="space-y-1.5 pt-3 border-t border-slate-200 dark:border-neutral-800">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                      Сегмент #{selectedSegIdx + 1}
+                    </h3>
+                    {(() => {
+                      const lenMm = getSplineSegmentLength(
+                        selectedSegCp[0],
+                        selectedSegCp[1],
+                        selectedSegCp[2],
+                        selectedSegCp[3],
+                        48
+                      );
+                      return (
+                        <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-neutral-300 space-y-1">
+                          <div>
+                            Длина дуги: {roundDisplay(lenMm / partMm, 3)} п. ({roundDisplay(lenMm, 2)} мм)
+                          </div>
+                          <div>
+                            Хорда: {roundDisplay(Math.hypot(selectedSegCp[3].x - selectedSegCp[0].x, selectedSegCp[3].y - selectedSegCp[0].y) / partMm, 3)} п.
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </section>
+                )}
+
+                {/* Analyzer Precision & Criteria Weights */}
+                <section className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-neutral-800">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100 flex items-center gap-1.5">
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span>Настройки анализа и веса критериев</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setWeights(DEFAULT_ANALYSIS_WEIGHTS)}
+                      className="text-[11px] text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                    >
+                      Сброс весов
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-0.5">
+                      <span className="text-[11px] text-slate-500">Точек дискретизации</span>
+                      <input
+                        type="number"
+                        min={40}
+                        max={300}
+                        step={20}
+                        value={sampleCount}
+                        onChange={(e) =>
+                          setSampleCount(Math.min(300, Math.max(40, Number(e.target.value) || 120)))
+                        }
+                        className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[11px] text-slate-500">Порог точности RMSE (п.)</span>
+                      <input
+                        type="number"
+                        min={0.01}
+                        max={0.5}
+                        step={0.02}
+                        value={exactTolParts}
+                        onChange={(e) =>
+                          setExactTolParts(Math.min(0.5, Math.max(0.01, Number(e.target.value) || 0.08)))
+                        }
+                        className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {(
+                      [
+                        { key: 'rmse', label: 'Вес RMSE (среднее отклонение)' },
+                        { key: 'maxDeviation', label: 'Вес максимального отклонения' },
+                        { key: 'areaDiff', label: 'Вес разности площадей' },
+                        { key: 'tangent', label: 'Вес отклонения касательных' },
+                      ] as const
+                    ).map((wItem) => (
+                      <label key={wItem.key} className="block space-y-0.5">
+                        <div className="flex justify-between text-[11px] text-slate-600 dark:text-neutral-400">
+                          <span>{wItem.label}</span>
+                          <span className="font-mono tabular-nums">
+                            {Math.round(weights[wItem.key] * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={Math.round(weights[wItem.key] * 100)}
+                          onChange={(e) =>
+                            setWeights((prev) => ({
+                              ...prev,
+                              [wItem.key]: Number(e.target.value) / 100,
+                            }))
+                          }
+                          className="w-full accent-amber-600"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </section>
+              </>
+            )}
+
+            {/* TAB 2: ANALYSIS RESULTS, MANUAL ADJUSTMENT & GEOMETRY INSPECTOR */}
+            {rightTab === 'results' && (
+              <>
+                {analysisError && (
+                  <div className="p-2.5 rounded-md bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                    {analysisError}
+                  </div>
+                )}
+
+                {!primitiveReport ? (
+                  <div className="py-10 text-center space-y-3">
+                    <Sparkles className="w-7 h-7 mx-auto text-slate-400" />
+                    <div className="space-y-1">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-neutral-200">
+                        Анализ ещё не запускался
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-neutral-400">
+                        Постройте кривую на холсте и нажмите «Анализ», чтобы подобрать математический способ построения.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {/* Honest Quality & Ambiguity Banner */}
+                    <div
+                      className={`p-2.5 rounded-md border text-xs space-y-1 ${
+                        primitiveReport.qualityTier === 'exact'
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                          : primitiveReport.qualityTier === 'good'
+                            ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200'
+                            : 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        {primitiveReport.qualityTier === 'exact' ||
+                        primitiveReport.qualityTier === 'good' ? (
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                        )}
+                        <span>
+                          {primitiveReport.qualityTier === 'exact'
+                            ? 'Высокая точность совпадения'
+                            : primitiveReport.qualityTier === 'good'
+                              ? 'Хорошее геометрическое соответствие'
+                              : primitiveReport.qualityTier === 'approximate'
+                                ? 'Приблизительное совпадение (не является точным распознаванием)'
+                                : 'Ни один из доступных методов не дал достаточной точности'}
+                        </span>
+                      </div>
+                      {primitiveReport.isNearTie && (
+                        <p className="text-[11px] leading-snug">
+                          Несколько методов дают практически одинаковую геометрию ({primitiveReport.nearTieMethodIds.length} близких варианта) — сравните их параметры и источники вручную.
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Ranked Results List */}
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                        Рейтинг методов построения
+                      </h3>
+                      {primitiveReport.results.map((entry) => {
+                        const isSel = activeResultEntry?.method.id === entry.method.id;
+                        return (
+                          <button
+                            key={entry.method.id}
+                            type="button"
+                            onClick={() => handleSelectAnalysisResult(entry)}
+                            className={`w-full text-left p-2.5 rounded-md border transition-colors cursor-pointer space-y-1.5 ${
+                              isSel
+                                ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/30'
+                                : 'border-slate-200 dark:border-neutral-800 hover:bg-slate-50 dark:hover:bg-neutral-800/60'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-slate-900 dark:text-neutral-50 truncate">
+                                  #{entry.rank}. {entry.method.name}
+                                </div>
+                                <div className="text-[11px] text-slate-600 dark:text-neutral-400 truncate">
+                                  {entry.method.differentiatingFeature}
+                                </div>
+                              </div>
+                              <span className="font-mono tabular-nums text-xs font-bold text-amber-700 dark:text-amber-300 shrink-0">
+                                {entry.metrics.score.toFixed(1)}%
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-neutral-400">
+                              <span>
+                                RMSE: {roundDisplay(entry.metrics.rmseParts, 3)}п ({roundDisplay(entry.metrics.rmseMm, 2)}мм)
+                              </span>
+                              <span>
+                                Max: {roundDisplay(entry.metrics.maxDeviationParts, 3)}п
+                              </span>
+                              <span>
+                                ΔS: {roundDisplay(entry.metrics.areaDiffParts2, 2)}п²
+                              </span>
+                              <span>
+                                ΔКасат.: {roundDisplay(entry.metrics.tangentDeviationDeg, 1)}°
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Selected Result: Manual Parameter Editing + Geometry Inspector */}
+                    {liveOverlay && (
+                      <>
+                        <section className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-neutral-800">
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                              Ручная корректировка параметров
+                            </h3>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={handleResetManualToAnalyzed}
+                                className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-neutral-100 cursor-pointer"
+                              >
+                                К результату анализа
+                              </button>
+                              <button
+                                type="button"
+                                onClick={runAnalysis}
+                                className="text-[11px] text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                              >
+                                Повторить анализ
+                              </button>
+                            </div>
+                          </div>
+
+                          {liveOverlay.method.inputParams.length === 0 ? (
+                            <p className="text-xs text-slate-500 dark:text-neutral-400">
+                              Метод не имеет свободных параметров — полностью определяется граничными точками.
+                            </p>
+                          ) : (
+                            <div className="space-y-2">
+                              {liveOverlay.method.inputParams.map((p) => {
+                                const val =
+                                  liveOverlay.params[p.key] ?? p.defaultValue;
+                                if (p.type === 'boolean') {
+                                  return (
+                                    <label
+                                      key={p.key}
+                                      className="flex items-center justify-between gap-2 text-xs cursor-pointer"
+                                    >
+                                      <span>{p.label}</span>
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(val)}
+                                        onChange={(e) =>
+                                          setManualParams((prev) => ({
+                                            ...(prev ?? liveOverlay.params),
+                                            [p.key]: e.target.checked,
+                                          }))
+                                        }
+                                      />
+                                    </label>
+                                  );
+                                }
+                                const numVal = Number(val);
+                                return (
+                                  <div key={p.key} className="space-y-1">
+                                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                                      <span className="text-slate-700 dark:text-neutral-300">
+                                        {p.label}
+                                      </span>
+                                      <input
+                                        type="number"
+                                        min={p.min}
+                                        max={p.max}
+                                        step={p.step}
+                                        value={roundDisplay(numVal, 4)}
+                                        onChange={(e) => {
+                                          const n = Number(e.target.value);
+                                          if (!Number.isFinite(n)) return;
+                                          setManualParams((prev) => ({
+                                            ...(prev ?? liveOverlay.params),
+                                            [p.key]: Math.min(p.max, Math.max(p.min, n)),
+                                          }));
+                                        }}
+                                        className="w-20 px-1.5 py-0.5 text-right font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                                      />
+                                    </div>
+                                    <input
+                                      type="range"
+                                      min={p.min}
+                                      max={p.max}
+                                      step={p.step}
+                                      value={numVal}
+                                      onChange={(e) =>
+                                        setManualParams((prev) => ({
+                                          ...(prev ?? liveOverlay.params),
+                                          [p.key]: Number(e.target.value),
+                                        }))
+                                      }
+                                      className="w-full accent-amber-600"
+                                    />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {!liveOverlay.evaluation.valid && (
+                            <div className="p-2 rounded bg-red-50 dark:bg-red-950/50 text-[11px] text-red-700 dark:text-red-300">
+                              {liveOverlay.evaluation.reason}
+                            </div>
+                          )}
+
+                          {liveOverlay.metrics && (
+                            <div className="p-2.5 rounded-md bg-slate-50 dark:bg-neutral-800/60 border border-slate-200 dark:border-neutral-700 space-y-1.5">
+                              <div className="flex justify-between text-xs font-semibold">
+                                <span>Текущее соответствие</span>
+                                <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                                  {liveOverlay.metrics.score.toFixed(1)}%
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-2 gap-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-neutral-300">
+                                <span>
+                                  RMSE: {roundDisplay(liveOverlay.metrics.rmseParts, 3)}п
+                                </span>
+                                <span>
+                                  Max: {roundDisplay(liveOverlay.metrics.maxDeviationParts, 3)}п
+                                </span>
+                                <span>
+                                  ΔS: {roundDisplay(liveOverlay.metrics.areaDiffMm2, 1)}мм²
+                                </span>
+                                <span>
+                                  Касат.: {roundDisplay(liveOverlay.metrics.startTangentDiffDeg, 1)}° /{' '}
+                                  {roundDisplay(liveOverlay.metrics.endTangentDiffDeg, 1)}°
+                                </span>
+                                <span>
+                                  Границы: {roundDisplay(liveOverlay.metrics.boundaryErrorMm, 3)}мм
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={openSaveModal}
+                                className="w-full mt-1 py-1.5 px-3 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Принять и сохранить конструкцию</span>
+                              </button>
+                            </div>
+                          )}
+                        </section>
+
+                        {/* Geometry Inspector */}
+                        {liveOverlay.evaluation.valid && (
+                          <section className="space-y-2 pt-3 border-t border-slate-200 dark:border-neutral-800">
+                            <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                              Геометрический инспектор
+                            </h3>
+                            <div className="space-y-2 text-[11px] font-mono tabular-nums text-slate-700 dark:text-neutral-300">
+                              <div>
+                                <div className="text-slate-500 dark:text-neutral-400 font-sans font-medium mb-0.5">
+                                  Узловые точки ({liveOverlay.evaluation.inspector.knots.length})
+                                </div>
+                                {liveOverlay.evaluation.inspector.knots.map((k, i) => (
+                                  <div key={`knot-${i}`}>
+                                    P{i + 1}: ({roundDisplay(k.x / partMm, 3)}п, {roundDisplay(k.y / partMm, 3)}п) = ({roundDisplay(k.x, 2)}, {roundDisplay(k.y, 2)}) мм
+                                  </div>
+                                ))}
+                              </div>
+
+                              {liveOverlay.evaluation.inspector.centers.length > 0 && (
+                                <div>
+                                  <div className="text-slate-500 dark:text-neutral-400 font-sans font-medium mb-0.5">
+                                    Центры и радиусы
+                                  </div>
+                                  {liveOverlay.evaluation.inspector.centers.map((c, i) => (
+                                    <div key={`ctr-${i}`}>
+                                      {c.label}: ({roundDisplay(c.point.x / partMm, 3)}п, {roundDisplay(c.point.y / partMm, 3)}п)
+                                      {c.radius !== undefined
+                                        ? ` · R = ${roundDisplay(c.radius / partMm, 3)}п (${roundDisplay(c.radius, 2)}мм)`
+                                        : ''}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {liveOverlay.evaluation.inspector.semiAxes.length > 0 && (
+                                <div>
+                                  <div className="text-slate-500 dark:text-neutral-400 font-sans font-medium mb-0.5">
+                                    Полуоси эллипса
+                                  </div>
+                                  {liveOverlay.evaluation.inspector.semiAxes.map((ax, i) => (
+                                    <div key={`ax-${i}`}>
+                                      {ax.label}: Rx = {roundDisplay(ax.rx / partMm, 3)}п, Ry = {roundDisplay(ax.ry / partMm, 3)}п
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div>
+                                <div className="text-slate-500 dark:text-neutral-400 font-sans font-medium mb-0.5">
+                                  Сегменты и сопряжения
+                                </div>
+                                {liveOverlay.evaluation.inspector.segmentLengthsMm.map((len, i) => (
+                                  <div key={`sl-${i}`}>
+                                    Сегм. {i + 1}: L = {roundDisplay(len / partMm, 3)}п ({roundDisplay(len, 2)}мм) · ∠ ={' '}
+                                    {liveOverlay.evaluation.inspector.anglesDeg[i] ?? 0}°
+                                  </div>
+                                ))}
+                                {liveOverlay.evaluation.inspector.junctionAnglesDeg.length > 0 && (
+                                  <div>
+                                    Излом на стыках: {liveOverlay.evaluation.inspector.junctionAnglesDeg.map((a) => `${a}°`).join(', ')}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </section>
+                        )}
+                      </>
+                    )}
+
+                    {/* Skipped Incomplete Treatise Methods */}
+                    {primitiveReport.skippedIncomplete.length > 0 && (
+                      <section className="space-y-1.5 pt-3 border-t border-slate-200 dark:border-neutral-800">
+                        <h3 className="text-xs font-semibold text-slate-600 dark:text-neutral-400">
+                          Требуют уточнения по первоисточнику ({primitiveReport.skippedIncomplete.length})
+                        </h3>
+                        {primitiveReport.skippedIncomplete.map((m) => (
+                          <div
+                            key={m.id}
+                            className="p-2 rounded border border-slate-200 dark:border-neutral-800 text-[11px] space-y-1"
+                          >
+                            <div className="font-medium text-slate-800 dark:text-neutral-200">
+                              {m.name}
+                            </div>
+                            <div className="text-slate-500 dark:text-neutral-400">
+                              Недостаёт условий: {m.missingConditions?.[0]}
+                            </div>
+                          </div>
+                        ))}
+                      </section>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* TAB 3: METHODS CATALOG & TREATISE FIG 9 */}
+            {rightTab === 'methods' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                    Библиотека методов построения
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setMethodImportOpen(true)}
+                    className="px-2 py-1 text-[11px] font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded cursor-pointer flex items-center gap-1"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>JSON-метод</span>
+                  </button>
+                </div>
+
+                {allMethods.map((m) => (
+                  <article
+                    key={m.id}
+                    className="p-3 rounded-md border border-slate-200 dark:border-neutral-800 space-y-2 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-slate-900 dark:text-neutral-100">
+                          {m.name}
+                        </div>
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                          {m.differentiatingFeature}
+                        </div>
+                      </div>
+                      <span className="font-mono text-[10px] text-slate-500 dark:text-neutral-400 shrink-0">
+                        v{m.version}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] text-slate-600 dark:text-neutral-300 leading-relaxed">
+                      {m.geometricPrinciple}
+                    </p>
+
+                    {m.documentedDimensions && m.documentedDimensions.length > 0 && (
+                      <div className="p-2 rounded bg-slate-50 dark:bg-neutral-800/60 text-[11px] font-mono tabular-nums space-y-0.5">
+                        <div className="font-sans font-medium text-slate-600 dark:text-neutral-300">
+                          Зафиксированные размеры трактата:
+                        </div>
+                        <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+                          {m.documentedDimensions.map((d) => (
+                            <span key={d.label}>
+                              {d.label} = {d.value}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {m.status === 'incomplete_source' && m.missingConditions && (
+                      <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                        <div className="font-semibold flex items-center gap-1">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>Недостающие геометрические условия (не додумываются):</span>
+                        </div>
+                        <ul className="list-disc pl-4 space-y-0.5">
+                          {m.missingConditions.map((mc, i) => (
+                            <li key={i}>{mc}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="text-[11px] text-slate-500 dark:text-neutral-400 space-y-0.5">
+                      <div>Операции: {m.declarativeOps.join(' ')}</div>
+                      <div>Допустимость: {m.admissibilityRules.join('; ')}</div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        </aside>
+      </div>
+
+      {/* SAVE PRIMITIVE MODAL */}
+      {saveModalOpen && liveOverlay && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setSaveModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 rounded-lg shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-neutral-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-amber-600" />
+                <h2 className="text-sm font-semibold">
+                  Сохранение параметрического примитива в OrdoLab
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSaveModalOpen(false)}
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-neutral-300">
+                    Название примитива
+                  </span>
+                  <input
+                    type="text"
+                    value={saveLabel}
+                    onChange={(e) => setSaveLabel(e.target.value)}
+                    className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-neutral-300">
+                    Ключ в parts.json
+                  </span>
+                  <input
+                    type="text"
+                    value={saveKey}
+                    onChange={(e) => setSaveKey(e.target.value)}
+                    className="w-full px-2.5 py-1.5 font-mono bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="font-medium text-slate-700 dark:text-neutral-300">
+                  Дифференцирующий признак (способ построения)
+                </span>
+                <input
+                  type="text"
+                  value={saveDiffFeature}
+                  onChange={(e) => setSaveDiffFeature(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-neutral-300">
+                    Семантическая привязка (Словарь OrdoLab)
+                  </span>
+                  <select
+                    value={saveTermId}
+                    onChange={(e) => setSaveTermId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                  >
+                    <option value="">Без привязки</option>
+                    {ARCHITECTURAL_TERMS.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.locales.ru.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-neutral-300">
+                    Режим параметризации
+                  </span>
+                  <select
+                    value={saveParamMode}
+                    onChange={(e) =>
+                      setSaveParamMode(e.target.value as 'proportional' | 'modular')
+                    }
+                    className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                  >
+                    <option value="proportional">
+                      Масштабируемый по width / height
+                    </option>
+                    <option value="modular">
+                      Модульный в партах (part)
+                    </option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="font-medium text-slate-700 dark:text-neutral-300">
+                  Описание конструкции
+                </span>
+                <textarea
+                  rows={2}
+                  value={saveDescription}
+                  onChange={(e) => setSaveDescription(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                />
+              </label>
+
+              {/* Source info */}
+              <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-neutral-800">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-800 dark:text-neutral-200">
+                    Сведения об источнике
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSaveUrls((prev) => [...prev, { url: '', description: '' }])
+                    }
+                    className="px-2 py-1 text-[11px] bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded cursor-pointer"
+                  >
+                    + Добавить URL
+                  </button>
+                </div>
+
+                {saveUrls.map((u, idx) => (
+                  <div key={`url-${idx}`} className="flex gap-2 items-start">
+                    <div className="flex-1 space-y-1">
+                      <input
+                        type="url"
+                        placeholder="https://..."
+                        value={u.url}
+                        onChange={(e) =>
+                          setSaveUrls((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, url: e.target.value } : item
+                            )
+                          )
+                        }
+                        className="w-full px-2 py-1 bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                      />
+                      <input
+                        type="text"
+                        maxLength={500}
+                        placeholder="Пояснение (до 500 символов)"
+                        value={u.description ?? ''}
+                        onChange={(e) =>
+                          setSaveUrls((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? { ...item, description: e.target.value.slice(0, 500) }
+                                : item
+                            )
+                          )
+                        }
+                        className="w-full px-2 py-1 bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSaveUrls((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {PRINTED_FIELDS.map((f) => (
+                    <label key={f.key} className="space-y-0.5">
+                      <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                        {f.label} (до 150 симв.)
+                      </span>
+                      <input
+                        type="text"
+                        maxLength={150}
+                        placeholder={f.placeholder}
+                        value={savePrinted[f.key] ?? ''}
+                        onChange={(e) =>
+                          setSavePrinted((prev) => ({
+                            ...prev,
+                            [f.key]: e.target.value.slice(0, 150),
+                          }))
+                        }
+                        className="w-full px-2 py-1 bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {saveKey in dataset && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  Внимание: ключ «{saveKey}» уже существует в библиотеке и будет обновлён.
+                </p>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-neutral-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSaveModalOpen(false)}
+                className="px-3.5 py-1.5 text-xs bg-slate-100 dark:bg-neutral-800 rounded-md cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={handleSavePrimitiveToLibrary}
+                className="px-4 py-1.5 text-xs font-semibold bg-slate-900 dark:bg-neutral-50 text-white dark:text-neutral-950 rounded-md cursor-pointer"
+              >
+                Сохранить в библиотеку
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* IMPORT DECLARATIVE METHOD JSON MODAL */}
+      {methodImportOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={() => setMethodImportOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 rounded-lg p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">
+                Добавить декларативный JSON-метод построения
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMethodImportOpen(false)}
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <textarea
+              rows={10}
+              placeholder='{"id":"custom_method","version":"1.0.0","name":"...","differentiatingFeature":"...","geometricPrinciple":"...","inputParams":[...],"declarativeSteps":[...],"status":"ready"}'
+              value={methodImportText}
+              onChange={(e) => setMethodImportText(e.target.value)}
+              className="w-full p-2.5 text-xs font-mono bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
+            />
+            {methodImportErr && (
+              <p className="text-xs text-red-600 dark:text-red-400">{methodImportErr}</p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setMethodImportOpen(false)}
+                className="px-3 py-1.5 text-xs bg-slate-100 dark:bg-neutral-800 rounded cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={handleImportCustomMethod}
+                className="px-3.5 py-1.5 text-xs font-semibold bg-amber-600 text-white rounded cursor-pointer"
+              >
+                Добавить метод
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

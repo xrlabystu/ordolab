@@ -1221,8 +1221,14 @@ const EXTRA_ELEMENT_TO_TERM_ID: Record<string, string> = {
 
 export function findGlossaryTermForElement(
   elementName: string,
-  elementLabel?: string
+  elementLabel?: string,
+  semanticTermId?: string
 ): ArchitecturalTerm | undefined {
+  if (semanticTermId) {
+    const byTermId = ARCHITECTURAL_TERMS.find((t) => t.id === semanticTermId);
+    if (byTermId) return byTermId;
+  }
+
   const byKey = DATASET_KEY_TO_TERM.get(elementName);
   if (byKey) return byKey;
 

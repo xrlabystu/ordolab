@@ -29,11 +29,23 @@ export interface PartCall {
   source?: ElementSourceInfo;
 }
 
+export interface PrimitiveLibraryMeta {
+  startOffset?: { dx: number; dy: number };
+  endOffset?: { dx: number; dy: number };
+  solvedParams?: Record<string, number | boolean>;
+  constructionDescription?: string;
+}
+
 export interface LibraryNode {
   level: number;
   label?: string;
   description?: string;
   section?: string;
+  differentiatingFeature?: string;
+  methodId?: string;
+  methodVersion?: string;
+  semanticTermId?: string;
+  primitiveMeta?: PrimitiveLibraryMeta;
   source?: ElementSourceInfo;
   args: string[];
   parts: PartCall[];
@@ -175,6 +187,31 @@ export function validatePartsDatasetInput(
           : undefined;
 
     const sanitizedSource = sanitizeSourceInfo(candidate.source);
+    const differentiatingFeature =
+      typeof candidate.differentiatingFeature === 'string' &&
+      candidate.differentiatingFeature.trim()
+        ? candidate.differentiatingFeature.trim()
+        : undefined;
+    const methodId =
+      typeof candidate.methodId === 'string' && candidate.methodId.trim()
+        ? candidate.methodId.trim()
+        : undefined;
+    const methodVersion =
+      typeof candidate.methodVersion === 'string' &&
+      candidate.methodVersion.trim()
+        ? candidate.methodVersion.trim()
+        : undefined;
+    const semanticTermId =
+      typeof candidate.semanticTermId === 'string' &&
+      candidate.semanticTermId.trim()
+        ? candidate.semanticTermId.trim()
+        : undefined;
+    const primitiveMeta =
+      candidate.primitiveMeta &&
+      typeof candidate.primitiveMeta === 'object' &&
+      !Array.isArray(candidate.primitiveMeta)
+        ? (candidate.primitiveMeta as PrimitiveLibraryMeta)
+        : undefined;
 
     validated[key] = {
       level: candidate.level,
@@ -182,6 +219,11 @@ export function validatePartsDatasetInput(
       description:
         typeof candidate.description === 'string' ? candidate.description : undefined,
       ...(customSection ? { section: customSection } : {}),
+      ...(differentiatingFeature ? { differentiatingFeature } : {}),
+      ...(methodId ? { methodId } : {}),
+      ...(methodVersion ? { methodVersion } : {}),
+      ...(semanticTermId ? { semanticTermId } : {}),
+      ...(primitiveMeta ? { primitiveMeta } : {}),
       ...(sanitizedSource ? { source: sanitizedSource } : {}),
       args: candidate.args.map(String),
       parts: candidate.parts.map((p) => {
@@ -306,6 +348,17 @@ export const BASE_PRIMITIVES: BasePrimitiveSpec[] = [
       { key: 'width', label: 'width (ΔX)', type: 'number', defaultValue: -2, step: 0.5 },
       { key: 'height', label: 'height (ΔY)', type: 'number', defaultValue: 2, step: 0.5 },
       { key: 'left', label: 'Центр слева (left)', type: 'boolean', defaultValue: false },
+    ],
+  },
+  {
+    name: 'chord_arc',
+    label: 'Дуга по хорде и стреле (chord_arc)',
+    description: 'Произвольная круговая дуга по ΔX, ΔY и перпендикулярной стреле прогиба',
+    args: [
+      { key: 'width', label: 'width (ΔX)', type: 'number', defaultValue: 2, step: 0.5 },
+      { key: 'height', label: 'height (ΔY)', type: 'number', defaultValue: 2, step: 0.5 },
+      { key: 'sagitta', label: 'sagitta (стрела)', type: 'number', defaultValue: 0.8, step: 0.1 },
+      { key: 'left', label: 'Центр слева (left)', type: 'boolean', defaultValue: true },
     ],
   },
   {

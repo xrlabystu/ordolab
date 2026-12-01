@@ -373,6 +373,70 @@ export class Shape {
     return prim;
   }
 
+  public chordArc(
+    width: number,
+    height: number,
+    sagitta: number,
+    left: boolean
+  ): GeometryPrimitive {
+    const start = { ...this.lastCoords };
+    const end = { x: start.x + width, y: start.y - height };
+    this.lastCoords = { ...end };
+
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const chord = Math.hypot(dx, dy);
+    const effectiveLeft = sagitta < 0 ? !left : left;
+    const s = Math.abs(sagitta);
+
+    if (chord < 1e-6 || s < 1e-6) {
+      const prim: GeometryPrimitive = {
+        kind: 'line',
+        start,
+        end,
+        svgPath: `M ${start.x.toFixed(4)} ${(-start.y).toFixed(4)} L ${end.x.toFixed(4)} ${(-end.y).toFixed(4)}`,
+      };
+      this.primitives.push(prim);
+      return prim;
+    }
+
+    const r = (chord * chord) / (8 * s) + s / 2;
+    const midX = (start.x + end.x) / 2;
+    const midY = (start.y + end.y) / 2;
+    const nx = -dy / chord;
+    const ny = dx / chord;
+    // effectiveLeft=true places apex on +n side (convex right/CW in CAD), so center offset along -n is (R - s)
+    const apexSign = effectiveLeft ? 1 : -1;
+    const center = {
+      x: midX - apexSign * (r - s) * nx,
+      y: midY - apexSign * (r - s) * ny,
+    };
+
+    const a1 = normalizeDeg(Math.atan2(start.y - center.y, start.x - center.x) * RAD_TO_DEG);
+    const a2 = normalizeDeg(Math.atan2(end.y - center.y, end.x - center.x) * RAD_TO_DEG);
+
+    // DXF ARC sweeps CCW from startAngleDeg to endAngleDeg
+    const startAngleDeg = effectiveLeft ? a2 : a1;
+    const endAngleDeg = effectiveLeft ? a1 : a2;
+    const sweepFlag: 0 | 1 = effectiveLeft ? 1 : 0;
+    const largeArcFlag: 0 | 1 = s > chord / 2 ? 1 : 0;
+
+    const svgPath = `M ${start.x.toFixed(4)} ${(-start.y).toFixed(4)} A ${r.toFixed(4)} ${r.toFixed(4)} 0 ${largeArcFlag} ${sweepFlag} ${end.x.toFixed(4)} ${(-end.y).toFixed(4)}`;
+
+    const prim: GeometryPrimitive = {
+      kind: 'arc',
+      start,
+      end,
+      center,
+      radius: r,
+      startAngleDeg,
+      endAngleDeg,
+      svgPath,
+    };
+    this.primitives.push(prim);
+    return prim;
+  }
+
   public column(
     topRadius: number,
     baseRadius: number,
@@ -469,6 +533,15 @@ export class DXFBuilder {
           Number(evalArgs.width ?? 0),
           Number(evalArgs.height ?? 0),
           decodeBool(rawArgs.left, scope, false)
+        );
+        return;
+      }
+      case 'chord_arc': {
+        shape.chordArc(
+          Number(evalArgs.width ?? 0),
+          Number(evalArgs.height ?? 0),
+          Number(evalArgs.sagitta ?? 0),
+          decodeBool(rawArgs.left, scope, true)
         );
         return;
       }

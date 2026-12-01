@@ -987,10 +987,18 @@ export default function CadDesigner() {
     for (const argName of node.args) {
       if (argName === 'part') {
         args[argName] = 'part';
-      } else if (argName === 'length' || argName === 'height') {
+      } else if (argName === 'height') {
+        const defaultH = node.primitiveMeta?.endOffset?.dy;
+        args[argName] = makePartExpr(
+          defaultH !== undefined && Math.abs(defaultH) > 1e-3 ? defaultH : 2
+        );
+      } else if (argName === 'length') {
         args[argName] = makePartExpr(2);
       } else if (argName === 'width') {
-        args[argName] = makePartExpr(2);
+        const defaultW = node.primitiveMeta?.endOffset?.dx;
+        args[argName] = makePartExpr(
+          defaultW !== undefined && Math.abs(defaultW) > 1e-3 ? defaultW : 2
+        );
       } else {
         args[argName] = makePartExpr(1);
       }
@@ -2437,6 +2445,12 @@ export default function CadDesigner() {
             Чертеж
           </Link>
           <Link
+            href="/primitive"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            Построение примитива
+          </Link>
+          <Link
             href="/terms"
             className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
           >
@@ -2649,9 +2663,18 @@ export default function CadDesigner() {
                           {node.label || key}
                         </div>
                         {renderTermInfoLink(
-                          findGlossaryTermForElement(key, node.label)
+                          findGlossaryTermForElement(
+                            key,
+                            node.label,
+                            node.semanticTermId
+                          )
                         )}
                       </div>
+                      {node.differentiatingFeature && (
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300 truncate mt-0.5">
+                          {node.differentiatingFeature}
+                        </div>
+                      )}
                       <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
                         {key} · {node.args.join(', ')}
                         {isUserNode && (

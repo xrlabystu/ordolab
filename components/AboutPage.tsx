@@ -87,6 +87,12 @@ export default function AboutPage() {
             Чертеж
           </Link>
           <Link
+            href="/primitive"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            Построение примитива
+          </Link>
+          <Link
             href="/terms"
             className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
           >

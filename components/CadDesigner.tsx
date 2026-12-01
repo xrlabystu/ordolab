@@ -2181,8 +2181,38 @@ export default function CadDesigner() {
     return getCompiledItemBoundsSvg(item);
   }, [activeHighlightId, compiled.items]);
 
+  const selectedRulerBounds = useMemo(() => {
+    const ids =
+      selectedGroupIds.length > 0
+        ? selectedGroupIds
+        : selectedId
+          ? [selectedId]
+          : [];
+    if (ids.length === 0) return null;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+
+    for (const id of ids) {
+      const item = findCompiledById(compiled.items, id);
+      if (!item) continue;
+      const b = getCompiledItemBoundsSvg(item);
+      if (!b) continue;
+      if (b.minX < minX) minX = b.minX;
+      if (b.maxX > maxX) maxX = b.maxX;
+      if (b.minY < minY) minY = b.minY;
+      if (b.maxY > maxY) maxY = b.maxY;
+    }
+
+    if (!Number.isFinite(minX)) return null;
+    return { minX, maxX, minY, maxY };
+  }, [compiled.items, selectedGroupIds, selectedId]);
+
   const majorStepPx = gridConfig.majorStepMm * zoom;
-  const rulerMajorLabelStride = majorStepPx < 22 ? 5 : majorStepPx < 44 ? 2 : 1;
+  const hrMajorLabelStride = majorStepPx < 22 ? 5 : majorStepPx < 44 ? 2 : 1;
+  const vrMajorLabelStride = majorStepPx < 14 ? 5 : majorStepPx < 24 ? 2 : 1;
   const totalHeightParts = compiled.totalHeight / partMm;
 
   const showTermTooltip = (
@@ -3881,7 +3911,7 @@ export default function CadDesigner() {
           <div
             className={`flex-1 min-h-0 overflow-hidden select-none ${
               showRulers
-                ? 'grid grid-cols-[28px_1fr] grid-rows-[28px_1fr]'
+                ? 'grid grid-cols-[64px_1fr] grid-rows-[32px_1fr]'
                 : 'flex flex-col'
             } ${isDarkCanvas ? 'bg-neutral-950' : 'bg-slate-50'}`}
           >
@@ -3895,7 +3925,7 @@ export default function CadDesigner() {
                     handleGridUnitChange(gridUnit === 'parts' ? 'mm' : 'parts');
                   }}
                   title="Единицы линейки и сетки (нажмите, чтобы переключить п. / мм)"
-                  className={`h-[28px] w-[28px] border-r border-b flex items-center justify-center text-[10px] font-mono font-semibold cursor-pointer transition-colors ${
+                  className={`h-[32px] w-[64px] border-r border-b flex items-center justify-center text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
                     isDarkCanvas
                       ? 'bg-neutral-900 border-neutral-800 text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800'
                       : 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
@@ -3907,7 +3937,7 @@ export default function CadDesigner() {
                 {/* Top Horizontal Ruler */}
                 <div
                   aria-label="Горизонтальная линейка"
-                  className={`h-[28px] relative overflow-hidden border-b ${
+                  className={`h-[32px] relative overflow-hidden border-b ${
                     isDarkCanvas
                       ? 'bg-neutral-900 border-neutral-800'
                       : 'bg-white border-slate-200'
@@ -3924,25 +3954,25 @@ export default function CadDesigner() {
                             x={x1}
                             y={0}
                             width={Math.max(2, x2 - x1)}
-                            height={28}
-                            fill="rgba(245, 158, 11, 0.16)"
+                            height={32}
+                            fill="rgba(245, 158, 11, 0.18)"
                           />
                           <line
                             x1={x1}
                             y1={0}
                             x2={x1}
-                            y2={28}
+                            y2={32}
                             stroke="#F59E0B"
-                            strokeWidth={1.5}
+                            strokeWidth={1.75}
                           />
                           {x2 - x1 > 1 && (
                             <line
                               x1={x2}
                               y1={0}
                               x2={x2}
-                              y2={28}
+                              y2={32}
                               stroke="#F59E0B"
-                              strokeWidth={1.5}
+                              strokeWidth={1.75}
                             />
                           )}
                         </g>
@@ -3956,9 +3986,9 @@ export default function CadDesigner() {
                         <line
                           key={`hr-min-${gx}`}
                           x1={sx}
-                          y1={22}
+                          y1={26}
                           x2={sx}
-                          y2={28}
+                          y2={32}
                           stroke={rulerColors.minor}
                           strokeWidth={1}
                         />
@@ -3970,21 +4000,21 @@ export default function CadDesigner() {
                       const sx = pan.x + gx * zoom;
                       if (sx < -60 || sx > viewportSize.w + 60) return null;
                       const stepIdx = Math.round(gx / gridConfig.majorStepMm);
-                      const showLabel = stepIdx % rulerMajorLabelStride === 0;
+                      const showLabel = stepIdx % hrMajorLabelStride === 0;
                       return (
                         <g key={`hr-maj-${gx}`}>
                           <line
                             x1={sx}
-                            y1={16}
+                            y1={20}
                             x2={sx}
-                            y2={28}
+                            y2={32}
                             stroke={rulerColors.major}
                             strokeWidth={1}
                           />
                           {showLabel && (
                             <text
                               x={sx + 4}
-                              y={10}
+                              y={11}
                               fill={rulerColors.label}
                               fontSize={10}
                               fontFamily="monospace"
@@ -4011,9 +4041,9 @@ export default function CadDesigner() {
                         <line
                           key={`hr-sup-${gx}`}
                           x1={sx}
-                          y1={11}
+                          y1={15}
                           x2={sx}
-                          y2={28}
+                          y2={32}
                           stroke={rulerColors.superMajor}
                           strokeWidth={1.25}
                         />
@@ -4024,15 +4054,15 @@ export default function CadDesigner() {
                       <g>
                         <line
                           x1={pan.x}
-                          y1={8}
+                          y1={12}
                           x2={pan.x}
-                          y2={28}
+                          y2={32}
                           stroke={rulerColors.zero}
                           strokeWidth={1.5}
                         />
                         <text
                           x={pan.x + 4}
-                          y={10}
+                          y={11}
                           fill={rulerColors.zero}
                           fontSize={10}
                           fontWeight={700}
@@ -4044,12 +4074,38 @@ export default function CadDesigner() {
                       </g>
                     )}
                   </svg>
+
+                  {/* Selected Element Width Readout */}
+                  {selectedRulerBounds && (() => {
+                    const x1 = pan.x + selectedRulerBounds.minX * zoom;
+                    const x2 = pan.x + selectedRulerBounds.maxX * zoom;
+                    if (x2 < -10 || x1 > viewportSize.w + 10) return null;
+                    const spanMm = Math.max(0, selectedRulerBounds.maxX - selectedRulerBounds.minX);
+                    const label =
+                      gridUnit === 'mm'
+                        ? `${formatNum(spanMm)} мм`
+                        : `${formatNum(spanMm / partMm)} п.`;
+                    const visStart = Math.max(0, x1);
+                    const visEnd = Math.min(viewportSize.w, x2);
+                    const badgeX = Math.max(
+                      36,
+                      Math.min(viewportSize.w - 36, (visStart + visEnd) / 2)
+                    );
+                    return (
+                      <div
+                        style={{ left: `${badgeX}px` }}
+                        className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 px-2 py-0.5 rounded bg-amber-500 text-neutral-950 border border-amber-300/80 shadow-sm text-[13px] font-mono font-bold tabular-nums leading-none whitespace-nowrap"
+                      >
+                        {label}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Left Vertical Ruler */}
                 <div
                   aria-label="Вертикальная линейка"
-                  className={`w-[28px] relative overflow-hidden border-r ${
+                  className={`w-[64px] relative overflow-hidden border-r ${
                     isDarkCanvas
                       ? 'bg-neutral-900 border-neutral-800'
                       : 'bg-white border-slate-200'
@@ -4065,26 +4121,26 @@ export default function CadDesigner() {
                           <rect
                             x={0}
                             y={y1}
-                            width={28}
+                            width={64}
                             height={Math.max(2, y2 - y1)}
-                            fill="rgba(245, 158, 11, 0.16)"
+                            fill="rgba(245, 158, 11, 0.18)"
                           />
                           <line
                             x1={0}
                             y1={y1}
-                            x2={28}
+                            x2={64}
                             y2={y1}
                             stroke="#F59E0B"
-                            strokeWidth={1.5}
+                            strokeWidth={1.75}
                           />
                           {y2 - y1 > 1 && (
                             <line
                               x1={0}
                               y1={y2}
-                              x2={28}
+                              x2={64}
                               y2={y2}
                               stroke="#F59E0B"
-                              strokeWidth={1.5}
+                              strokeWidth={1.75}
                             />
                           )}
                         </g>
@@ -4097,9 +4153,9 @@ export default function CadDesigner() {
                       return (
                         <line
                           key={`vr-min-${gy}`}
-                          x1={22}
+                          x1={58}
                           y1={sy}
-                          x2={28}
+                          x2={64}
                           y2={sy}
                           stroke={rulerColors.minor}
                           strokeWidth={1}
@@ -4112,27 +4168,26 @@ export default function CadDesigner() {
                       const sy = pan.y + gy * zoom;
                       if (sy < -60 || sy > viewportSize.h + 60) return null;
                       const stepIdx = Math.round(gy / gridConfig.majorStepMm);
-                      const showLabel = stepIdx % rulerMajorLabelStride === 0;
+                      const showLabel = stepIdx % vrMajorLabelStride === 0;
                       return (
                         <g key={`vr-maj-${gy}`}>
                           <line
-                            x1={16}
+                            x1={52}
                             y1={sy}
-                            x2={28}
+                            x2={64}
                             y2={sy}
                             stroke={rulerColors.major}
                             strokeWidth={1}
                           />
                           {showLabel && (
                             <text
-                              x={10}
-                              y={sy - 4}
+                              x={47}
+                              y={sy}
                               fill={rulerColors.label}
                               fontSize={10}
                               fontFamily="monospace"
-                              textAnchor="start"
+                              textAnchor="end"
                               dominantBaseline="central"
-                              transform={`rotate(-90, 10, ${sy - 4})`}
                             >
                               {formatGridAxisLabel(
                                 -gy,
@@ -4154,9 +4209,9 @@ export default function CadDesigner() {
                       return (
                         <line
                           key={`vr-sup-${gy}`}
-                          x1={11}
+                          x1={48}
                           y1={sy}
-                          x2={28}
+                          x2={64}
                           y2={sy}
                           stroke={rulerColors.superMajor}
                           strokeWidth={1.25}
@@ -4167,29 +4222,54 @@ export default function CadDesigner() {
                     {pan.y >= -30 && pan.y <= viewportSize.h + 30 && (
                       <g>
                         <line
-                          x1={8}
+                          x1={50}
                           y1={pan.y}
-                          x2={28}
+                          x2={64}
                           y2={pan.y}
                           stroke={rulerColors.zero}
                           strokeWidth={1.5}
                         />
                         <text
-                          x={10}
-                          y={pan.y - 4}
+                          x={47}
+                          y={pan.y}
                           fill={rulerColors.zero}
                           fontSize={10}
                           fontWeight={700}
                           fontFamily="monospace"
-                          textAnchor="start"
+                          textAnchor="end"
                           dominantBaseline="central"
-                          transform={`rotate(-90, 10, ${pan.y - 4})`}
                         >
                           0
                         </text>
                       </g>
                     )}
                   </svg>
+
+                  {/* Selected Element Height Readout */}
+                  {selectedRulerBounds && (() => {
+                    const y1 = pan.y + selectedRulerBounds.minY * zoom;
+                    const y2 = pan.y + selectedRulerBounds.maxY * zoom;
+                    if (y2 < -10 || y1 > viewportSize.h + 10) return null;
+                    const spanMm = Math.max(0, selectedRulerBounds.maxY - selectedRulerBounds.minY);
+                    const label =
+                      gridUnit === 'mm'
+                        ? `${formatNum(spanMm)} мм`
+                        : `${formatNum(spanMm / partMm)} п.`;
+                    const visStart = Math.max(0, y1);
+                    const visEnd = Math.min(viewportSize.h, y2);
+                    const badgeY = Math.max(
+                      16,
+                      Math.min(viewportSize.h - 16, (visStart + visEnd) / 2)
+                    );
+                    return (
+                      <div
+                        style={{ top: `${badgeY}px` }}
+                        className="pointer-events-none absolute left-1/2 -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-amber-500 text-neutral-950 border border-amber-300/80 shadow-sm text-[13px] font-mono font-bold tabular-nums leading-none whitespace-nowrap"
+                      >
+                        {label}
+                      </div>
+                    );
+                  })()}
                 </div>
               </>
             )}

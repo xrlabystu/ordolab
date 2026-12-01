@@ -70,7 +70,9 @@ import {
   findElementById,
   findParentId,
   flattenCompiledLeaves,
+  getAllElementIdsInOrder,
   getRangeSelectionIds,
+  getVisibleElementIdsInOrder,
   GROUP_LEVEL_META,
   groupSiblingsInTree,
   hasAnyGroups,
@@ -528,9 +530,11 @@ export default function CadDesigner() {
   );
 
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [selectionMode, setSelectionMode] = useState<'simple' | 'fit'>('simple');
   const [scrollTargetRequest, setScrollTargetRequest] = useState<{
     id: string;
     nonce: number;
+    nearestOnly?: boolean;
   } | null>(null);
   const elementStackRef = useRef<HTMLDivElement | null>(null);
   const [groupNameInput, setGroupNameInput] = useState<string>('');
@@ -672,6 +676,36 @@ export default function CadDesigner() {
       });
     },
     [partMm, setHasInitialFit, setPan, setZoom, viewportSize.h, viewportSize.w]
+  );
+
+  const ensureItemInViewAtCurrentZoom = useCallback(
+    (item: CompiledItemResult) => {
+      const bounds = getCompiledItemBoundsSvg(item);
+      if (!bounds) return;
+
+      const viewW = Math.max(300, viewportSize.w);
+      const viewH = Math.max(300, viewportSize.h);
+      const x1 = pan.x + bounds.minX * zoom;
+      const x2 = pan.x + bounds.maxX * zoom;
+      const y1 = pan.y + bounds.minY * zoom;
+      const y2 = pan.y + bounds.maxY * zoom;
+      const margin = 36;
+
+      const isVisible =
+        x2 >= margin &&
+        x1 <= viewW - margin &&
+        y2 >= margin &&
+        y1 <= viewH - margin;
+      if (isVisible) return;
+
+      const centerX = (bounds.minX + bounds.maxX) / 2;
+      const centerY = (bounds.minY + bounds.maxY) / 2;
+      setPan({
+        x: viewW / 2 - centerX * zoom,
+        y: viewH / 2 - centerY * zoom,
+      });
+    },
+    [pan.x, pan.y, setPan, viewportSize.h, viewportSize.w, zoom]
   );
 
   // Fit profile to SVG viewport
@@ -914,6 +948,7 @@ export default function CadDesigner() {
     setSelectedId(next.id);
     setSelectionAnchorId(next.id);
     setSelectedGroupIds([]);
+    setSelectionMode('simple');
     setScrollTargetRequest((prev) => ({
       id: next.id,
       nonce: (prev?.nonce ?? 0) + 1,
@@ -950,6 +985,7 @@ export default function CadDesigner() {
     setSelectedId(next.id);
     setSelectionAnchorId(next.id);
     setSelectedGroupIds([]);
+    setSelectionMode('simple');
     setScrollTargetRequest((prev) => ({
       id: next.id,
       nonce: (prev?.nonce ?? 0) + 1,
@@ -1108,6 +1144,7 @@ export default function CadDesigner() {
       };
     });
     setSelectedGroupIds([]);
+    setSelectionMode('simple');
     if (selectedId && removeSet.has(selectedId)) {
       setSelectedId(null);
     }
@@ -1123,6 +1160,69 @@ export default function CadDesigner() {
     setSelectedId,
     setSelectionAnchorId,
   ]);
+
+  const revealAndScrollToElement = useCallback(
+    (id: string, nearestOnly = false) => {
+      replacePresentElements((prev) => {
+        const res = expandAncestorsInTree(prev, id);
+        return res.changed ? res.items : prev;
+      });
+      setScrollTargetRequest((prev) => ({
+        id,
+        nonce: (prev?.nonce ?? 0) + 1,
+        nearestOnly,
+      }));
+    },
+    [replacePresentElements]
+  );
+
+  const navigateSelectedElement = useCallback(
+    (delta: -1 | 1) => {
+      const currentId = selectedId ?? activeSelectionIds[0] ?? null;
+      if (!currentId) return;
+
+      const visibleIds = getVisibleElementIdsInOrder(elements);
+      let orderedIds = visibleIds;
+      let currIndex = visibleIds.indexOf(currentId);
+      if (currIndex === -1) {
+        const allIds = getAllElementIdsInOrder(elements);
+        orderedIds = allIds;
+        currIndex = allIds.indexOf(currentId);
+      }
+      if (currIndex === -1) return;
+
+      const nextIndex = currIndex + delta;
+      if (nextIndex < 0 || nextIndex >= orderedIds.length) return;
+      const nextId = orderedIds[nextIndex];
+
+      setSelectedId(nextId);
+      setSelectionAnchorId(nextId);
+      setSelectedGroupIds([]);
+      revealAndScrollToElement(nextId, true);
+
+      const compiledItem = findCompiledById(compiled.items, nextId);
+      if (compiledItem) {
+        if (selectionMode === 'fit') {
+          fitItemToScreen(compiledItem);
+        } else {
+          ensureItemInViewAtCurrentZoom(compiledItem);
+        }
+      }
+    },
+    [
+      activeSelectionIds,
+      compiled.items,
+      elements,
+      ensureItemInViewAtCurrentZoom,
+      fitItemToScreen,
+      revealAndScrollToElement,
+      selectedId,
+      selectionMode,
+      setSelectedGroupIds,
+      setSelectedId,
+      setSelectionAnchorId,
+    ]
+  );
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1159,6 +1259,19 @@ export default function CadDesigner() {
         }
       }
 
+      if (
+        (e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
+        !e.altKey &&
+        !isCtrlOrMeta
+      ) {
+        const currentId = selectedId ?? activeSelectionIds[0] ?? null;
+        if (currentId) {
+          e.preventDefault();
+          navigateSelectedElement(e.key === 'ArrowDown' ? 1 : -1);
+        }
+        return;
+      }
+
       if (e.key !== 'Delete' && e.key !== 'Backspace') return;
       if (activeSelectionIds.length > 0) {
         e.preventDefault();
@@ -1168,28 +1281,16 @@ export default function CadDesigner() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
-    activeSelectionIds.length,
+    activeSelectionIds,
     exportJsonModalOpen,
     handleRedo,
     handleUndo,
     importModalOpen,
+    navigateSelectedElement,
     removeSelectedElements,
+    selectedId,
     sourceModalTarget,
   ]);
-
-  const revealAndScrollToElement = useCallback(
-    (id: string) => {
-      replacePresentElements((prev) => {
-        const res = expandAncestorsInTree(prev, id);
-        return res.changed ? res.items : prev;
-      });
-      setScrollTargetRequest((prev) => ({
-        id,
-        nonce: (prev?.nonce ?? 0) + 1,
-      }));
-    },
-    [replacePresentElements]
-  );
 
   useEffect(() => {
     if (!scrollTargetRequest) return;
@@ -1205,6 +1306,23 @@ export default function CadDesigner() {
     if (container.scrollHeight > container.clientHeight + 2) {
       const containerRect = container.getBoundingClientRect();
       const cardRect = cardEl.getBoundingClientRect();
+      if (scrollTargetRequest.nearestOnly) {
+        if (
+          cardRect.top >= containerRect.top + 8 &&
+          cardRect.bottom <= containerRect.bottom - 8
+        ) {
+          return;
+        }
+        const deltaTop =
+          cardRect.top < containerRect.top + 8
+            ? cardRect.top - containerRect.top - 12
+            : cardRect.bottom - containerRect.bottom + 12;
+        container.scrollTo({
+          top: Math.max(0, container.scrollTop + deltaTop),
+          behavior: 'smooth',
+        });
+        return;
+      }
       const offsetTop = cardRect.top - containerRect.top + container.scrollTop;
       const targetTop =
         offsetTop - container.clientHeight / 2 + cardRect.height / 2;
@@ -1213,7 +1331,10 @@ export default function CadDesigner() {
         behavior: 'smooth',
       });
     } else {
-      cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      cardEl.scrollIntoView({
+        behavior: 'smooth',
+        block: scrollTargetRequest.nearestOnly ? 'nearest' : 'center',
+      });
     }
   }, [scrollTargetRequest]);
 
@@ -1221,6 +1342,7 @@ export default function CadDesigner() {
     id: string,
     opts: { ctrlOrMeta: boolean; shiftKey: boolean; fromCanvas?: boolean }
   ) => {
+    setSelectionMode('simple');
     if (opts.shiftKey) {
       const anchor = selectionAnchorId ?? selectedId;
       if (anchor) {
@@ -1285,6 +1407,7 @@ export default function CadDesigner() {
     if (typeof window !== 'undefined') {
       window.getSelection()?.removeAllRanges();
     }
+    setSelectionMode('fit');
     setSelectedId(id);
     setSelectionAnchorId(id);
     setSelectedGroupIds([]);
@@ -3084,6 +3207,7 @@ export default function CadDesigner() {
                           setSelectedGroupIds([]);
                           setSelectedId(null);
                           setSelectionAnchorId(null);
+                          setSelectionMode('simple');
                         }}
                         className="text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 cursor-pointer"
                       >
@@ -3170,6 +3294,7 @@ export default function CadDesigner() {
               setSelectedId(null);
               setSelectionAnchorId(null);
               setSelectedGroupIds([]);
+              setSelectionMode('simple');
             }}
             className="flex-1 overflow-y-auto p-3 space-y-2.5"
           >
@@ -4292,6 +4417,7 @@ export default function CadDesigner() {
                   setSelectedId(null);
                   setSelectionAnchorId(null);
                   setSelectedGroupIds([]);
+                  setSelectionMode('simple');
                 }
               }}
               className={`w-full h-full ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}

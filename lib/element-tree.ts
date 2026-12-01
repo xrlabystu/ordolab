@@ -124,6 +124,30 @@ export function getLeafIdsInOrder(list: ConstructorElement[]): string[] {
   return out;
 }
 
+export function getVisibleElementIdsInOrder(
+  list: ConstructorElement[]
+): string[] {
+  const out: string[] = [];
+  for (const el of list) {
+    out.push(el.id);
+    if (el.isGroup && !el.collapsed && el.children) {
+      out.push(...getVisibleElementIdsInOrder(el.children));
+    }
+  }
+  return out;
+}
+
+export function getAllElementIdsInOrder(list: ConstructorElement[]): string[] {
+  const out: string[] = [];
+  for (const el of list) {
+    out.push(el.id);
+    if (el.isGroup && el.children) {
+      out.push(...getAllElementIdsInOrder(el.children));
+    }
+  }
+  return out;
+}
+
 function getSiblingListByParentId(
   list: ConstructorElement[],
   parentId: string | null

@@ -461,6 +461,8 @@ export default function CadDesigner() {
     setGridCustomStep,
     gridBrightness,
     setGridBrightness,
+    showRulers,
+    setShowRulers,
     zoom,
     setZoom,
     pan,
@@ -637,6 +639,39 @@ export default function CadDesigner() {
       });
     },
     [setPan, zoom]
+  );
+
+  const fitItemToScreen = useCallback(
+    (item: CompiledItemResult) => {
+      const bounds = getCompiledItemBoundsSvg(item);
+      if (!bounds) return;
+
+      const viewW = Math.max(300, viewportSize.w);
+      const viewH = Math.max(300, viewportSize.h);
+
+      const rawW = bounds.maxX - bounds.minX;
+      const rawH = bounds.maxY - bounds.minY;
+      const minSpan = Math.max(partMm * 0.1, 0.1);
+      const contentW = Math.max(rawW, rawH * 0.2, minSpan);
+      const contentH = Math.max(rawH, rawW * 0.2, minSpan);
+
+      const padding = 0.72;
+      const rawScale = Math.min(
+        (viewW * padding) / contentW,
+        (viewH * padding) / contentH
+      );
+      const scale = Math.min(60, Math.max(0.01, rawScale));
+      const centerX = (bounds.minX + bounds.maxX) / 2;
+      const centerY = (bounds.minY + bounds.maxY) / 2;
+
+      setHasInitialFit(true);
+      setZoom(scale);
+      setPan({
+        x: viewW / 2 - centerX * scale,
+        y: viewH / 2 - centerY * scale,
+      });
+    },
+    [partMm, setHasInitialFit, setPan, setZoom, viewportSize.h, viewportSize.w]
   );
 
   // Fit profile to SVG viewport
@@ -1235,6 +1270,27 @@ export default function CadDesigner() {
     setSelectedGroupIds([]);
     if (opts.fromCanvas) {
       revealAndScrollToElement(id);
+    }
+  };
+
+  const handleElementDoubleClick = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (
+      (e.target as HTMLElement).closest(
+        'input, select, button, a, label, textarea'
+      )
+    ) {
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      window.getSelection()?.removeAllRanges();
+    }
+    setSelectedId(id);
+    setSelectionAnchorId(id);
+    setSelectedGroupIds([]);
+    const compiledItem = findCompiledById(compiled.items, id);
+    if (compiledItem) {
+      fitItemToScreen(compiledItem);
     }
   };
 
@@ -2101,6 +2157,32 @@ export default function CadDesigner() {
     () => getGridPalette(isDarkCanvas, gridBrightness),
     [isDarkCanvas, gridBrightness]
   );
+  const rulerColors = isDarkCanvas
+    ? {
+        minor: '#404040',
+        major: '#737373',
+        superMajor: '#A3A3A3',
+        label: '#A3A3A3',
+        zero: '#EF4444',
+      }
+    : {
+        minor: '#CBD5E1',
+        major: '#64748B',
+        superMajor: '#334155',
+        label: '#475569',
+        zero: '#DC2626',
+      };
+
+  const activeHighlightId = hoveredId ?? selectedId;
+  const highlightedRulerBounds = useMemo(() => {
+    if (!activeHighlightId) return null;
+    const item = findCompiledById(compiled.items, activeHighlightId);
+    if (!item) return null;
+    return getCompiledItemBoundsSvg(item);
+  }, [activeHighlightId, compiled.items]);
+
+  const majorStepPx = gridConfig.majorStepMm * zoom;
+  const rulerMajorLabelStride = majorStepPx < 22 ? 5 : majorStepPx < 44 ? 2 : 1;
   const totalHeightParts = compiled.totalHeight / partMm;
 
   const showTermTooltip = (
@@ -3181,6 +3263,7 @@ export default function CadDesigner() {
                             shiftKey: false,
                           });
                         }}
+                        onDoubleClick={(e) => handleElementDoubleClick(el.id, e)}
                         className={`border rounded-md p-2.5 transition-colors ${
                           isActive
                             ? 'ring-2 ring-amber-500/40 border-amber-500 bg-white dark:bg-neutral-900'
@@ -3426,6 +3509,7 @@ export default function CadDesigner() {
                           shiftKey: false,
                         });
                       }}
+                      onDoubleClick={(e) => handleElementDoubleClick(el.id, e)}
                       className={`bg-white dark:bg-neutral-900 border rounded-md p-3 transition-colors ${
                         isActive
                           ? 'border-amber-500 ring-1 ring-amber-500/30'
@@ -3793,14 +3877,331 @@ export default function CadDesigner() {
             </div>
           </div>
 
-          {/* SVG Drawing Canvas */}
+          {/* Drawing Workspace with Optional Top & Left Rulers */}
           <div
-            className={`relative flex-1 overflow-hidden select-none ${
-              isDarkCanvas ? 'bg-neutral-950' : 'bg-slate-50'
-            }`}
+            className={`flex-1 min-h-0 overflow-hidden select-none ${
+              showRulers
+                ? 'grid grid-cols-[28px_1fr] grid-rows-[28px_1fr]'
+                : 'flex flex-col'
+            } ${isDarkCanvas ? 'bg-neutral-950' : 'bg-slate-50'}`}
           >
-            <svg
-              ref={svgRef}
+            {showRulers && (
+              <>
+                {/* Top-Left Corner Unit Badge */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleGridUnitChange(gridUnit === 'parts' ? 'mm' : 'parts');
+                  }}
+                  title="Единицы линейки и сетки (нажмите, чтобы переключить п. / мм)"
+                  className={`h-[28px] w-[28px] border-r border-b flex items-center justify-center text-[10px] font-mono font-semibold cursor-pointer transition-colors ${
+                    isDarkCanvas
+                      ? 'bg-neutral-900 border-neutral-800 text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800'
+                      : 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                  }`}
+                >
+                  {gridUnit === 'mm' ? 'мм' : 'п.'}
+                </button>
+
+                {/* Top Horizontal Ruler */}
+                <div
+                  aria-label="Горизонтальная линейка"
+                  className={`h-[28px] relative overflow-hidden border-b ${
+                    isDarkCanvas
+                      ? 'bg-neutral-900 border-neutral-800'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <svg className="w-full h-full block">
+                    {highlightedRulerBounds && (() => {
+                      const x1 = pan.x + highlightedRulerBounds.minX * zoom;
+                      const x2 = pan.x + highlightedRulerBounds.maxX * zoom;
+                      if (x2 < -10 || x1 > viewportSize.w + 10) return null;
+                      return (
+                        <g>
+                          <rect
+                            x={x1}
+                            y={0}
+                            width={Math.max(2, x2 - x1)}
+                            height={28}
+                            fill="rgba(245, 158, 11, 0.16)"
+                          />
+                          <line
+                            x1={x1}
+                            y1={0}
+                            x2={x1}
+                            y2={28}
+                            stroke="#F59E0B"
+                            strokeWidth={1.5}
+                          />
+                          {x2 - x1 > 1 && (
+                            <line
+                              x1={x2}
+                              y1={0}
+                              x2={x2}
+                              y2={28}
+                              stroke="#F59E0B"
+                              strokeWidth={1.5}
+                            />
+                          )}
+                        </g>
+                      );
+                    })()}
+
+                    {gridBounds.minorXs.map((gx) => {
+                      const sx = pan.x + gx * zoom;
+                      if (sx < -2 || sx > viewportSize.w + 2) return null;
+                      return (
+                        <line
+                          key={`hr-min-${gx}`}
+                          x1={sx}
+                          y1={22}
+                          x2={sx}
+                          y2={28}
+                          stroke={rulerColors.minor}
+                          strokeWidth={1}
+                        />
+                      );
+                    })}
+
+                    {gridBounds.majorXs.map((gx) => {
+                      if (Math.abs(gx) < 1e-5) return null;
+                      const sx = pan.x + gx * zoom;
+                      if (sx < -60 || sx > viewportSize.w + 60) return null;
+                      const stepIdx = Math.round(gx / gridConfig.majorStepMm);
+                      const showLabel = stepIdx % rulerMajorLabelStride === 0;
+                      return (
+                        <g key={`hr-maj-${gx}`}>
+                          <line
+                            x1={sx}
+                            y1={16}
+                            x2={sx}
+                            y2={28}
+                            stroke={rulerColors.major}
+                            strokeWidth={1}
+                          />
+                          {showLabel && (
+                            <text
+                              x={sx + 4}
+                              y={10}
+                              fill={rulerColors.label}
+                              fontSize={10}
+                              fontFamily="monospace"
+                              dominantBaseline="central"
+                            >
+                              {formatGridAxisLabel(
+                                gx,
+                                gridConfig.majorStepMm,
+                                gridUnit,
+                                partMm,
+                                moduleParts
+                              )}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
+
+                    {gridBounds.superMajorXs.map((gx) => {
+                      if (Math.abs(gx) < 1e-5) return null;
+                      const sx = pan.x + gx * zoom;
+                      if (sx < -2 || sx > viewportSize.w + 2) return null;
+                      return (
+                        <line
+                          key={`hr-sup-${gx}`}
+                          x1={sx}
+                          y1={11}
+                          x2={sx}
+                          y2={28}
+                          stroke={rulerColors.superMajor}
+                          strokeWidth={1.25}
+                        />
+                      );
+                    })}
+
+                    {pan.x >= -30 && pan.x <= viewportSize.w + 30 && (
+                      <g>
+                        <line
+                          x1={pan.x}
+                          y1={8}
+                          x2={pan.x}
+                          y2={28}
+                          stroke={rulerColors.zero}
+                          strokeWidth={1.5}
+                        />
+                        <text
+                          x={pan.x + 4}
+                          y={10}
+                          fill={rulerColors.zero}
+                          fontSize={10}
+                          fontWeight={700}
+                          fontFamily="monospace"
+                          dominantBaseline="central"
+                        >
+                          0
+                        </text>
+                      </g>
+                    )}
+                  </svg>
+                </div>
+
+                {/* Left Vertical Ruler */}
+                <div
+                  aria-label="Вертикальная линейка"
+                  className={`w-[28px] relative overflow-hidden border-r ${
+                    isDarkCanvas
+                      ? 'bg-neutral-900 border-neutral-800'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <svg className="w-full h-full block">
+                    {highlightedRulerBounds && (() => {
+                      const y1 = pan.y + highlightedRulerBounds.minY * zoom;
+                      const y2 = pan.y + highlightedRulerBounds.maxY * zoom;
+                      if (y2 < -10 || y1 > viewportSize.h + 10) return null;
+                      return (
+                        <g>
+                          <rect
+                            x={0}
+                            y={y1}
+                            width={28}
+                            height={Math.max(2, y2 - y1)}
+                            fill="rgba(245, 158, 11, 0.16)"
+                          />
+                          <line
+                            x1={0}
+                            y1={y1}
+                            x2={28}
+                            y2={y1}
+                            stroke="#F59E0B"
+                            strokeWidth={1.5}
+                          />
+                          {y2 - y1 > 1 && (
+                            <line
+                              x1={0}
+                              y1={y2}
+                              x2={28}
+                              y2={y2}
+                              stroke="#F59E0B"
+                              strokeWidth={1.5}
+                            />
+                          )}
+                        </g>
+                      );
+                    })()}
+
+                    {gridBounds.minorYs.map((gy) => {
+                      const sy = pan.y + gy * zoom;
+                      if (sy < -2 || sy > viewportSize.h + 2) return null;
+                      return (
+                        <line
+                          key={`vr-min-${gy}`}
+                          x1={22}
+                          y1={sy}
+                          x2={28}
+                          y2={sy}
+                          stroke={rulerColors.minor}
+                          strokeWidth={1}
+                        />
+                      );
+                    })}
+
+                    {gridBounds.majorYs.map((gy) => {
+                      if (Math.abs(gy) < 1e-5) return null;
+                      const sy = pan.y + gy * zoom;
+                      if (sy < -60 || sy > viewportSize.h + 60) return null;
+                      const stepIdx = Math.round(gy / gridConfig.majorStepMm);
+                      const showLabel = stepIdx % rulerMajorLabelStride === 0;
+                      return (
+                        <g key={`vr-maj-${gy}`}>
+                          <line
+                            x1={16}
+                            y1={sy}
+                            x2={28}
+                            y2={sy}
+                            stroke={rulerColors.major}
+                            strokeWidth={1}
+                          />
+                          {showLabel && (
+                            <text
+                              x={10}
+                              y={sy - 4}
+                              fill={rulerColors.label}
+                              fontSize={10}
+                              fontFamily="monospace"
+                              textAnchor="start"
+                              dominantBaseline="central"
+                              transform={`rotate(-90, 10, ${sy - 4})`}
+                            >
+                              {formatGridAxisLabel(
+                                -gy,
+                                gridConfig.majorStepMm,
+                                gridUnit,
+                                partMm,
+                                moduleParts
+                              )}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
+
+                    {gridBounds.superMajorYs.map((gy) => {
+                      if (Math.abs(gy) < 1e-5) return null;
+                      const sy = pan.y + gy * zoom;
+                      if (sy < -2 || sy > viewportSize.h + 2) return null;
+                      return (
+                        <line
+                          key={`vr-sup-${gy}`}
+                          x1={11}
+                          y1={sy}
+                          x2={28}
+                          y2={sy}
+                          stroke={rulerColors.superMajor}
+                          strokeWidth={1.25}
+                        />
+                      );
+                    })}
+
+                    {pan.y >= -30 && pan.y <= viewportSize.h + 30 && (
+                      <g>
+                        <line
+                          x1={8}
+                          y1={pan.y}
+                          x2={28}
+                          y2={pan.y}
+                          stroke={rulerColors.zero}
+                          strokeWidth={1.5}
+                        />
+                        <text
+                          x={10}
+                          y={pan.y - 4}
+                          fill={rulerColors.zero}
+                          fontSize={10}
+                          fontWeight={700}
+                          fontFamily="monospace"
+                          textAnchor="start"
+                          dominantBaseline="central"
+                          transform={`rotate(-90, 10, ${pan.y - 4})`}
+                        >
+                          0
+                        </text>
+                      </g>
+                    )}
+                  </svg>
+                </div>
+              </>
+            )}
+
+            {/* SVG Drawing Canvas */}
+            <div
+              className={`relative flex-1 min-w-0 min-h-0 overflow-hidden ${
+                isDarkCanvas ? 'bg-neutral-950' : 'bg-slate-50'
+              }`}
+            >
+              <svg
+                ref={svgRef}
               onWheel={handleWheel}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
@@ -4220,6 +4621,49 @@ export default function CadDesigner() {
                     </div>
                   </div>
 
+                  {/* Rulers Toggle ("Линейки") */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
+                      Линейки
+                    </span>
+                    <div
+                      className={`flex p-0.5 rounded-md ${
+                        isDarkCanvas ? 'bg-neutral-800' : 'bg-slate-100'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setShowRulers(true)}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                          showRulers
+                            ? isDarkCanvas
+                              ? 'bg-neutral-700 text-neutral-50'
+                              : 'bg-white text-slate-900 shadow-xs'
+                            : isDarkCanvas
+                              ? 'text-neutral-400 hover:text-neutral-200'
+                              : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Показать
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowRulers(false)}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                          !showRulers
+                            ? isDarkCanvas
+                              ? 'bg-neutral-700 text-neutral-50'
+                              : 'bg-white text-slate-900 shadow-xs'
+                            : isDarkCanvas
+                              ? 'text-neutral-400 hover:text-neutral-200'
+                              : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Скрыть
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Step & Presets */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
@@ -4470,6 +4914,7 @@ export default function CadDesigner() {
                   <Expand className="w-4 h-4" />
                 )}
               </button>
+            </div>
             </div>
           </div>
         </main>

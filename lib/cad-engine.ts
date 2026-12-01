@@ -1,4 +1,4 @@
-import type { ParamExpr, PartsDataset } from './parts-library';
+import type { ElementSourceInfo, ParamExpr, PartsDataset } from './parts-library';
 
 export interface Point2D {
   x: number;
@@ -61,6 +61,7 @@ export interface ConstructorElement {
   label?: string;
   collapsed?: boolean;
   libraryKey?: string;
+  source?: ElementSourceInfo;
   children?: ConstructorElement[];
 }
 

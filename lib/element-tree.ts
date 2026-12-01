@@ -5,6 +5,7 @@ import type {
 } from './cad-engine';
 import {
   sanitizeDatasetKey,
+  sanitizeSourceInfo,
   type LibraryNode,
   type PartCall,
   type PartsDataset,
@@ -350,6 +351,7 @@ export function deepCloneElement(
     id: makeId(),
     libraryKey: undefined,
     args: { ...el.args },
+    ...(el.source ? { source: sanitizeSourceInfo(el.source) } : {}),
     children: el.children
       ? el.children.map((child) => deepCloneElement(child, makeId))
       : undefined,
@@ -587,16 +589,23 @@ export function serializeElementsToPartsJson(
         allocatedInCall.add(key);
 
         const childParts = serializeList(el.children);
+        const cleanedSource = sanitizeSourceInfo(el.source);
         const nodeDef: LibraryNode = {
           level: el.groupLevel ?? 1,
           label: el.label || el.name,
+          ...(cleanedSource ? { source: cleanedSource } : {}),
           args: ['part'],
           parts: childParts,
         };
         nodes[key] = nodeDef;
         calls.push({ name: key, args: { part: 'part' } });
       } else {
-        calls.push({ name: el.name, args: el.args });
+        const cleanedLeafSource = sanitizeSourceInfo(el.source);
+        calls.push({
+          name: el.name,
+          args: el.args,
+          ...(cleanedLeafSource ? { source: cleanedLeafSource } : {}),
+        });
       }
     }
     return calls;
@@ -660,10 +669,12 @@ export function serializeGroupForLibrary(
       reuseExistingLibraryKeys: true,
     }
   );
+  const cleanedGroupSource = sanitizeSourceInfo(group.source);
   entries[rootKey] = {
     ...entries[rootKey],
     level: group.groupLevel ?? 1,
     label: group.label || group.name,
+    ...(cleanedGroupSource ? { source: cleanedGroupSource } : {}),
   };
   return { rootKey, entries };
 }

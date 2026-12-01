@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   ArrowDown,
   ArrowUp,
+  BookOpen,
   BookmarkPlus,
   Braces,
   ChevronDown,
@@ -48,9 +49,12 @@ import {
   BASE_PRIMITIVES,
   DEFAULT_PARTS_DATASET,
   normalizeSingleOrDatasetJson,
+  sanitizeSourceInfo,
   validatePartsDatasetInput,
+  type ElementSourceInfo,
   type ParamExpr,
   type PartsDataset,
+  type PrintedEditionInfo,
 } from '@/lib/parts-library';
 import {
   DXFBuilder,
@@ -98,6 +102,48 @@ const COALESCE_WINDOW_MS = 800;
 
 const DIMENSIONLESS_KEYS = new Set(['quarter', 'd', 'left']);
 const IS_STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true';
+
+const PRINTED_EDITION_FIELDS: Array<{
+  key: keyof PrintedEditionInfo;
+  label: string;
+  placeholder: string;
+}> = [
+  {
+    key: 'title',
+    label: 'Основное заглавие',
+    placeholder: 'Название книги / альбома',
+  },
+  {
+    key: 'subtitle',
+    label: 'Сведения, относящиеся к заглавию',
+    placeholder: 'Подзаголовок, тип издания в квадратных скобках, если нужно',
+  },
+  {
+    key: 'responsibility',
+    label: 'Сведения об ответственности',
+    placeholder: 'Автор, редактор, составитель; для сборника — под редакцией',
+  },
+  {
+    key: 'edition',
+    label: 'Издание',
+    placeholder: 'Если это не первое издание',
+  },
+  {
+    key: 'publication',
+    label: 'Выходные данные',
+    placeholder: 'Место издания, издательство, год',
+  },
+  {
+    key: 'extent',
+    label: 'Объём',
+    placeholder: 'Общее количество страниц',
+  },
+  {
+    key: 'pages',
+    label: 'Страница',
+    placeholder: 'Диапазон страниц',
+  },
+];
 
 function makeId(): string {
   return `el-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -541,6 +587,25 @@ export default function CadDesigner() {
   const [copiedJson, setCopiedJson] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
 
+  const [sourceModalTarget, setSourceModalTarget] = useState<{
+    elementId: string;
+    elementLabel: string;
+  } | null>(null);
+  const [sourceDraftUrls, setSourceDraftUrls] = useState<
+    Array<{ url: string; description: string }>
+  >([]);
+  const [sourceDraftPrinted, setSourceDraftPrinted] = useState<
+    Record<keyof PrintedEditionInfo, string>
+  >({
+    title: '',
+    subtitle: '',
+    responsibility: '',
+    edition: '',
+    publication: '',
+    extent: '',
+    pages: '',
+  });
+
   // Compile geometry reactively
   const compiled = useMemo(() => {
     const builder = new DXFBuilder(dataset);
@@ -835,7 +900,12 @@ export default function CadDesigner() {
         args[argName] = makePartExpr(1);
       }
     }
-    const next: ConstructorElement = { id: makeId(), name, args };
+    const next: ConstructorElement = {
+      id: makeId(),
+      name,
+      args,
+      ...(node.source ? { source: sanitizeSourceInfo(node.source) } : {}),
+    };
     setHasInitialFit(true);
     pendingCenterElementIdRef.current = next.id;
     commitDrawingChange((curr) => ({
@@ -1021,6 +1091,13 @@ export default function CadDesigner() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (sourceModalTarget) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setSourceModalTarget(null);
+        }
+        return;
+      }
       if (importModalOpen || exportJsonModalOpen) return;
       const target = e.target as HTMLElement | null;
       if (
@@ -1062,6 +1139,7 @@ export default function CadDesigner() {
     handleUndo,
     importModalOpen,
     removeSelectedElements,
+    sourceModalTarget,
   ]);
 
   const revealAndScrollToElement = useCallback(
@@ -1218,15 +1296,112 @@ export default function CadDesigner() {
 
     commitDrawingChange((curr) => ({
       ...curr,
-      elements: updateElementInTree(curr.elements, el.id, (target) => ({
-        ...target,
-        isGroup: true,
-        groupLevel: targetGroupLevel,
-        label: target.label || node.label || target.name,
-        collapsed: false,
-        children: expandedChildren,
-      })),
+      elements: updateElementInTree(curr.elements, el.id, (target) => {
+        const preservedSource = sanitizeSourceInfo(target.source ?? node.source);
+        return {
+          ...target,
+          isGroup: true,
+          groupLevel: targetGroupLevel,
+          label: target.label || node.label || target.name,
+          collapsed: false,
+          ...(preservedSource ? { source: preservedSource } : {}),
+          children: expandedChildren,
+        };
+      }),
     }));
+  };
+
+  const resolveElementSource = (
+    el: ConstructorElement
+  ): ElementSourceInfo | undefined => {
+    if (el.source) return el.source;
+    if (el.libraryKey && dataset[el.libraryKey]?.source) {
+      return dataset[el.libraryKey].source;
+    }
+    if (!(el.name in DEFAULT_PARTS_DATASET) && dataset[el.name]?.source) {
+      return dataset[el.name].source;
+    }
+    return undefined;
+  };
+
+  const openSourceModal = (el: ConstructorElement, elementLabel: string) => {
+    const existing = resolveElementSource(el);
+    setSourceDraftUrls(
+      existing?.urls && existing.urls.length > 0
+        ? existing.urls.map((item) => ({
+            url: item.url ?? '',
+            description: item.description ?? '',
+          }))
+        : [{ url: '', description: '' }]
+    );
+    setSourceDraftPrinted({
+      title: existing?.printed?.title ?? '',
+      subtitle: existing?.printed?.subtitle ?? '',
+      responsibility: existing?.printed?.responsibility ?? '',
+      edition: existing?.printed?.edition ?? '',
+      publication: existing?.printed?.publication ?? '',
+      extent: existing?.printed?.extent ?? '',
+      pages: existing?.printed?.pages ?? '',
+    });
+    setSourceModalTarget({
+      elementId: el.id,
+      elementLabel,
+    });
+  };
+
+  const handleSaveSourceModal = () => {
+    if (!sourceModalTarget) return;
+    const sanitized = sanitizeSourceInfo({
+      urls: sourceDraftUrls,
+      printed: sourceDraftPrinted,
+    });
+
+    const targetEl = findElementById(elements, sourceModalTarget.elementId);
+    if (targetEl) {
+      const libKeyToSync =
+        targetEl.libraryKey &&
+        targetEl.libraryKey in dataset &&
+        !(targetEl.libraryKey in DEFAULT_PARTS_DATASET)
+          ? targetEl.libraryKey
+          : !targetEl.isGroup &&
+              targetEl.name in dataset &&
+              !(targetEl.name in DEFAULT_PARTS_DATASET)
+            ? targetEl.name
+            : null;
+
+      if (libKeyToSync) {
+        setDataset((prev) => {
+          const existingNode = prev[libKeyToSync];
+          if (!existingNode) return prev;
+          const updatedNode = { ...existingNode };
+          if (sanitized) {
+            updatedNode.source = sanitized;
+          } else {
+            delete updatedNode.source;
+          }
+          return { ...prev, [libKeyToSync]: updatedNode };
+        });
+      }
+    }
+
+    commitDrawingChange((curr) => ({
+      ...curr,
+      elements: updateElementInTree(
+        curr.elements,
+        sourceModalTarget.elementId,
+        (item) => {
+          const next = { ...item };
+          if (sanitized) {
+            next.source = sanitized;
+          } else {
+            delete next.source;
+          }
+          return next;
+        }
+      ),
+    }));
+
+    setSourceModalTarget(null);
   };
 
   // Grouping & multi-selection controls (Обломы level 0 / Составные узлы level 1 / Конструкции level 2)
@@ -3051,6 +3226,22 @@ export default function CadDesigner() {
                             {renderTermInfoLink(
                               findGlossaryTermForElement(el.name, el.label)
                             )}
+                            <button
+                              type="button"
+                              title="Источник"
+                              aria-label="Источник"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openSourceModal(el, el.label || el.name);
+                              }}
+                              className={`p-1 rounded transition-colors shrink-0 cursor-pointer ${
+                                resolveElementSource(el)
+                                  ? 'text-amber-700 dark:text-amber-400 bg-amber-100/80 dark:bg-amber-950/60 hover:bg-amber-200/80 dark:hover:bg-amber-900/70'
+                                  : 'text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-white/80 dark:hover:bg-neutral-800'
+                              }`}
+                            >
+                              <BookOpen className="w-3.5 h-3.5" />
+                            </button>
                             <select
                               value={gLevel}
                               onClick={(e) => e.stopPropagation()}
@@ -3262,6 +3453,22 @@ export default function CadDesigner() {
                           {renderTermInfoLink(
                             findGlossaryTermForElement(el.name, displayName)
                           )}
+                          <button
+                            type="button"
+                            title="Источник"
+                            aria-label="Источник"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openSourceModal(el, displayName);
+                            }}
+                            className={`p-1 rounded transition-colors shrink-0 cursor-pointer ${
+                              resolveElementSource(el)
+                                ? 'text-amber-700 dark:text-amber-400 bg-amber-100/80 dark:bg-amber-950/60 hover:bg-amber-200/80 dark:hover:bg-amber-900/70'
+                                : 'text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                            }`}
+                          >
+                            <BookOpen className="w-3.5 h-3.5" />
+                          </button>
                           {compiledItem?.isHorizontalStep && (
                             <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400 shrink-0">
                               · уступ
@@ -4524,6 +4731,212 @@ export default function CadDesigner() {
                 <Download className="w-3.5 h-3.5" />
                 <span>Скачать .JSON</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Element Source Info */}
+      {sourceModalTarget && (
+        <div
+          onClick={() => setSourceModalTarget(null)}
+          className="fixed inset-0 z-50 bg-neutral-950/80 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-800 rounded-lg w-full max-w-2xl max-h-[90vh] flex flex-col shadow-lg"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-neutral-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-50 flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span>Источник информации</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-neutral-400 truncate mt-0.5">
+                  Элемент: «{sourceModalTarget.elementLabel}»
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSourceModalTarget(null)}
+                aria-label="Закрыть"
+                className="p-1 text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5 flex-1 min-h-0">
+              {/* URLs Section */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                    Веб-источники (URL)
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSourceDraftUrls((prev) => [
+                        ...prev,
+                        { url: '', description: '' },
+                      ])
+                    }
+                    className="px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 border border-amber-200 dark:border-amber-800/60 rounded-md flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Добавить URL</span>
+                  </button>
+                </div>
+
+                {sourceDraftUrls.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 dark:text-neutral-400">
+                    Нет добавленных ссылок. Нажмите «Добавить URL», чтобы указать адрес источника.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {sourceDraftUrls.map((entry, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3 rounded-md border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/50 space-y-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-mono text-slate-400 dark:text-neutral-500 shrink-0">
+                            #{idx + 1}
+                          </span>
+                          <input
+                            type="url"
+                            value={entry.url}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setSourceDraftUrls((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, url: val } : item
+                                )
+                              );
+                            }}
+                            placeholder="https://..."
+                            className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-neutral-900 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
+                          />
+                          <button
+                            type="button"
+                            title="Удалить URL"
+                            aria-label="Удалить URL"
+                            onClick={() =>
+                              setSourceDraftUrls((prev) =>
+                                prev.filter((_, i) => i !== idx)
+                              )
+                            }
+                            className="p-1.5 text-slate-400 dark:text-neutral-500 hover:text-red-600 dark:hover:text-red-400 rounded cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-[11px] text-slate-600 dark:text-neutral-400">
+                              Пояснение к ссылке
+                            </label>
+                            <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-neutral-500">
+                              {entry.description.length}/500
+                            </span>
+                          </div>
+                          <textarea
+                            rows={2}
+                            maxLength={500}
+                            value={entry.description}
+                            onChange={(e) => {
+                              const val = e.target.value.slice(0, 500);
+                              setSourceDraftUrls((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, description: val } : item
+                                )
+                              );
+                            }}
+                            placeholder="Пояснение к URL (до 500 символов)..."
+                            className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-neutral-900 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500 resize-y"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Printed Edition Section */}
+              <div className="pt-4 border-t border-slate-200 dark:border-neutral-800 space-y-3">
+                <h4 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                  Печатное издание (библиографические сведения)
+                </h4>
+                <div className="space-y-2.5">
+                  {PRINTED_EDITION_FIELDS.map((field) => {
+                    const val = sourceDraftPrinted[field.key];
+                    return (
+                      <div key={field.key}>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label className="text-[11px] font-medium text-slate-700 dark:text-neutral-300">
+                            {field.label}
+                          </label>
+                          <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-neutral-500 shrink-0">
+                            {val.length}/150
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          maxLength={150}
+                          value={val}
+                          onChange={(e) => {
+                            const nextVal = e.target.value.slice(0, 150);
+                            setSourceDraftPrinted((prev) => ({
+                              ...prev,
+                              [field.key]: nextVal,
+                            }));
+                          }}
+                          placeholder={field.placeholder}
+                          className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 placeholder:text-slate-400 dark:placeholder:text-neutral-500 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-neutral-800 flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setSourceDraftUrls([{ url: '', description: '' }]);
+                  setSourceDraftPrinted({
+                    title: '',
+                    subtitle: '',
+                    responsibility: '',
+                    edition: '',
+                    publication: '',
+                    extent: '',
+                    pages: '',
+                  });
+                }}
+                className="px-3 py-1.5 text-xs font-medium text-slate-500 dark:text-neutral-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-neutral-800 rounded-md cursor-pointer transition-colors"
+              >
+                Очистить поля
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSourceModalTarget(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800 rounded-md cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveSourceModal}
+                  className="px-4 py-2 text-xs font-semibold text-white dark:text-neutral-950 bg-slate-900 dark:bg-neutral-50 hover:bg-slate-800 dark:hover:bg-neutral-200 rounded-md cursor-pointer"
+                >
+                  Сохранить источник
+                </button>
+              </div>
             </div>
           </div>
         </div>

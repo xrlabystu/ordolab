@@ -3,9 +3,30 @@ export type ParamExpr =
   | string
   | [ParamExpr, '+' | '-' | '*' | '/', ParamExpr];
 
+export interface SourceUrlEntry {
+  url: string;
+  description?: string;
+}
+
+export interface PrintedEditionInfo {
+  title?: string;
+  subtitle?: string;
+  responsibility?: string;
+  edition?: string;
+  publication?: string;
+  extent?: string;
+  pages?: string;
+}
+
+export interface ElementSourceInfo {
+  urls?: SourceUrlEntry[];
+  printed?: PrintedEditionInfo;
+}
+
 export interface PartCall {
   name: string;
   args: Record<string, ParamExpr | boolean>;
+  source?: ElementSourceInfo;
 }
 
 export interface LibraryNode {
@@ -13,11 +34,68 @@ export interface LibraryNode {
   label?: string;
   description?: string;
   section?: string;
+  source?: ElementSourceInfo;
   args: string[];
   parts: PartCall[];
 }
 
 export type PartsDataset = Record<string, LibraryNode>;
+
+const PRINTED_FIELD_KEYS = [
+  'title',
+  'subtitle',
+  'responsibility',
+  'edition',
+  'publication',
+  'extent',
+  'pages',
+] as const;
+
+export function sanitizeSourceInfo(raw: unknown): ElementSourceInfo | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+
+  const urls: SourceUrlEntry[] = [];
+  if (Array.isArray(obj.urls)) {
+    for (const item of obj.urls) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const entry = item as Record<string, unknown>;
+      const url = typeof entry.url === 'string' ? entry.url.trim() : '';
+      const description =
+        typeof entry.description === 'string'
+          ? entry.description.trim().slice(0, 500)
+          : '';
+      if (!url && !description) continue;
+      urls.push({
+        url,
+        ...(description ? { description } : {}),
+      });
+    }
+  }
+
+  const printed: PrintedEditionInfo = {};
+  if (obj.printed && typeof obj.printed === 'object' && !Array.isArray(obj.printed)) {
+    const rawPrinted = obj.printed as Record<string, unknown>;
+    for (const key of PRINTED_FIELD_KEYS) {
+      const val =
+        typeof rawPrinted[key] === 'string'
+          ? rawPrinted[key].trim().slice(0, 150)
+          : '';
+      if (val) {
+        printed[key] = val;
+      }
+    }
+  }
+
+  const hasUrls = urls.length > 0;
+  const hasPrinted = Object.keys(printed).length > 0;
+  if (!hasUrls && !hasPrinted) return undefined;
+
+  return {
+    ...(hasUrls ? { urls } : {}),
+    ...(hasPrinted ? { printed } : {}),
+  };
+}
 
 const CYRILLIC_TO_LATIN: Record<string, string> = {
   а: 'a',
@@ -96,21 +174,26 @@ export function validatePartsDatasetInput(
           ? candidate.category.trim()
           : undefined;
 
+    const sanitizedSource = sanitizeSourceInfo(candidate.source);
+
     validated[key] = {
       level: candidate.level,
       label: typeof candidate.label === 'string' ? candidate.label : key,
       description:
         typeof candidate.description === 'string' ? candidate.description : undefined,
       ...(customSection ? { section: customSection } : {}),
+      ...(sanitizedSource ? { source: sanitizedSource } : {}),
       args: candidate.args.map(String),
       parts: candidate.parts.map((p) => {
         const item = p as Record<string, unknown>;
+        const partSource = sanitizeSourceInfo(item.source);
         return {
           name: String(item.name ?? ''),
           args:
             item.args && typeof item.args === 'object'
               ? (item.args as Record<string, ParamExpr | boolean>)
               : {},
+          ...(partSource ? { source: partSource } : {}),
         };
       }),
     };

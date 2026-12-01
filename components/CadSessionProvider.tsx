@@ -64,6 +64,8 @@ interface CadSessionContextValue {
   setLibrarySearch: React.Dispatch<React.SetStateAction<string>>;
   collapsedSections: Record<string, boolean>;
   setCollapsedSections: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+  drawingSettingsCollapsed: boolean;
+  setDrawingSettingsCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   selectedId: string | null;
   setSelectedId: React.Dispatch<React.SetStateAction<string | null>>;
   selectionAnchorId: string | null;
@@ -119,6 +121,7 @@ export default function CadSessionProvider({
   const [unitMode, setUnitMode] = useState<UnitMode>('parts');
   const [librarySearch, setLibrarySearch] = useState<string>('');
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [drawingSettingsCollapsed, setDrawingSettingsCollapsed] = useState<boolean>(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
   const [insertPosition, setInsertPosition] = useState<InsertPositionMode>('bottom');
@@ -148,6 +151,8 @@ export default function CadSessionProvider({
       setLibrarySearch,
       collapsedSections,
       setCollapsedSections,
+      drawingSettingsCollapsed,
+      setDrawingSettingsCollapsed,
       selectedId,
       setSelectedId,
       selectionAnchorId,
@@ -184,6 +189,7 @@ export default function CadSessionProvider({
       unitMode,
       librarySearch,
       collapsedSections,
+      drawingSettingsCollapsed,
       selectedId,
       selectionAnchorId,
       insertPosition,

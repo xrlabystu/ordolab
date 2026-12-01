@@ -395,6 +395,8 @@ export default function CadDesigner() {
     setLibrarySearch,
     collapsedSections,
     setCollapsedSections,
+    drawingSettingsCollapsed,
+    setDrawingSettingsCollapsed,
     selectedId,
     setSelectedId,
     selectionAnchorId,
@@ -1836,11 +1838,13 @@ export default function CadDesigner() {
 
   const toggleAllSections = () => {
     const targetState = !allSectionsCollapsed;
-    const next: Record<string, boolean> = {};
-    for (const id of allSectionIds) {
-      next[id] = targetState;
-    }
-    setCollapsedSections(next);
+    setCollapsedSections((prev) => {
+      const next: Record<string, boolean> = { ...prev };
+      for (const id of allSectionIds) {
+        next[id] = targetState;
+      }
+      return next;
+    });
   };
 
   const handleGridUnitChange = (nextUnit: GridUnit) => {
@@ -2503,206 +2507,236 @@ export default function CadDesigner() {
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-neutral-400 mb-1">
-                  Имя узла (для экспорта)
-                </label>
-                <input
-                  type="text"
-                  value={profileName}
-                  onChange={(e) => {
-                    const nextName = e.target.value;
-                    commitDrawingChange(
-                      (curr) => ({ ...curr, profileName: nextName }),
-                      'profileName'
-                    );
-                  }}
-                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded-md focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
-                />
-              </div>
+            <div className="border border-slate-200 dark:border-neutral-800 rounded-md overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setDrawingSettingsCollapsed((prev) => !prev)}
+                aria-expanded={!drawingSettingsCollapsed}
+                className="w-full px-3 py-2 flex items-center justify-between gap-2 bg-slate-50/90 dark:bg-neutral-800/50 hover:bg-slate-100/80 dark:hover:bg-neutral-800/80 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-neutral-200 shrink-0">
+                  <Settings className="w-3.5 h-3.5 text-slate-500 dark:text-neutral-400" />
+                  <span>Настройки чертежа</span>
+                </span>
+                <span className="flex items-center gap-2 min-w-0">
+                  {drawingSettingsCollapsed && (
+                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-neutral-400 truncate">
+                      {formatNum(partMm)} мм · {moduleParts} п. · X₀ {formatNum(startXParts)}
+                    </span>
+                  )}
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-slate-400 dark:text-neutral-500 shrink-0 transition-transform duration-150 ${
+                      drawingSettingsCollapsed ? '-rotate-90' : ''
+                    }`}
+                  />
+                </span>
+              </button>
 
-              <div>
-                <div className="flex items-center justify-between gap-1.5 mb-1">
-                  <label className="text-[11px] font-medium text-slate-600 dark:text-neutral-400 whitespace-nowrap">
-                    {scaleSizeTarget === 'part' ? 'Парта (part), мм' : 'Модуль (m), мм'}
-                  </label>
-                  <div className="flex bg-slate-100 dark:bg-neutral-800 p-0.5 rounded text-[10px]">
-                    <button
-                      type="button"
-                      onClick={() => setScaleSizeTarget('part')}
-                      className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
-                        scaleSizeTarget === 'part'
-                          ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
-                          : 'text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
-                      }`}
-                    >
-                      Парта
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setScaleSizeTarget('module')}
-                      className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
-                        scaleSizeTarget === 'module'
-                          ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
-                          : 'text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
-                      }`}
-                    >
-                      Модуль
-                    </button>
+              {!drawingSettingsCollapsed && (
+                <div className="p-3 bg-white dark:bg-neutral-900 border-t border-slate-200 dark:border-neutral-800 space-y-3">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-neutral-400 mb-1">
+                        Имя узла (для экспорта)
+                      </label>
+                      <input
+                        type="text"
+                        value={profileName}
+                        onChange={(e) => {
+                          const nextName = e.target.value;
+                          commitDrawingChange(
+                            (curr) => ({ ...curr, profileName: nextName }),
+                            'profileName'
+                          );
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded-md focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-1.5 mb-1">
+                        <label className="text-[11px] font-medium text-slate-600 dark:text-neutral-400 whitespace-nowrap">
+                          {scaleSizeTarget === 'part' ? 'Парта (part), мм' : 'Модуль (m), мм'}
+                        </label>
+                        <div className="flex bg-slate-100 dark:bg-neutral-800 p-0.5 rounded text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => setScaleSizeTarget('part')}
+                            className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+                              scaleSizeTarget === 'part'
+                                ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
+                                : 'text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
+                            }`}
+                          >
+                            Парта
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setScaleSizeTarget('module')}
+                            className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+                              scaleSizeTarget === 'module'
+                                ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
+                                : 'text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
+                            }`}
+                          >
+                            Модуль
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex items-center bg-slate-50 dark:bg-neutral-800/80 border border-slate-200 dark:border-neutral-700 rounded-md focus-within:border-slate-400 dark:focus-within:border-neutral-500">
+                        <ParamNumberInput
+                          value={
+                            scaleSizeTarget === 'part'
+                              ? Number(partMm.toFixed(4))
+                              : Number((partMm * moduleParts).toFixed(4))
+                          }
+                          onCommit={(raw) => {
+                            const v = parseNumericInput(raw);
+                            if (v === null || v <= 0) return;
+                            commitDrawingChange((curr) => {
+                              const nextPartMm =
+                                scaleSizeTarget === 'part' ? v : v / curr.moduleParts;
+                              return { ...curr, partMm: Math.max(0.05, nextPartMm) };
+                            }, 'scaleMm');
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-900 dark:text-neutral-100 bg-transparent focus:outline-none"
+                        />
+                        <span className="pr-2.5 text-[11px] text-slate-400 dark:text-neutral-500 shrink-0">
+                          мм
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[10px] font-mono tabular-nums text-slate-500 dark:text-neutral-400">
+                        {scaleSizeTarget === 'part'
+                          ? `1 мод. = ${formatNum(partMm * moduleParts)} мм`
+                          : `1 парта = ${formatNum(partMm)} мм`}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-neutral-400 mb-1">
+                        Модуль (m)
+                      </label>
+                      <div className="flex bg-slate-100 dark:bg-neutral-800 p-0.5 rounded-md">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (moduleParts === 12) return;
+                            commitDrawingChange((curr) => {
+                              const nextPartMm =
+                                scaleSizeTarget === 'module'
+                                  ? Math.max(0.05, (curr.partMm * curr.moduleParts) / 12)
+                                  : curr.partMm;
+                              return { ...curr, partMm: nextPartMm, moduleParts: 12 };
+                            });
+                          }}
+                          className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                            moduleParts === 12
+                              ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
+                              : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
+                          }`}
+                        >
+                          12 парт
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (moduleParts === 18) return;
+                            commitDrawingChange((curr) => {
+                              const nextPartMm =
+                                scaleSizeTarget === 'module'
+                                  ? Math.max(0.05, (curr.partMm * curr.moduleParts) / 18)
+                                  : curr.partMm;
+                              return { ...curr, partMm: nextPartMm, moduleParts: 18 };
+                            });
+                          }}
+                          className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                            moduleParts === 18
+                              ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
+                              : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
+                          }`}
+                        >
+                          18 парт
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-neutral-400 mb-1">
+                        Ввод размеров в
+                      </label>
+                      <div className="flex bg-slate-100 dark:bg-neutral-800 p-0.5 rounded-md">
+                        <button
+                          type="button"
+                          onClick={() => setUnitMode('parts')}
+                          className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                            unitMode === 'parts'
+                              ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
+                              : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
+                          }`}
+                        >
+                          Партах
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setUnitMode('mm')}
+                          className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                            unitMode === 'mm'
+                              ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
+                              : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
+                          }`}
+                        >
+                          Миллиметрах
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <div className="flex items-center gap-2">
+                      <label className="text-[11px] font-medium text-slate-600 dark:text-neutral-400 whitespace-nowrap">
+                        Выступ X₀:
+                      </label>
+                      <ParamNumberInput
+                        value={
+                          unitMode === 'mm'
+                            ? Number((startXParts * partMm).toFixed(2))
+                            : startXParts
+                        }
+                        onCommit={(raw) => {
+                          const v = parseNumericInput(raw) ?? 0;
+                          commitDrawingChange(
+                            (curr) => ({
+                              ...curr,
+                              startXParts: unitMode === 'mm' ? v / curr.partMm : v,
+                            }),
+                            'startX'
+                          );
+                        }}
+                        className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
+                      />
+                      <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                        {unitMode === 'mm' ? 'мм' : 'п.'}
+                      </span>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-neutral-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={closeContour}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          commitDrawingChange((curr) => ({
+                            ...curr,
+                            closeContour: checked,
+                          }));
+                        }}
+                        className="w-3.5 h-3.5 accent-slate-900 dark:accent-neutral-100 rounded"
+                      />
+                      <span>Замкнуть на X=0</span>
+                    </label>
                   </div>
                 </div>
-                <div className="flex items-center bg-slate-50 dark:bg-neutral-800/80 border border-slate-200 dark:border-neutral-700 rounded-md focus-within:border-slate-400 dark:focus-within:border-neutral-500">
-                  <ParamNumberInput
-                    value={
-                      scaleSizeTarget === 'part'
-                        ? Number(partMm.toFixed(4))
-                        : Number((partMm * moduleParts).toFixed(4))
-                    }
-                    onCommit={(raw) => {
-                      const v = parseNumericInput(raw);
-                      if (v === null || v <= 0) return;
-                      commitDrawingChange((curr) => {
-                        const nextPartMm =
-                          scaleSizeTarget === 'part' ? v : v / curr.moduleParts;
-                        return { ...curr, partMm: Math.max(0.05, nextPartMm) };
-                      }, 'scaleMm');
-                    }}
-                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-900 dark:text-neutral-100 bg-transparent focus:outline-none"
-                  />
-                  <span className="pr-2.5 text-[11px] text-slate-400 dark:text-neutral-500 shrink-0">
-                    мм
-                  </span>
-                </div>
-                <div className="mt-1 text-[10px] font-mono tabular-nums text-slate-500 dark:text-neutral-400">
-                  {scaleSizeTarget === 'part'
-                    ? `1 мод. = ${formatNum(partMm * moduleParts)} мм`
-                    : `1 парта = ${formatNum(partMm)} мм`}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-neutral-400 mb-1">
-                  Модуль (m)
-                </label>
-                <div className="flex bg-slate-100 dark:bg-neutral-800 p-0.5 rounded-md">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (moduleParts === 12) return;
-                      commitDrawingChange((curr) => {
-                        const nextPartMm =
-                          scaleSizeTarget === 'module'
-                            ? Math.max(0.05, (curr.partMm * curr.moduleParts) / 12)
-                            : curr.partMm;
-                        return { ...curr, partMm: nextPartMm, moduleParts: 12 };
-                      });
-                    }}
-                    className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
-                      moduleParts === 12
-                        ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
-                        : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
-                    }`}
-                  >
-                    12 парт
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (moduleParts === 18) return;
-                      commitDrawingChange((curr) => {
-                        const nextPartMm =
-                          scaleSizeTarget === 'module'
-                            ? Math.max(0.05, (curr.partMm * curr.moduleParts) / 18)
-                            : curr.partMm;
-                        return { ...curr, partMm: nextPartMm, moduleParts: 18 };
-                      });
-                    }}
-                    className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
-                      moduleParts === 18
-                        ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
-                        : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
-                    }`}
-                  >
-                    18 парт
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-neutral-400 mb-1">
-                  Ввод размеров в
-                </label>
-                <div className="flex bg-slate-100 dark:bg-neutral-800 p-0.5 rounded-md">
-                  <button
-                    type="button"
-                    onClick={() => setUnitMode('parts')}
-                    className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
-                      unitMode === 'parts'
-                        ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
-                        : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
-                    }`}
-                  >
-                    Партах
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUnitMode('mm')}
-                    className={`flex-1 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
-                      unitMode === 'mm'
-                        ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
-                        : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
-                    }`}
-                  >
-                    Миллиметрах
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <div className="flex items-center gap-2">
-                <label className="text-[11px] font-medium text-slate-600 dark:text-neutral-400 whitespace-nowrap">
-                  Выступ X₀:
-                </label>
-                <ParamNumberInput
-                  value={
-                    unitMode === 'mm'
-                      ? Number((startXParts * partMm).toFixed(2))
-                      : startXParts
-                  }
-                  onCommit={(raw) => {
-                    const v = parseNumericInput(raw) ?? 0;
-                    commitDrawingChange(
-                      (curr) => ({
-                        ...curr,
-                        startXParts: unitMode === 'mm' ? v / curr.partMm : v,
-                      }),
-                      'startX'
-                    );
-                  }}
-                  className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
-                />
-                <span className="text-[11px] text-slate-500 dark:text-neutral-400">
-                  {unitMode === 'mm' ? 'мм' : 'п.'}
-                </span>
-              </div>
-
-              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-neutral-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={closeContour}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    commitDrawingChange((curr) => ({
-                      ...curr,
-                      closeContour: checked,
-                    }));
-                  }}
-                  className="w-3.5 h-3.5 accent-slate-900 dark:accent-neutral-100 rounded"
-                />
-                <span>Замкнуть на X=0</span>
-              </label>
+              )}
             </div>
 
             {/* Selection, Batch Delete & Grouping Action Toolbar */}

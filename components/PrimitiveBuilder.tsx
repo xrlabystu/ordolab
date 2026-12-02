@@ -195,6 +195,148 @@ function getPalette(isDark: boolean) {
       };
 }
 
+function BlurCommitNumberInput({
+  value,
+  min,
+  max,
+  step,
+  fallback,
+  disabled,
+  onCommit,
+  className,
+}: {
+  value: number;
+  min?: number;
+  max?: number;
+  step: number;
+  fallback?: number;
+  disabled?: boolean;
+  onCommit: (next: number) => void;
+  className?: string;
+}) {
+  const [draft, setDraft] = useState<string>(() => String(value));
+  const [focused, setFocused] = useState<boolean>(false);
+  const cancelledRef = useRef<boolean>(false);
+  const stepCommitPendingRef = useRef<boolean>(false);
+  const spinnerHeldRef = useRef<boolean>(false);
+  const typingActiveRef = useRef<boolean>(false);
+
+  const displayedValue = focused ? draft : String(value);
+
+  const clampVal = (n: number) => {
+    let out = n;
+    if (min !== undefined) out = Math.max(min, out);
+    if (max !== undefined) out = Math.min(max, out);
+    return out;
+  };
+
+  const commitImmediate = (raw: string) => {
+    const normalized = raw.replace(',', '.').trim();
+    const parsed = Number(normalized);
+    if (normalized !== '' && Number.isFinite(parsed)) {
+      const clamped = clampVal(parsed);
+      onCommit(clamped);
+    }
+  };
+
+  const commitDraft = (raw: string) => {
+    const normalized = raw.replace(',', '.').trim();
+    const parsed = Number(normalized);
+    if (normalized !== '' && Number.isFinite(parsed)) {
+      const clamped = clampVal(parsed);
+      onCommit(clamped);
+      setDraft(String(clamped));
+    } else {
+      const safeBase = Number.isFinite(value) ? value : (fallback ?? 0);
+      const safe = clampVal(safeBase);
+      if (safe !== value) {
+        onCommit(safe);
+      }
+      setDraft(String(safe));
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      disabled={disabled}
+      value={displayedValue}
+      onFocus={() => {
+        cancelledRef.current = false;
+        setDraft(String(value));
+        setFocused(true);
+      }}
+      onPointerDown={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (rect.right - e.clientX <= 28) {
+          spinnerHeldRef.current = true;
+          typingActiveRef.current = false;
+          const release = () => {
+            spinnerHeldRef.current = false;
+            window.removeEventListener('pointerup', release);
+            window.removeEventListener('pointercancel', release);
+          };
+          window.addEventListener('pointerup', release);
+          window.addEventListener('pointercancel', release);
+        } else {
+          spinnerHeldRef.current = false;
+        }
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const inputType = (e.nativeEvent as InputEvent | undefined)?.inputType;
+        const isNonTypingInput =
+          !typingActiveRef.current &&
+          (!inputType || inputType === 'insertReplacementText');
+        const shouldCommitImmediately =
+          stepCommitPendingRef.current ||
+          spinnerHeldRef.current ||
+          isNonTypingInput;
+        stepCommitPendingRef.current = false;
+        if (shouldCommitImmediately) {
+          commitImmediate(raw);
+        }
+      }}
+      onBlur={(e) => {
+        setFocused(false);
+        stepCommitPendingRef.current = false;
+        spinnerHeldRef.current = false;
+        typingActiveRef.current = false;
+        if (cancelledRef.current) {
+          cancelledRef.current = false;
+          return;
+        }
+        commitDraft(e.target.value);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          stepCommitPendingRef.current = true;
+          typingActiveRef.current = false;
+          return;
+        }
+        stepCommitPendingRef.current = false;
+        if (e.key === 'Enter') {
+          typingActiveRef.current = false;
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          typingActiveRef.current = false;
+          cancelledRef.current = true;
+          setDraft(String(value));
+          setFocused(false);
+          e.currentTarget.blur();
+        } else {
+          typingActiveRef.current = true;
+        }
+      }}
+      className={className}
+    />
+  );
+}
+
 export default function PrimitiveBuilder() {
   const {
     dataset,
@@ -1698,12 +1840,12 @@ export default function PrimitiveBuilder() {
                 <span className="text-[11px] text-slate-500 dark:text-neutral-400">
                   1 парта (мм)
                 </span>
-                <input
-                  type="number"
+                <BlurCommitNumberInput
                   min={0.5}
                   step={0.5}
+                  fallback={10}
                   value={partMm}
-                  onChange={(e) => setPartMm(Math.max(0.5, Number(e.target.value) || 10))}
+                  onCommit={setPartMm}
                   className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
                 />
               </label>
@@ -1711,14 +1853,12 @@ export default function PrimitiveBuilder() {
                 <span className="text-[11px] text-slate-500 dark:text-neutral-400">
                   Шаг привязки ({unitMode === 'parts' ? 'п.' : 'мм'})
                 </span>
-                <input
-                  type="number"
+                <BlurCommitNumberInput
                   min={0.05}
                   step={0.25}
+                  fallback={0.5}
                   value={snapStepParts}
-                  onChange={(e) =>
-                    setSnapStepParts(Math.max(0.05, Number(e.target.value) || 0.5))
-                  }
+                  onCommit={setSnapStepParts}
                   className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
                 />
               </label>
@@ -2017,8 +2157,7 @@ export default function PrimitiveBuilder() {
                     <span className="text-[11px] text-slate-500 dark:text-neutral-400">
                       {primitiveUnderlay.pivotPoint ? 'X опоры (мм)' : 'X центра (мм)'}
                     </span>
-                    <input
-                      type="number"
+                    <BlurCommitNumberInput
                       step={1}
                       disabled={
                         primitiveUnderlay.locked ||
@@ -2032,9 +2171,7 @@ export default function PrimitiveBuilder() {
                           : primitiveUnderlay.xMm
                         ).toFixed(2)
                       )}
-                      onChange={(e) => {
-                        const nextX = Number(e.target.value);
-                        if (!Number.isFinite(nextX)) return;
+                      onCommit={(nextX) => {
                         setPrimitiveUnderlay((u) => {
                           if (!u) return u;
                           if (u.pivotPoint && u.pivotLocked) return u;
@@ -2049,8 +2186,7 @@ export default function PrimitiveBuilder() {
                     <span className="text-[11px] text-slate-500 dark:text-neutral-400">
                       {primitiveUnderlay.pivotPoint ? 'Y опоры (мм)' : 'Y центра (мм)'}
                     </span>
-                    <input
-                      type="number"
+                    <BlurCommitNumberInput
                       step={1}
                       disabled={
                         primitiveUnderlay.locked ||
@@ -2064,9 +2200,7 @@ export default function PrimitiveBuilder() {
                           : primitiveUnderlay.yMm
                         ).toFixed(2)
                       )}
-                      onChange={(e) => {
-                        const nextY = Number(e.target.value);
-                        if (!Number.isFinite(nextY)) return;
+                      onCommit={(nextY) => {
                         setPrimitiveUnderlay((u) => {
                           if (!u) return u;
                           if (u.pivotPoint && u.pivotLocked) return u;
@@ -2081,18 +2215,17 @@ export default function PrimitiveBuilder() {
                     <span className="text-[11px] text-slate-500 dark:text-neutral-400">
                       Масштаб (%)
                     </span>
-                    <input
-                      type="number"
+                    <BlurCommitNumberInput
                       min={10}
                       max={1000}
-                      step={5}
+                      step={0.01}
                       disabled={primitiveUnderlay.locked}
-                      value={Math.round(primitiveUnderlay.scaleFactor * 100)}
-                      onChange={(e) => {
-                        const pct = Number(e.target.value);
-                        if (!Number.isFinite(pct) || pct <= 0) return;
+                      value={Number((primitiveUnderlay.scaleFactor * 100).toFixed(2))}
+                      onCommit={(pct) => {
+                        const roundedPct = Math.round(pct * 100) / 100;
+                        if (roundedPct <= 0) return;
                         setPrimitiveUnderlay((u) =>
-                          u ? scaleUnderlayAroundPivot(u, pct / 100) : u
+                          u ? scaleUnderlayAroundPivot(u, roundedPct / 100) : u
                         );
                       }}
                       className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded disabled:opacity-50"
@@ -2102,18 +2235,16 @@ export default function PrimitiveBuilder() {
                     <span className="text-[11px] text-slate-500 dark:text-neutral-400">
                       Поворот (°)
                     </span>
-                    <input
-                      type="number"
+                    <BlurCommitNumberInput
                       min={-180}
                       max={180}
-                      step={0.5}
+                      step={0.01}
                       disabled={primitiveUnderlay.locked}
-                      value={Number(primitiveUnderlay.rotationDeg.toFixed(1))}
-                      onChange={(e) => {
-                        const deg = Number(e.target.value);
-                        if (!Number.isFinite(deg)) return;
+                      value={Number(primitiveUnderlay.rotationDeg.toFixed(2))}
+                      onCommit={(deg) => {
+                        const roundedDeg = Math.round(deg * 100) / 100;
                         setPrimitiveUnderlay((u) =>
-                          u ? rotateUnderlayAroundPivot(u, deg) : u
+                          u ? rotateUnderlayAroundPivot(u, roundedDeg) : u
                         );
                       }}
                       className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded disabled:opacity-50"

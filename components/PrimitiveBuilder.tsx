@@ -10,6 +10,7 @@ import React, {
 import Link from 'next/link';
 import {
   AlertTriangle,
+  ArrowUpDown,
   BookOpen,
   Check,
   CheckCircle2,
@@ -50,6 +51,8 @@ import type { Point2D } from '@/lib/cad-engine';
 import {
   appendSplineNode,
   closestPointOnSpline,
+  evalCubicBezier,
+  evalSplineSegmentTangent,
   getSegmentControlPoints,
   getSplineSegmentLength,
   makeSplineId,
@@ -57,6 +60,7 @@ import {
   moveSplineNodeAnchor,
   moveSplineNodeHandle,
   removeSplineNodeAt,
+  reverseSplineNodes,
   sampleSplineByArcLength,
   setSplineNodeContinuity,
   splineSegmentToSvgPath,
@@ -381,6 +385,7 @@ export default function PrimitiveBuilder() {
   const [showRulers, setShowRulers] = useState<boolean>(true);
   const [showTangents, setShowTangents] = useState<boolean>(true);
   const [showLengths, setShowLengths] = useState<boolean>(true);
+  const [showPointOrder, setShowPointOrder] = useState<boolean>(true);
   const [isDarkCanvas, setIsDarkCanvas] = useState<boolean>(true);
 
   // Editor state
@@ -591,6 +596,25 @@ export default function PrimitiveBuilder() {
     setSplinePast((p) => [...p, nodes]);
     setNodesDirect(next);
   }, [nodes, setNodesDirect, splineFuture]);
+
+  const handleReverseSpline = useCallback(() => {
+    if (nodes.length < 2) return;
+    const total = nodes.length;
+    commitSplineChange((prev) => reverseSplineNodes(prev));
+    setSelectedNodeIdx((prev) =>
+      prev !== null && prev >= 0 && prev < total ? total - 1 - prev : null
+    );
+    setSelectedSegIdx((prev) =>
+      prev !== null && prev >= 0 && prev < total - 1 ? total - 2 - prev : null
+    );
+    setPrimitiveReport(null);
+    setSelectedMethodId(null);
+    setManualParams(null);
+    setStatusMessage({
+      kind: 'info',
+      text: 'Порядок точек сплайна инвертирован (Старт ↔ Финиш). При необходимости запустите «Анализ» заново.',
+    });
+  }, [commitSplineChange, nodes.length, setPrimitiveReport]);
 
   // Keyboard shortcuts & Ctrl modifier tracking for grid-node magnet
   useEffect(() => {
@@ -1524,6 +1548,17 @@ export default function PrimitiveBuilder() {
             <span>Очистить</span>
           </button>
 
+          <button
+            type="button"
+            title="Инвертировать порядок точек сплайна (Старт ↔ Финиш)"
+            onClick={handleReverseSpline}
+            disabled={nodes.length < 2}
+            className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 disabled:opacity-40 rounded-md flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" />
+            <span>Инвертировать</span>
+          </button>
+
           <div className="h-4 w-px bg-slate-200 dark:bg-neutral-700 mx-1" />
 
           <button
@@ -1801,6 +1836,16 @@ export default function PrimitiveBuilder() {
                   <span>Вся кривая</span>
                 </button>
               </div>
+              <button
+                type="button"
+                disabled={nodes.length < 2}
+                onClick={handleReverseSpline}
+                title="Поменять местами Старт и Финиш и перенумеровать все точки в обратном порядке"
+                className="w-full px-2.5 py-1.5 text-[11px] font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 disabled:opacity-40 rounded flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                <span>Инвертировать порядок точек</span>
+              </button>
             </div>
           </section>
 
@@ -1904,6 +1949,14 @@ export default function PrimitiveBuilder() {
                   onChange={(e) => setShowLengths(e.target.checked)}
                 />
                 <span>Показать длины и расстояния</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showPointOrder}
+                  onChange={(e) => setShowPointOrder(e.target.checked)}
+                />
+                <span>Показать порядок и направление точек</span>
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
@@ -2854,6 +2907,38 @@ export default function PrimitiveBuilder() {
                           />
                         );
                       })}
+                      {/* Segment direction chevrons (point order i -> i+1) */}
+                      {showPointOrder &&
+                        nodes.slice(0, -1).map((n, idx) => {
+                          const cp = getSegmentControlPoints(nodes, idx);
+                          if (!cp) return null;
+                          const mid = evalCubicBezier(cp[0], cp[1], cp[2], cp[3], 0.5);
+                          const tan = evalSplineSegmentTangent(
+                            cp[0],
+                            cp[1],
+                            cp[2],
+                            cp[3],
+                            0.5
+                          );
+                          const angleDeg = (Math.atan2(-tan.y, tan.x) * 180) / Math.PI;
+                          return (
+                            <g
+                              key={`seg-dir-${n.id}`}
+                              transform={`translate(${mid.x}, ${-mid.y}) rotate(${angleDeg}) scale(${1 / zoom})`}
+                              style={{ pointerEvents: 'none' }}
+                            >
+                              <circle r={7} fill="#0F172A" fillOpacity={0.72} />
+                              <path
+                                d="M -3 -4 L 3.5 0 L -3 4"
+                                fill="none"
+                                stroke="#FBBF24"
+                                strokeWidth={2}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            </g>
+                          );
+                        })}
                     </>
                   )}
 
@@ -3149,6 +3234,71 @@ export default function PrimitiveBuilder() {
                               strokeWidth={1.3 / zoom}
                             />
                           </g>
+                          {showPointOrder && (() => {
+                            const badgeText = isStart
+                              ? `${idx + 1} · Старт`
+                              : isEnd
+                                ? `${idx + 1} · Финиш`
+                                : `${idx + 1}`;
+                            const badgeW =
+                              isStart || isEnd
+                                ? Math.max(60, badgeText.length * 6.4 + 10)
+                                : Math.max(20, badgeText.length * 7 + 10);
+                            const bgFill = isStart
+                              ? '#065F46'
+                              : isEnd
+                                ? '#9F1239'
+                                : isSel
+                                  ? '#92400E'
+                                  : isDarkCanvas
+                                    ? '#1E293B'
+                                    : '#F8FAFC';
+                            const strokeCol = isStart
+                              ? '#34D399'
+                              : isEnd
+                                ? '#FB7185'
+                                : isSel
+                                  ? '#FBBF24'
+                                  : '#64748B';
+                            const textCol = isStart
+                              ? '#D1FAE5'
+                              : isEnd
+                                ? '#FFE4E6'
+                                : isSel
+                                  ? '#FEF3C7'
+                                  : isDarkCanvas
+                                    ? '#F1F5F9'
+                                    : '#0F172A';
+                            return (
+                              <g
+                                transform={`translate(${node.anchor.x}, ${-node.anchor.y}) scale(${1 / zoom})`}
+                                style={{ pointerEvents: 'none' }}
+                              >
+                                <rect
+                                  x={8}
+                                  y={-22}
+                                  width={badgeW}
+                                  height={16}
+                                  rx={3}
+                                  fill={bgFill}
+                                  fillOpacity={0.92}
+                                  stroke={strokeCol}
+                                  strokeWidth={1}
+                                />
+                                <text
+                                  x={8 + badgeW / 2}
+                                  y={-10.5}
+                                  textAnchor="middle"
+                                  fill={textCol}
+                                  fontSize={10}
+                                  fontWeight={600}
+                                  fontFamily="var(--font-mono), monospace"
+                                >
+                                  {badgeText}
+                                </text>
+                              </g>
+                            );
+                          })()}
                         </g>
                       );
                     })}
@@ -3530,6 +3680,85 @@ export default function PrimitiveBuilder() {
                     </div>
                   )}
                 </section>
+
+                {/* Ordered Spline Geometry Nodes List */}
+                {nodes.length > 0 && (
+                  <section className="space-y-2 pt-3 border-t border-slate-200 dark:border-neutral-800">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                        Порядок точек геометрии ({nodes.length})
+                      </h3>
+                      <button
+                        type="button"
+                        disabled={nodes.length < 2}
+                        onClick={handleReverseSpline}
+                        title="Инвертировать порядок точек сплайна (Старт ↔ Финиш)"
+                        className="px-2 py-1 text-[11px] font-medium rounded bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 disabled:opacity-40 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                      >
+                        <ArrowUpDown className="w-3 h-3" />
+                        <span>Инвертировать</span>
+                      </button>
+                    </div>
+                    <div className="space-y-1 max-h-48 overflow-y-auto pr-0.5">
+                      {nodes.map((node, idx) => {
+                        const isStart = idx === 0;
+                        const isEnd = nodes.length > 1 && idx === nodes.length - 1;
+                        const isSel = selectedNodeIdx === idx;
+                        const divisor = unitMode === 'parts' ? partMm : 1;
+                        const unitSuffix = unitMode === 'parts' ? 'п.' : 'мм';
+                        const continuityLabel =
+                          node.continuity === 'corner'
+                            ? 'угл.'
+                            : node.continuity === 'symmetric'
+                              ? 'симм.'
+                              : 'гладк.';
+                        return (
+                          <button
+                            key={node.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedNodeIdx(idx);
+                              setSelectedSegIdx(null);
+                              setWholeCurveSelected(false);
+                              setPivotSelected(false);
+                            }}
+                            className={`w-full px-2 py-1.5 rounded border text-left flex items-center justify-between gap-2 text-[11px] cursor-pointer transition-colors ${
+                              isSel
+                                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-600'
+                                : 'bg-slate-50/70 dark:bg-neutral-800/40 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1 rounded font-mono text-[10px] font-bold ${
+                                  isStart
+                                    ? 'bg-emerald-600 text-white'
+                                    : isEnd
+                                      ? 'bg-rose-600 text-white'
+                                      : isSel
+                                        ? 'bg-amber-500 text-neutral-950'
+                                        : 'bg-slate-200 dark:bg-neutral-700 text-slate-800 dark:text-neutral-100'
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <span className="font-medium truncate text-slate-800 dark:text-neutral-200">
+                                {isStart ? 'Старт' : isEnd ? 'Финиш' : 'Узел'}
+                              </span>
+                              <span className="text-[10px] text-slate-400 dark:text-neutral-500">
+                                {continuityLabel}
+                              </span>
+                            </div>
+                            <span className="font-mono tabular-nums text-[10.5px] text-slate-600 dark:text-neutral-300 shrink-0">
+                              ({roundDisplay(node.anchor.x / divisor, 2)},{' '}
+                              {roundDisplay(node.anchor.y / divisor, 2)}) {unitSuffix}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
 
                 {/* Selected Node or Segment Details */}
                 {selectedNode && selectedNodeIdx !== null && (

@@ -14,6 +14,7 @@ import {
   moveSplineNodeAnchor,
   moveSplineNodeHandle,
   removeSplineNodeAt,
+  reverseSplineNodes,
   sampleSplineByArcLength,
   setSplineNodeContinuity,
   splitSplineSegment,
@@ -310,6 +311,29 @@ test('UI & Spline operations: continuity modes, De Casteljau split, merge admiss
 
   const afterCancelStart = removeSplineNodeAt(afterRemoveLast, 0);
   assert.deepEqual(afterCancelStart, []);
+
+  // Reversing spline nodes reverses order, swaps handles, and preserves exact curve geometry
+  const rev = reverseSplineNodes(nodes);
+  assert.equal(rev.length, nodes.length);
+  assert.deepEqual(rev[0].anchor, nodes[2].anchor);
+  assert.deepEqual(rev[2].anchor, nodes[0].anchor);
+  assert.equal(rev[0].handleIn, null);
+  assert.deepEqual(rev[0].handleOut, nodes[2].handleIn);
+  assert.equal(rev[2].handleOut, null);
+  assert.deepEqual(rev[2].handleIn, nodes[0].handleOut);
+  assert.deepEqual(rev[1].handleIn, nodes[1].handleOut);
+  assert.deepEqual(rev[1].handleOut, nodes[1].handleIn);
+
+  const origSampled = sampleSplineByArcLength(nodes, 41, 120);
+  const revSampled = sampleSplineByArcLength(rev, 41, 120);
+  assert.ok(Math.abs(origSampled.totalLength - revSampled.totalLength) < 1e-4);
+  for (let i = 0; i < origSampled.samples.length; i++) {
+    const a = origSampled.samples[i];
+    const b = revSampled.samples[revSampled.samples.length - 1 - i];
+    assert.ok(Math.hypot(a.point.x - b.point.x, a.point.y - b.point.y) < 1e-3);
+    assert.ok(Math.abs(a.tangent.x + b.tangent.x) < 1e-2);
+    assert.ok(Math.abs(a.tangent.y + b.tangent.y) < 1e-2);
+  }
 });
 
 test('Analyzer: recognizes presets (val semicircle, quarter val, ogee) and recovers accurate fit', async () => {

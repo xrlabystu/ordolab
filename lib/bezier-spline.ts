@@ -445,6 +445,23 @@ export function removeSplineNodeAt(
   return filtered;
 }
 
+export function reverseSplineNodes(nodes: SplineNode[]): SplineNode[] {
+  if (nodes.length <= 1) {
+    return nodes.map((n) => ({
+      ...n,
+      anchor: { ...n.anchor },
+      handleIn: n.handleIn ? { ...n.handleIn } : null,
+      handleOut: n.handleOut ? { ...n.handleOut } : null,
+    }));
+  }
+  return [...nodes].reverse().map((node) => ({
+    ...node,
+    anchor: { ...node.anchor },
+    handleIn: node.handleOut ? { ...node.handleOut } : null,
+    handleOut: node.handleIn ? { ...node.handleIn } : null,
+  }));
+}
+
 /**
  * Merges two adjacent segments meeting at `nodeIndex` if geometrically admissible
  * (single continuous arc/curve approximation preserving end tangents).

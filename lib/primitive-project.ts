@@ -1,6 +1,11 @@
 import type { Point2D } from './cad-engine';
 import type { SplineNode } from './bezier-spline';
-import type { ElementSourceInfo, LibraryNode } from './parts-library';
+import {
+  sanitizeDatasetKey,
+  type ElementSourceInfo,
+  type LibraryNode,
+  type PartsDataset,
+} from './parts-library';
 import type { ConstructionMethodSpec } from './primitive-methods';
 
 export interface UnderlayState {
@@ -20,6 +25,8 @@ export interface UnderlayState {
   locked: boolean;
   /** Optional single reference (pivot) point in CAD world coordinates (mm) */
   pivotPoint?: Point2D | null;
+  /** Lock reference (pivot) point against selection and movement */
+  pivotLocked?: boolean;
 }
 
 export interface PrimitiveLabProjectFile {
@@ -277,4 +284,53 @@ export function rotateUnderlayAroundPivot(
     xMm: underlay.pivotPoint.x + vx * cos - vy * sin,
     yMm: underlay.pivotPoint.y + vx * sin + vy * cos,
   };
+}
+
+export function makeUniqueDatasetKey(
+  rawLabel: string,
+  dataset: PartsDataset,
+  fallback = 'custom_primitive'
+): string {
+  const base = sanitizeDatasetKey(rawLabel, fallback);
+  if (!(base in dataset)) return base;
+  let suffix = 2;
+  while (`${base}_${suffix}` in dataset) {
+    suffix += 1;
+  }
+  return `${base}_${suffix}`;
+}
+
+export function buildDefaultExportPrimitiveName(
+  method: Pick<ConstructionMethodSpec, 'id' | 'name'>,
+  dataset: PartsDataset
+): { label: string; key: string; sequenceNumber: number } {
+  const existingLabels = new Set(
+    Object.values(dataset)
+      .map((n) => n.label?.trim().toLowerCase())
+      .filter((v): v is string => Boolean(v))
+  );
+
+  const sameMethodCount = Object.values(dataset).filter(
+    (node) => node.section === 'Примитивы' && node.methodId === method.id
+  ).length;
+
+  let seq = sameMethodCount + 1;
+  while (true) {
+    const candidateLabel = `${method.name} #${seq}`;
+    const candidateKey = sanitizeDatasetKey(
+      `${method.name}_${seq}`,
+      `primitive_${seq}`
+    );
+    if (
+      !existingLabels.has(candidateLabel.toLowerCase()) &&
+      !(candidateKey in dataset)
+    ) {
+      return {
+        label: candidateLabel,
+        key: candidateKey,
+        sequenceNumber: seq,
+      };
+    }
+    seq += 1;
+  }
 }

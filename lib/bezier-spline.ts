@@ -430,9 +430,10 @@ export function appendSplineNode(
 
 export function removeSplineNodeAt(
   nodes: SplineNode[],
-  index: number
+  index: number,
+  minRemaining = 0
 ): SplineNode[] {
-  if (nodes.length <= 2 || index < 0 || index >= nodes.length) {
+  if (nodes.length <= minRemaining || index < 0 || index >= nodes.length) {
     return nodes;
   }
   const filtered = nodes.filter((_, i) => i !== index).map((n) => ({ ...n }));

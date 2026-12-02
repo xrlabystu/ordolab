@@ -13,6 +13,7 @@ import {
   mergeSegmentsAtNode,
   moveSplineNodeAnchor,
   moveSplineNodeHandle,
+  removeSplineNodeAt,
   sampleSplineByArcLength,
   setSplineNodeContinuity,
   splitSplineSegment,
@@ -31,8 +32,10 @@ import {
   samplePrimitivesByArcLength,
 } from '../lib/primitive-analyzer';
 import {
+  buildDefaultExportPrimitiveName,
   createImageCoordinateHelpers,
   instantiatePresetSpline,
+  makeUniqueDatasetKey,
   PRIMITIVE_SPLINE_PRESETS,
   rotateUnderlayAroundPivot,
   scaleUnderlayAroundPivot,
@@ -293,6 +296,20 @@ test('UI & Spline operations: continuity modes, De Casteljau split, merge admiss
   assert.ok(arcSampled.totalLength > 0);
   assert.ok(Math.abs(arcSampled.samples[0].s) < 1e-6);
   assert.ok(Math.abs(arcSampled.samples[40].s - arcSampled.totalLength) < 1e-4);
+
+  // Removing nodes down to 1 and 0 (for Esc undo & Draw-mode node deletion)
+  const afterRemoveMid = removeSplineNodeAt(nodes, 1);
+  assert.equal(afterRemoveMid.length, 2);
+  assert.equal(afterRemoveMid[0].handleIn, null);
+  assert.equal(afterRemoveMid[1].handleOut, null);
+
+  const afterRemoveLast = removeSplineNodeAt(afterRemoveMid, 1);
+  assert.equal(afterRemoveLast.length, 1);
+  assert.equal(afterRemoveLast[0].handleIn, null);
+  assert.equal(afterRemoveLast[0].handleOut, null);
+
+  const afterCancelStart = removeSplineNodeAt(afterRemoveLast, 0);
+  assert.deepEqual(afterCancelStart, []);
 });
 
 test('Analyzer: recognizes presets (val semicircle, quarter val, ogee) and recovers accurate fit', async () => {
@@ -545,4 +562,42 @@ test('Integration: saved primitive exports to parts.json schema, compiles and sc
     DEFAULT_ANALYSIS_WEIGHTS
   );
   assert.ok(modMetrics.rmseMm < 1e-3);
+});
+
+test('Session export naming: generates sequential method-based labels and unique keys for Примитивы section', () => {
+  const method = getMethod('three_center_compound_arc');
+  let ds: PartsDataset = { ...DEFAULT_PARTS_DATASET };
+
+  const first = buildDefaultExportPrimitiveName(method, ds);
+  assert.equal(first.sequenceNumber, 1);
+  assert.equal(first.label, `${method.name} #1`);
+  const firstKey = makeUniqueDatasetKey(first.label, ds);
+
+  ds = {
+    ...ds,
+    [firstKey]: {
+      level: 0,
+      section: 'Примитивы',
+      label: first.label,
+      methodId: method.id,
+      methodVersion: method.version,
+      args: ['width', 'height'],
+      parts: [{ name: 'line', args: { width: 'width', height: 'height' } }],
+    },
+  };
+
+  const second = buildDefaultExportPrimitiveName(method, ds);
+  assert.equal(second.sequenceNumber, 2);
+  assert.equal(second.label, `${method.name} #2`);
+
+  // Custom rename colliding with existing key should get _2 suffix
+  const duplicateKey = makeUniqueDatasetKey(first.label, ds);
+  assert.equal(duplicateKey, `${firstKey}_2`);
+
+  const validation = validatePartsDatasetInput(ds);
+  assert.equal(validation.ok, true);
+  if (validation.ok) {
+    assert.equal(validation.dataset[firstKey].section, 'Примитивы');
+    assert.equal(firstKey in DEFAULT_PARTS_DATASET, false);
+  }
 });

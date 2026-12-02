@@ -20,6 +20,7 @@ import {
   EyeOff,
   FilePlus2,
   FileText,
+  FolderPlus,
   Hand,
   Image as ImageIcon,
   Layers,
@@ -94,7 +95,9 @@ import {
   type CurveComparisonMetrics,
 } from '@/lib/primitive-analyzer';
 import {
+  buildDefaultExportPrimitiveName,
   instantiatePresetSpline,
+  makeUniqueDatasetKey,
   PRIMITIVE_SPLINE_PRESETS,
   rotateUnderlayAroundPivot,
   scaleUnderlayAroundPivot,
@@ -196,6 +199,7 @@ export default function PrimitiveBuilder() {
   const {
     dataset,
     setDataset,
+    setCollapsedSections,
     customConstructionMethods,
     setCustomConstructionMethods,
     primitiveSplineNodes,
@@ -248,6 +252,7 @@ export default function PrimitiveBuilder() {
   const [placingUnderlayPivot, setPlacingUnderlayPivot] = useState<boolean>(false);
   const [pivotSelected, setPivotSelected] = useState<boolean>(false);
   const [ctrlPressed, setCtrlPressed] = useState<boolean>(false);
+  const [isDraggingCanvas, setIsDraggingCanvas] = useState<boolean>(false);
 
   // Viewport transform
   const [zoom, setZoom] = useState<number>(4);
@@ -287,6 +292,11 @@ export default function PrimitiveBuilder() {
   const [saveDescription, setSaveDescription] = useState<string>('');
   const [saveUrls, setSaveUrls] = useState<SourceUrlEntry[]>([]);
   const [savePrinted, setSavePrinted] = useState<PrintedEditionInfo>({});
+  const [quickExportModalOpen, setQuickExportModalOpen] = useState<boolean>(false);
+  const [quickExportLabel, setQuickExportLabel] = useState<string>('');
+  const [quickExportParamMode, setQuickExportParamMode] = useState<
+    'proportional' | 'modular'
+  >('proportional');
   const [statusMessage, setStatusMessage] = useState<{
     kind: 'info' | 'success' | 'error';
     text: string;
@@ -461,19 +471,41 @@ export default function PrimitiveBuilder() {
           handleUndo();
         }
       } else if (e.key === 'Escape') {
+        if (placingUnderlayPivot) {
+          setPlacingUnderlayPivot(false);
+          return;
+        }
+        if (toolMode === 'draw' && nodes.length > 0) {
+          e.preventDefault();
+          const remaining = removeSplineNodeAt(nodes, nodes.length - 1, 0);
+          commitSplineChange(() => remaining);
+          setSelectedNodeIdx(remaining.length > 0 ? remaining.length - 1 : null);
+          setSelectedSegIdx(null);
+          setWholeCurveSelected(false);
+          setPivotSelected(false);
+          return;
+        }
         setSelectedNodeIdx(null);
         setSelectedSegIdx(null);
         setWholeCurveSelected(false);
-        setPlacingUnderlayPivot(false);
         setPivotSelected(false);
-      } else if (
-        (e.key === 'Delete' || e.key === 'Backspace') &&
-        pivotSelected &&
-        primitiveUnderlay?.pivotPoint
-      ) {
-        e.preventDefault();
-        setPrimitiveUnderlay((u) => (u ? { ...u, pivotPoint: null } : u));
-        setPivotSelected(false);
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (
+          pivotSelected &&
+          primitiveUnderlay?.pivotPoint &&
+          !primitiveUnderlay.pivotLocked
+        ) {
+          e.preventDefault();
+          setPrimitiveUnderlay((u) => (u ? { ...u, pivotPoint: null } : u));
+          setPivotSelected(false);
+        } else if (selectedNodeIdx !== null && selectedNodeIdx < nodes.length) {
+          e.preventDefault();
+          commitSplineChange((prev) =>
+            removeSplineNodeAt(prev, selectedNodeIdx, 0)
+          );
+          setSelectedNodeIdx(null);
+          setSelectedSegIdx(null);
+        }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -490,7 +522,19 @@ export default function PrimitiveBuilder() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
     };
-  }, [handleRedo, handleUndo, pivotSelected, primitiveUnderlay?.pivotPoint, setPrimitiveUnderlay]);
+  }, [
+    commitSplineChange,
+    handleRedo,
+    handleUndo,
+    nodes,
+    pivotSelected,
+    placingUnderlayPivot,
+    primitiveUnderlay?.pivotLocked,
+    primitiveUnderlay?.pivotPoint,
+    selectedNodeIdx,
+    setPrimitiveUnderlay,
+    toolMode,
+  ]);
 
   // Underlay file upload
   const handleUnderlayUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -533,6 +577,7 @@ export default function PrimitiveBuilder() {
           visible: true,
           locked: false,
           pivotPoint: null,
+          pivotLocked: false,
         });
         setPlacingUnderlayPivot(false);
         setPivotSelected(false);
@@ -686,11 +731,17 @@ export default function PrimitiveBuilder() {
     }
 
     if (placingUnderlayPivot && primitiveUnderlay) {
+      if (primitiveUnderlay.pivotPoint && primitiveUnderlay.pivotLocked) {
+        setPlacingUnderlayPivot(false);
+        return;
+      }
       const targetPivot = useGridMagnet
         ? snapPointToGridNode(rawWorld, gridConfig.minorStepMm)
         : rawWorld;
       setPrimitiveUnderlay((prev) =>
-        prev ? { ...prev, pivotPoint: targetPivot } : prev
+        prev
+          ? { ...prev, pivotPoint: targetPivot, pivotLocked: false }
+          : prev
       );
       setPlacingUnderlayPivot(false);
       setPivotSelected(true);
@@ -701,7 +752,15 @@ export default function PrimitiveBuilder() {
     }
 
     if (toolMode === 'underlay' && primitiveUnderlay && !primitiveUnderlay.locked) {
+      if (primitiveUnderlay.pivotPoint && primitiveUnderlay.pivotLocked) {
+        setStatusMessage({
+          kind: 'info',
+          text: 'Опорная точка закреплена — разблокируйте её, чтобы смещать подложку.',
+        });
+        return;
+      }
       setPivotSelected(false);
+      setIsDraggingCanvas(true);
       dragRef.current = {
         kind: 'underlay',
         startClientX: e.clientX,
@@ -716,9 +775,12 @@ export default function PrimitiveBuilder() {
     }
 
     if (toolMode === 'draw') {
-      // Snap first point and new endpoint when boundary snapping enabled
-      const shouldSnap = nodes.length === 0 ? snapBoundaries : snapBoundaries || snapIntermediate;
-      const targetPt = snapWorldPoint(rawWorld, shouldSnap);
+      // Snap to grid nodes when Ctrl is held; otherwise respect configured snap checkboxes
+      const shouldSnap =
+        nodes.length === 0 ? snapBoundaries : snapBoundaries || snapIntermediate;
+      const targetPt = useGridMagnet
+        ? snapPointToGridNode(rawWorld, gridConfig.minorStepMm)
+        : snapWorldPoint(rawWorld, shouldSnap);
       commitSplineChange((prev) => appendSplineNode(prev, targetPt));
       setSelectedNodeIdx(nodes.length);
       setSelectedSegIdx(null);
@@ -816,13 +878,17 @@ export default function PrimitiveBuilder() {
     } else if (drag.kind === 'anchor') {
       const isBoundary =
         drag.nodeIndex === 0 || drag.nodeIndex === drag.baseNodes.length - 1;
-      const snapped = snapWorldPoint(
-        world,
-        isBoundary ? snapBoundaries : snapIntermediate
-      );
+      const snapped = useGridMagnet
+        ? snapPointToGridNode(world, gridConfig.minorStepMm)
+        : snapWorldPoint(
+            world,
+            isBoundary ? snapBoundaries : snapIntermediate
+          );
       setNodesDirect(moveSplineNodeAnchor(drag.baseNodes, drag.nodeIndex, snapped));
     } else if (drag.kind === 'handle') {
-      const snapped = snapWorldPoint(world, snapIntermediate);
+      const snapped = useGridMagnet
+        ? snapPointToGridNode(world, gridConfig.minorStepMm)
+        : snapWorldPoint(world, snapIntermediate);
       setNodesDirect(
         moveSplineNodeHandle(drag.baseNodes, drag.nodeIndex, drag.side, snapped)
       );
@@ -847,9 +913,11 @@ export default function PrimitiveBuilder() {
   const handleCanvasPointerUp = () => {
     const drag = dragRef.current;
     dragRef.current = null;
+    setIsDraggingCanvas(false);
     if (
       drag &&
-      (drag.kind === 'anchor' || drag.kind === 'handle' || drag.kind === 'all')
+      (drag.kind === 'anchor' || drag.kind === 'handle' || drag.kind === 'all') &&
+      drag.baseNodes !== nodes
     ) {
       setSplinePast((p) => [...p.slice(-60), drag.baseNodes]);
       setSplineFuture([]);
@@ -990,6 +1058,77 @@ export default function PrimitiveBuilder() {
     setStatusMessage({
       kind: 'success',
       text: `Примитив «${newNode.label}» (${cleanKey}) сохранён в библиотеку OrdoLab (level: 0). Теперь его можно использовать на вкладке «Чертеж».`,
+    });
+  };
+
+  const openQuickExportModal = () => {
+    if (!liveOverlay || !liveOverlay.evaluation.valid || nodes.length < 2) return;
+    const suggestion = buildDefaultExportPrimitiveName(
+      liveOverlay.method,
+      dataset
+    );
+    setQuickExportLabel(suggestion.label);
+    setQuickExportParamMode('proportional');
+    setQuickExportModalOpen(true);
+  };
+
+  const handleQuickExportToProject = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!liveOverlay || !liveOverlay.evaluation.valid || nodes.length < 2) return;
+    const suggestion = buildDefaultExportPrimitiveName(
+      liveOverlay.method,
+      dataset
+    );
+    const finalLabel = quickExportLabel.trim() || suggestion.label;
+    const cleanKey = makeUniqueDatasetKey(
+      finalLabel,
+      dataset,
+      sanitizeDatasetKey(liveOverlay.method.id, 'custom_primitive')
+    );
+    const exp = liveOverlay.evaluation.exportToPartCalls(
+      quickExportParamMode,
+      partMm
+    );
+    const start = nodes[0].anchor;
+    const end = nodes[nodes.length - 1].anchor;
+    const sanitizedSource = liveOverlay.method.source
+      ? sanitizeSourceInfo(liveOverlay.method.source)
+      : undefined;
+
+    const newNode: LibraryNode = {
+      level: 0,
+      section: 'Примитивы',
+      label: finalLabel,
+      description: exp.constructionDescription,
+      differentiatingFeature: liveOverlay.method.differentiatingFeature,
+      methodId: liveOverlay.method.id,
+      methodVersion: liveOverlay.method.version,
+      ...(liveOverlay.method.semanticTermId
+        ? { semanticTermId: liveOverlay.method.semanticTermId }
+        : {}),
+      ...(sanitizedSource ? { source: sanitizedSource } : {}),
+      primitiveMeta: {
+        startOffset: { dx: 0, dy: 0 },
+        endOffset: {
+          dx: Number(((end.x - start.x) / partMm).toFixed(4)),
+          dy: Number(((start.y - end.y) / partMm).toFixed(4)),
+        },
+        solvedParams: { ...liveOverlay.params },
+        constructionDescription: exp.constructionDescription,
+      },
+      args: exp.args,
+      parts: exp.parts,
+    };
+
+    setDataset((prev) => ({
+      ...prev,
+      [cleanKey]: newNode,
+    }));
+    setCollapsedSections((prev) => (prev.base ? { ...prev, base: false } : prev));
+    setQuickExportModalOpen(false);
+    setStatusMessage({
+      kind: 'success',
+      text: `Примитив «${newNode.label}» экспортирован в текущий проект (вкладка «Чертеж» → раздел «Примитивы»).`,
     });
   };
 
@@ -1488,10 +1627,12 @@ export default function PrimitiveBuilder() {
                 </button>
                 <button
                   type="button"
-                  disabled={selectedNodeIdx === null || nodes.length <= 2}
+                  disabled={selectedNodeIdx === null || nodes.length === 0}
                   onClick={() => {
                     if (selectedNodeIdx === null) return;
-                    commitSplineChange((prev) => removeSplineNodeAt(prev, selectedNodeIdx));
+                    commitSplineChange((prev) =>
+                      removeSplineNodeAt(prev, selectedNodeIdx, 0)
+                    );
                     setSelectedNodeIdx(null);
                   }}
                   className="px-2 py-1.5 text-[11px] font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-red-50 dark:hover:bg-red-950/50 text-red-700 dark:text-red-300 disabled:opacity-40 rounded flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
@@ -1632,6 +1773,9 @@ export default function PrimitiveBuilder() {
                 />
                 <span>Тёмный лист чертежа</span>
               </label>
+              <p className="text-[11px] text-slate-500 dark:text-neutral-400 leading-snug pt-0.5">
+                Удерживайте <span className="font-mono font-semibold text-slate-700 dark:text-neutral-200">Ctrl</span> при рисовании или перетаскивании узла, чтобы примагнитить курсор к узлам сетки.
+              </p>
             </div>
           </section>
 
@@ -1713,6 +1857,7 @@ export default function PrimitiveBuilder() {
                               rotationDeg: 0,
                               opacity: 0.55,
                               pivotPoint: null,
+                              pivotLocked: false,
                             }
                           : u
                       );
@@ -1741,8 +1886,16 @@ export default function PrimitiveBuilder() {
                 <div className="space-y-1.5">
                   <button
                     type="button"
+                    disabled={Boolean(
+                      primitiveUnderlay.pivotPoint && primitiveUnderlay.pivotLocked
+                    )}
+                    title={
+                      primitiveUnderlay.pivotPoint && primitiveUnderlay.pivotLocked
+                        ? 'Опорная точка закреплена — разблокируйте её, чтобы задать новую'
+                        : 'Кликните на чертёж, чтобы задать опорную точку'
+                    }
                     onClick={() => setPlacingUnderlayPivot((v) => !v)}
-                    className={`w-full py-1.5 px-2.5 text-xs font-medium rounded-md border flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                    className={`w-full py-1.5 px-2.5 text-xs font-medium rounded-md border flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
                       placingUnderlayPivot
                         ? 'bg-amber-600 text-white border-amber-600'
                         : 'bg-slate-50 dark:bg-neutral-800/80 text-slate-700 dark:text-neutral-200 border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800'
@@ -1766,10 +1919,17 @@ export default function PrimitiveBuilder() {
                           : 'border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-800/40'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center justify-between gap-1">
                         <button
                           type="button"
+                          disabled={Boolean(primitiveUnderlay.pivotLocked)}
+                          title={
+                            primitiveUnderlay.pivotLocked
+                              ? 'Опорная точка закреплена'
+                              : 'Выделить или снять выделение опорной точки'
+                          }
                           onClick={() => {
+                            if (primitiveUnderlay.pivotLocked) return;
                             const next = !pivotSelected;
                             setPivotSelected(next);
                             if (next) {
@@ -1778,7 +1938,7 @@ export default function PrimitiveBuilder() {
                               setWholeCurveSelected(false);
                             }
                           }}
-                          className={`px-2 py-0.5 rounded font-medium cursor-pointer transition-colors ${
+                          className={`px-2 py-0.5 rounded font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
                             pivotSelected
                               ? 'bg-amber-600 text-white'
                               : 'bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 text-slate-700 dark:text-neutral-200 hover:border-amber-400'
@@ -1786,28 +1946,67 @@ export default function PrimitiveBuilder() {
                         >
                           {pivotSelected ? 'Точка выделена' : 'Выделить точку'}
                         </button>
-                        <button
-                          type="button"
-                          title="Удалить опорную точку"
-                          onClick={() => {
-                            setPrimitiveUnderlay((u) =>
-                              u ? { ...u, pivotPoint: null } : u
-                            );
-                            setPivotSelected(false);
-                            setPlacingUnderlayPivot(false);
-                          }}
-                          className="px-2 py-0.5 rounded bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 flex items-center gap-1 cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Удалить</span>
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            title={
+                              primitiveUnderlay.pivotLocked
+                                ? 'Разблокировать опорную точку'
+                                : 'Закрепить опорную точку (нельзя выделить и сместить)'
+                            }
+                            onClick={() => {
+                              const nextLocked = !primitiveUnderlay.pivotLocked;
+                              setPrimitiveUnderlay((u) =>
+                                u ? { ...u, pivotLocked: nextLocked } : u
+                              );
+                              if (nextLocked) {
+                                setPivotSelected(false);
+                                setPlacingUnderlayPivot(false);
+                              }
+                            }}
+                            className={`p-1 rounded border cursor-pointer transition-colors ${
+                              primitiveUnderlay.pivotLocked
+                                ? 'bg-amber-100 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                                : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-700 text-slate-600 dark:text-neutral-300 hover:border-amber-400'
+                            }`}
+                          >
+                            {primitiveUnderlay.pivotLocked ? (
+                              <Lock className="w-3 h-3" />
+                            ) : (
+                              <Unlock className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(primitiveUnderlay.pivotLocked)}
+                            title={
+                              primitiveUnderlay.pivotLocked
+                                ? 'Сначала разблокируйте опорную точку'
+                                : 'Удалить опорную точку'
+                            }
+                            onClick={() => {
+                              if (primitiveUnderlay.pivotLocked) return;
+                              setPrimitiveUnderlay((u) =>
+                                u ? { ...u, pivotPoint: null, pivotLocked: false } : u
+                              );
+                              setPivotSelected(false);
+                              setPlacingUnderlayPivot(false);
+                            }}
+                            className="px-2 py-0.5 rounded bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Удалить</span>
+                          </button>
+                        </div>
                       </div>
                       <div className="font-mono tabular-nums text-slate-600 dark:text-neutral-300">
                         Позиция: X {primitiveUnderlay.pivotPoint.x.toFixed(2)} мм · Y{' '}
                         {primitiveUnderlay.pivotPoint.y.toFixed(2)} мм
                       </div>
                       <div className="text-[10px] text-slate-500 dark:text-neutral-400 leading-snug">
-                        Перетащите маркер на чертеже для перемещения; удерживайте Ctrl для магнита к узлам сетки; Delete — удалить.
+                        {primitiveUnderlay.pivotLocked
+                          ? 'Опорная точка закреплена замочком: выделение и смещение заблокированы.'
+                          : 'Перетащите маркер на чертеже для перемещения; удерживайте Ctrl для магнита к узлам сетки; Delete — удалить.'}
                       </div>
                     </div>
                   )}
@@ -1821,7 +2020,12 @@ export default function PrimitiveBuilder() {
                     <input
                       type="number"
                       step={1}
-                      disabled={primitiveUnderlay.locked}
+                      disabled={
+                        primitiveUnderlay.locked ||
+                        Boolean(
+                          primitiveUnderlay.pivotPoint && primitiveUnderlay.pivotLocked
+                        )
+                      }
                       value={Number(
                         (primitiveUnderlay.pivotPoint
                           ? primitiveUnderlay.pivotPoint.x
@@ -1833,6 +2037,7 @@ export default function PrimitiveBuilder() {
                         if (!Number.isFinite(nextX)) return;
                         setPrimitiveUnderlay((u) => {
                           if (!u) return u;
+                          if (u.pivotPoint && u.pivotLocked) return u;
                           const targetY = u.pivotPoint ? u.pivotPoint.y : u.yMm;
                           return setUnderlayPositionWithPivot(u, nextX, targetY);
                         });
@@ -1847,7 +2052,12 @@ export default function PrimitiveBuilder() {
                     <input
                       type="number"
                       step={1}
-                      disabled={primitiveUnderlay.locked}
+                      disabled={
+                        primitiveUnderlay.locked ||
+                        Boolean(
+                          primitiveUnderlay.pivotPoint && primitiveUnderlay.pivotLocked
+                        )
+                      }
                       value={Number(
                         (primitiveUnderlay.pivotPoint
                           ? primitiveUnderlay.pivotPoint.y
@@ -1859,6 +2069,7 @@ export default function PrimitiveBuilder() {
                         if (!Number.isFinite(nextY)) return;
                         setPrimitiveUnderlay((u) => {
                           if (!u) return u;
+                          if (u.pivotPoint && u.pivotLocked) return u;
                           const targetX = u.pivotPoint ? u.pivotPoint.x : u.xMm;
                           return setUnderlayPositionWithPivot(u, targetX, nextY);
                         });
@@ -2023,12 +2234,26 @@ export default function PrimitiveBuilder() {
             </div>
 
             <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-slate-600 dark:text-neutral-400">
-              {cursorWorld && (
-                <span>
-                  Курсор: {roundDisplay(cursorWorld.x / partMm)}п ({roundDisplay(cursorWorld.x, 1)}мм),{' '}
-                  {roundDisplay(cursorWorld.y / partMm)}п ({roundDisplay(cursorWorld.y, 1)}мм)
-                </span>
-              )}
+              {cursorWorld && (() => {
+                const isMagnetActive =
+                  ctrlPressed && (toolMode === 'draw' || placingUnderlayPivot || isDraggingCanvas);
+                const shownWorld = isMagnetActive
+                  ? snapPointToGridNode(cursorWorld, gridConfig.minorStepMm)
+                  : cursorWorld;
+                return (
+                  <span className="flex items-center gap-1.5">
+                    {isMagnetActive && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-700/70 font-sans font-semibold text-[10px]">
+                        Магнит
+                      </span>
+                    )}
+                    <span>
+                      Курсор: {roundDisplay(shownWorld.x / partMm)}п ({roundDisplay(shownWorld.x, 1)}мм),{' '}
+                      {roundDisplay(shownWorld.y / partMm)}п ({roundDisplay(shownWorld.y, 1)}мм)
+                    </span>
+                  </span>
+                );
+              })()}
               {nodes.length >= 2 && (
                 <span>
                   L = {roundDisplay(sampledSpline.totalLength / partMm)}п · AB ={' '}
@@ -2203,6 +2428,11 @@ export default function PrimitiveBuilder() {
                 onPointerDown={handleCanvasPointerDown}
                 onPointerMove={handleCanvasPointerMove}
                 onPointerUp={handleCanvasPointerUp}
+                onContextMenu={(e) => {
+                  if (e.ctrlKey || toolMode === 'draw' || placingUnderlayPivot) {
+                    e.preventDefault();
+                  }
+                }}
                 onPointerLeave={() => {
                   handleCanvasPointerUp();
                   setCursorWorld(null);
@@ -2458,12 +2688,19 @@ export default function PrimitiveBuilder() {
                             strokeOpacity={isSelSeg ? 0.9 : 0}
                             strokeWidth={isSelSeg ? 3.5 : 14}
                             vectorEffect="non-scaling-stroke"
+                            style={{
+                              pointerEvents:
+                                placingUnderlayPivot || toolMode === 'draw'
+                                  ? 'none'
+                                  : 'stroke',
+                            }}
                             className="cursor-pointer"
                             onClick={(e) => {
                               e.stopPropagation();
                               setSelectedSegIdx(idx);
                               setSelectedNodeIdx(null);
                               setWholeCurveSelected(false);
+                              setPivotSelected(false);
                             }}
                             onDoubleClick={(e) => {
                               e.stopPropagation();
@@ -2532,31 +2769,82 @@ export default function PrimitiveBuilder() {
                       </g>
                     )}
 
-                  {/* Draw Mode Next-Point Preview */}
-                  {toolMode === 'draw' &&
-                    nodes.length >= 1 &&
-                    cursorWorld && (
-                      <line
-                        x1={nodes[nodes.length - 1].anchor.x}
-                        y1={-nodes[nodes.length - 1].anchor.y}
-                        x2={
-                          snapWorldPoint(
+                  {/* Draw Mode Next-Point Preview & Ctrl Grid-Node Magnet Reticle */}
+                  {(toolMode === 'draw' ||
+                    (toolMode === 'select' && isDraggingCanvas && ctrlPressed)) &&
+                    !placingUnderlayPivot &&
+                    cursorWorld &&
+                    (() => {
+                      const previewTarget = ctrlPressed
+                        ? snapPointToGridNode(cursorWorld, gridConfig.minorStepMm)
+                        : snapWorldPoint(
                             cursorWorld,
-                            snapBoundaries || snapIntermediate
-                          ).x
-                        }
-                        y2={
-                          -snapWorldPoint(
-                            cursorWorld,
-                            snapBoundaries || snapIntermediate
-                          ).y
-                        }
-                        stroke="#F59E0B"
-                        strokeOpacity={0.5}
-                        strokeDasharray={`${4 / zoom} ${4 / zoom}`}
-                        strokeWidth={1.3 / zoom}
-                      />
-                    )}
+                            nodes.length === 0
+                              ? snapBoundaries
+                              : snapBoundaries || snapIntermediate
+                          );
+                      return (
+                        <g style={{ pointerEvents: 'none' }}>
+                          {toolMode === 'draw' && !isDraggingCanvas && nodes.length >= 1 && (
+                            <line
+                              x1={nodes[nodes.length - 1].anchor.x}
+                              y1={-nodes[nodes.length - 1].anchor.y}
+                              x2={previewTarget.x}
+                              y2={-previewTarget.y}
+                              stroke={ctrlPressed ? '#FBBF24' : '#F59E0B'}
+                              strokeOpacity={ctrlPressed ? 0.75 : 0.5}
+                              strokeDasharray={`${4 / zoom} ${4 / zoom}`}
+                              strokeWidth={1.3 / zoom}
+                            />
+                          )}
+                          {ctrlPressed && (
+                            <g
+                              transform={`translate(${previewTarget.x}, ${-previewTarget.y})`}
+                            >
+                              {!isDraggingCanvas && (
+                                <line
+                                  x1={cursorWorld.x - previewTarget.x}
+                                  y1={-(cursorWorld.y - previewTarget.y)}
+                                  x2={0}
+                                  y2={0}
+                                  stroke="#FBBF24"
+                                  strokeOpacity={0.45}
+                                  strokeDasharray={`${2.5 / zoom} ${2.5 / zoom}`}
+                                  strokeWidth={1 / zoom}
+                                />
+                              )}
+                              <rect
+                                x={-7 / zoom}
+                                y={-7 / zoom}
+                                width={14 / zoom}
+                                height={14 / zoom}
+                                fill="#FBBF24"
+                                fillOpacity={0.14}
+                                stroke="#FBBF24"
+                                strokeWidth={1.5 / zoom}
+                              />
+                              <line
+                                x1={-10 / zoom}
+                                y1={0}
+                                x2={10 / zoom}
+                                y2={0}
+                                stroke="#FBBF24"
+                                strokeWidth={1.1 / zoom}
+                              />
+                              <line
+                                x1={0}
+                                y1={-10 / zoom}
+                                x2={0}
+                                y2={10 / zoom}
+                                stroke="#FBBF24"
+                                strokeWidth={1.1 / zoom}
+                              />
+                              <circle r={2.2 / zoom} fill="#FBBF24" />
+                            </g>
+                          )}
+                        </g>
+                      );
+                    })()}
 
                   {/* Lengths & Distances Annotations */}
                   {showLengths && nodes.length >= 2 && (
@@ -2621,91 +2909,118 @@ export default function PrimitiveBuilder() {
                                 stroke="#0A0A0A"
                                 strokeWidth={1 / zoom}
                                 className="cursor-pointer"
-                              onPointerDown={(e) => {
-                                e.stopPropagation();
-                                if (placingUnderlayPivot) return;
-                                setSelectedNodeIdx(idx);
-                                setSelectedSegIdx(null);
-                                setPivotSelected(false);
-                                dragRef.current = {
-                                  kind: 'handle',
-                                  nodeIndex: idx,
-                                  side: 'in',
-                                  baseNodes: nodes,
-                                };
-                              }}
-                            />
-                          </>
-                        )}
-                        {showTangents && node.handleOut && (
-                          <>
-                            <line
-                              x1={node.anchor.x}
-                              y1={-node.anchor.y}
-                              x2={node.handleOut.x}
-                              y2={-node.handleOut.y}
-                              stroke="#94A3B8"
-                              strokeWidth={1}
-                              vectorEffect="non-scaling-stroke"
-                            />
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  if (placingUnderlayPivot) return;
+                                  setSelectedNodeIdx(idx);
+                                  setSelectedSegIdx(null);
+                                  setPivotSelected(false);
+                                  setIsDraggingCanvas(true);
+                                  dragRef.current = {
+                                    kind: 'handle',
+                                    nodeIndex: idx,
+                                    side: 'in',
+                                    baseNodes: nodes,
+                                  };
+                                }}
+                              />
+                            </>
+                          )}
+                          {showTangents && node.handleOut && (
+                            <>
+                              <line
+                                x1={node.anchor.x}
+                                y1={-node.anchor.y}
+                                x2={node.handleOut.x}
+                                y2={-node.handleOut.y}
+                                stroke="#94A3B8"
+                                strokeWidth={1}
+                                vectorEffect="non-scaling-stroke"
+                              />
+                              <circle
+                                cx={node.handleOut.x}
+                                cy={-node.handleOut.y}
+                                r={rHandle}
+                                fill="#A78BFA"
+                                stroke="#0A0A0A"
+                                strokeWidth={1 / zoom}
+                                className="cursor-pointer"
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  if (placingUnderlayPivot) return;
+                                  setSelectedNodeIdx(idx);
+                                  setSelectedSegIdx(null);
+                                  setPivotSelected(false);
+                                  setIsDraggingCanvas(true);
+                                  dragRef.current = {
+                                    kind: 'handle',
+                                    nodeIndex: idx,
+                                    side: 'out',
+                                    baseNodes: nodes,
+                                  };
+                                }}
+                              />
+                            </>
+                          )}
+                          <g
+                            className={
+                              placingUnderlayPivot || toolMode === 'pan'
+                                ? 'pointer-events-none'
+                                : 'cursor-pointer'
+                            }
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              if (placingUnderlayPivot || toolMode === 'pan') return;
+                              setSelectedNodeIdx(idx);
+                              setSelectedSegIdx(null);
+                              setWholeCurveSelected(false);
+                              setPivotSelected(false);
+                              setIsDraggingCanvas(true);
+                              dragRef.current = {
+                                kind: 'anchor',
+                                nodeIndex: idx,
+                                baseNodes: nodes,
+                              };
+                            }}
+                          >
                             <circle
-                              cx={node.handleOut.x}
-                              cy={-node.handleOut.y}
-                              r={rHandle}
-                              fill="#A78BFA"
-                              stroke="#0A0A0A"
-                              strokeWidth={1 / zoom}
-                              className="cursor-pointer"
-                              onPointerDown={(e) => {
-                                e.stopPropagation();
-                                if (placingUnderlayPivot) return;
-                                setSelectedNodeIdx(idx);
-                                setSelectedSegIdx(null);
-                                setPivotSelected(false);
-                                dragRef.current = {
-                                  kind: 'handle',
-                                  nodeIndex: idx,
-                                  side: 'out',
-                                  baseNodes: nodes,
-                                };
-                              }}
+                              cx={node.anchor.x}
+                              cy={-node.anchor.y}
+                              r={10.5 / zoom}
+                              fill="transparent"
                             />
-                          </>
-                        )}
-                        <rect
-                          x={node.anchor.x - rAnchor}
-                          y={-node.anchor.y - rAnchor}
-                          width={rAnchor * 2}
-                          height={rAnchor * 2}
-                          fill={
-                            isStart
-                              ? '#10B981'
-                              : isEnd
-                                ? '#F43F5E'
-                                : isSel
-                                  ? '#FBBF24'
-                                  : '#F8FAFC'
-                          }
-                          stroke="#0A0A0A"
-                          strokeWidth={1.3 / zoom}
-                          className="cursor-pointer"
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                            if (placingUnderlayPivot) return;
-                            setSelectedNodeIdx(idx);
-                            setSelectedSegIdx(null);
-                            setWholeCurveSelected(false);
-                            setPivotSelected(false);
-                            dragRef.current = {
-                              kind: 'anchor',
-                              nodeIndex: idx,
-                              baseNodes: nodes,
-                            };
-                          }}
-                        />
-                      </g>
-                    );
-                  })}
+                            {isSel && (
+                              <rect
+                                x={node.anchor.x - rAnchor - 2.5 / zoom}
+                                y={-node.anchor.y - rAnchor - 2.5 / zoom}
+                                width={(rAnchor + 2.5 / zoom) * 2}
+                                height={(rAnchor + 2.5 / zoom) * 2}
+                                fill="none"
+                                stroke="#FBBF24"
+                                strokeWidth={1.7 / zoom}
+                              />
+                            )}
+                            <rect
+                              x={node.anchor.x - rAnchor}
+                              y={-node.anchor.y - rAnchor}
+                              width={rAnchor * 2}
+                              height={rAnchor * 2}
+                              fill={
+                                isStart
+                                  ? '#10B981'
+                                  : isEnd
+                                    ? '#F43F5E'
+                                    : isSel
+                                      ? '#FBBF24'
+                                      : '#F8FAFC'
+                              }
+                              stroke="#0A0A0A"
+                              strokeWidth={1.3 / zoom}
+                            />
+                          </g>
+                        </g>
+                      );
+                    })}
 
                   {/* Underlay Single Reference (Pivot) Point Marker */}
                   {primitiveUnderlay &&
@@ -2718,7 +3033,7 @@ export default function PrimitiveBuilder() {
                             y1={-primitiveUnderlay.pivotPoint.y}
                             x2={primitiveUnderlay.xMm}
                             y2={-primitiveUnderlay.yMm}
-                            stroke="#06B6D4"
+                            stroke={primitiveUnderlay.pivotLocked ? '#94A3B8' : '#06B6D4'}
                             strokeOpacity={0.55}
                             strokeDasharray={`${4 / zoom} ${4 / zoom}`}
                             strokeWidth={1 / zoom}
@@ -2728,17 +3043,26 @@ export default function PrimitiveBuilder() {
                         <g
                           transform={`translate(${primitiveUnderlay.pivotPoint.x}, ${-primitiveUnderlay.pivotPoint.y})`}
                           className={
-                            placingUnderlayPivot || toolMode === 'pan'
+                            placingUnderlayPivot ||
+                            toolMode === 'pan' ||
+                            primitiveUnderlay.pivotLocked
                               ? 'pointer-events-none'
                               : 'cursor-move'
                           }
                           onPointerDown={(e) => {
-                            if (placingUnderlayPivot || toolMode === 'pan') return;
+                            if (
+                              placingUnderlayPivot ||
+                              toolMode === 'pan' ||
+                              primitiveUnderlay.pivotLocked
+                            ) {
+                              return;
+                            }
                             e.stopPropagation();
                             setPivotSelected(true);
                             setSelectedNodeIdx(null);
                             setSelectedSegIdx(null);
                             setWholeCurveSelected(false);
+                            setIsDraggingCanvas(true);
                             dragRef.current = {
                               kind: 'underlay-pivot',
                               startWorld: screenToWorld(e.clientX, e.clientY),
@@ -2747,7 +3071,7 @@ export default function PrimitiveBuilder() {
                           }}
                         >
                           <circle r={12 / zoom} fill="transparent" />
-                          {pivotSelected && (
+                          {pivotSelected && !primitiveUnderlay.pivotLocked && (
                             <circle
                               r={9.5 / zoom}
                               fill="none"
@@ -2755,11 +3079,35 @@ export default function PrimitiveBuilder() {
                               strokeWidth={1.8 / zoom}
                             />
                           )}
+                          {primitiveUnderlay.pivotLocked && (
+                            <rect
+                              x={-8.5 / zoom}
+                              y={-8.5 / zoom}
+                              width={17 / zoom}
+                              height={17 / zoom}
+                              fill="none"
+                              stroke="#94A3B8"
+                              strokeWidth={1.3 / zoom}
+                              strokeDasharray={`${2.5 / zoom} ${2 / zoom}`}
+                            />
+                          )}
                           <circle
                             r={6 / zoom}
-                            fill={pivotSelected ? '#FBBF24' : '#06B6D4'}
+                            fill={
+                              primitiveUnderlay.pivotLocked
+                                ? '#64748B'
+                                : pivotSelected
+                                  ? '#FBBF24'
+                                  : '#06B6D4'
+                            }
                             fillOpacity={0.22}
-                            stroke={pivotSelected ? '#FBBF24' : '#06B6D4'}
+                            stroke={
+                              primitiveUnderlay.pivotLocked
+                                ? '#94A3B8'
+                                : pivotSelected
+                                  ? '#FBBF24'
+                                  : '#06B6D4'
+                            }
                             strokeWidth={1.6 / zoom}
                           />
                           <line
@@ -2767,7 +3115,13 @@ export default function PrimitiveBuilder() {
                             y1={0}
                             x2={10 / zoom}
                             y2={0}
-                            stroke={pivotSelected ? '#FBBF24' : '#06B6D4'}
+                            stroke={
+                              primitiveUnderlay.pivotLocked
+                                ? '#94A3B8'
+                                : pivotSelected
+                                  ? '#FBBF24'
+                                  : '#06B6D4'
+                            }
                             strokeWidth={1.4 / zoom}
                           />
                           <line
@@ -2775,12 +3129,24 @@ export default function PrimitiveBuilder() {
                             y1={-10 / zoom}
                             x2={0}
                             y2={10 / zoom}
-                            stroke={pivotSelected ? '#FBBF24' : '#06B6D4'}
+                            stroke={
+                              primitiveUnderlay.pivotLocked
+                                ? '#94A3B8'
+                                : pivotSelected
+                                  ? '#FBBF24'
+                                  : '#06B6D4'
+                            }
                             strokeWidth={1.4 / zoom}
                           />
                           <circle
                             r={2 / zoom}
-                            fill={pivotSelected ? '#FBBF24' : '#06B6D4'}
+                            fill={
+                              primitiveUnderlay.pivotLocked
+                                ? '#94A3B8'
+                                : pivotSelected
+                                  ? '#FBBF24'
+                                  : '#06B6D4'
+                            }
                           />
                           {ctrlPressed && pivotSelected && (
                             <rect
@@ -2798,12 +3164,18 @@ export default function PrimitiveBuilder() {
                           <text
                             x={10 / zoom}
                             y={-9 / zoom}
-                            fill={pivotSelected ? '#FDE68A' : '#67E8F9'}
+                            fill={
+                              primitiveUnderlay.pivotLocked
+                                ? '#CBD5E1'
+                                : pivotSelected
+                                  ? '#FDE68A'
+                                  : '#67E8F9'
+                            }
                             fontSize={10.5 / zoom}
                             fontFamily="var(--font-mono), monospace"
                             style={{ pointerEvents: 'none' }}
                           >
-                            Опора
+                            {primitiveUnderlay.pivotLocked ? 'Опора (закр.)' : 'Опора'}
                           </text>
                         </g>
                       </g>
@@ -3031,9 +3403,25 @@ export default function PrimitiveBuilder() {
                 {/* Selected Node or Segment Details */}
                 {selectedNode && selectedNodeIdx !== null && (
                   <section className="space-y-2 pt-3 border-t border-slate-200 dark:border-neutral-800">
-                    <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
-                      Выделенный узел #{selectedNodeIdx + 1}
-                    </h3>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                        Выделенный узел #{selectedNodeIdx + 1}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          commitSplineChange((prev) =>
+                            removeSplineNodeAt(prev, selectedNodeIdx, 0)
+                          );
+                          setSelectedNodeIdx(null);
+                          setSelectedSegIdx(null);
+                        }}
+                        className="px-2 py-0.5 text-[11px] font-medium rounded bg-slate-100 dark:bg-neutral-800 hover:bg-red-50 dark:hover:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Удалить</span>
+                      </button>
+                    </div>
                     <div className="grid grid-cols-2 gap-2">
                       {(['x', 'y'] as const).map((axis) => {
                         const divisor = unitMode === 'parts' ? partMm : 1;
@@ -3237,9 +3625,25 @@ export default function PrimitiveBuilder() {
 
                     {/* Ranked Results List */}
                     <div className="space-y-2">
-                      <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
-                        Рейтинг методов построения
-                      </h3>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                          Рейтинг методов построения
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={openQuickExportModal}
+                          disabled={
+                            !liveOverlay ||
+                            !liveOverlay.evaluation.valid ||
+                            nodes.length < 2
+                          }
+                          title="Экспортировать выделенный примитив в текущий проект (страница «Чертеж» → «Примитивы»)"
+                          className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                        >
+                          <FolderPlus className="w-3.5 h-3.5" />
+                          <span>Экспорт в проект</span>
+                        </button>
+                      </div>
                       {primitiveReport.results.map((entry) => {
                         const isSel = activeResultEntry?.method.id === entry.method.id;
                         return (
@@ -4015,6 +4419,114 @@ export default function PrimitiveBuilder() {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* QUICK EXPORT SELECTED METHOD TO CURRENT PROJECT MODAL */}
+      {quickExportModalOpen && liveOverlay && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setQuickExportModalOpen(false)}
+        >
+          <form
+            onSubmit={handleQuickExportToProject}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 rounded-lg shadow-xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-neutral-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <FolderPlus className="w-4 h-4 text-emerald-600 shrink-0" />
+                <h2 className="text-sm font-semibold truncate">
+                  Экспорт примитива в текущий проект
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickExportModalOpen(false)}
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs">
+              <div className="p-2.5 rounded-md bg-slate-50 dark:bg-neutral-800/70 border border-slate-200 dark:border-neutral-700 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-neutral-100 truncate">
+                    {activeResultEntry
+                      ? `#${activeResultEntry.rank}. ${liveOverlay.method.name}`
+                      : liveOverlay.method.name}
+                  </span>
+                  {liveOverlay.metrics && (
+                    <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                      {liveOverlay.metrics.score.toFixed(1)}%
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-neutral-400 truncate">
+                  {liveOverlay.method.differentiatingFeature}
+                </div>
+              </div>
+
+              <label className="block space-y-1.5">
+                <span className="font-medium text-slate-700 dark:text-neutral-300">
+                  Название примитива
+                </span>
+                <input
+                  type="text"
+                  autoFocus
+                  onFocus={(e) => e.currentTarget.select()}
+                  value={quickExportLabel}
+                  onChange={(e) => setQuickExportLabel(e.target.value)}
+                  placeholder="Введите название кривой..."
+                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-neutral-800 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded-md focus:outline-none focus:border-emerald-500"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="font-medium text-slate-700 dark:text-neutral-300">
+                  Режим параметризации
+                </span>
+                <select
+                  value={quickExportParamMode}
+                  onChange={(e) =>
+                    setQuickExportParamMode(
+                      e.target.value as 'proportional' | 'modular'
+                    )
+                  }
+                  className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded-md"
+                >
+                  <option value="proportional">
+                    Масштабируемый по width / height
+                  </option>
+                  <option value="modular">
+                    Модульный в партах (part)
+                  </option>
+                </select>
+              </label>
+
+              <p className="text-[11px] text-slate-500 dark:text-neutral-400">
+                После экспорта кривая появится в текущей сессии на странице «Чертеж» в разделе «Примитивы».
+              </p>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-neutral-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setQuickExportModalOpen(false)}
+                className="px-3.5 py-1.5 text-xs bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded-md cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md cursor-pointer flex items-center gap-1.5 transition-colors"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                <span>Экспортировать</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

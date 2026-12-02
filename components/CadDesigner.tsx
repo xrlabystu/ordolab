@@ -2184,6 +2184,10 @@ export default function CadDesigner() {
     key.toLowerCase().includes(normalizedQuery) ||
     (label || '').toLowerCase().includes(normalizedQuery);
 
+  const customPrimitiveEntries = Object.entries(dataset).filter(
+    ([key, node]) =>
+      node.section === 'Примитивы' && matchesQuery(key, node.label)
+  );
   const level0Entries = Object.entries(dataset).filter(
     ([key, node]) => !node.section && node.level === 0 && matchesQuery(key, node.label)
   );
@@ -2196,7 +2200,7 @@ export default function CadDesigner() {
 
   const customSectionsMap = new Map<string, Array<[string, (typeof dataset)[string]]>>();
   for (const [key, node] of Object.entries(dataset)) {
-    if (!node.section) continue;
+    if (!node.section || node.section === 'Примитивы') continue;
     if (!customSectionsMap.has(node.section)) {
       customSectionsMap.set(node.section, []);
     }
@@ -2603,7 +2607,7 @@ export default function CadDesigner() {
             {/* Base Primitives */}
             <CollapsibleLibrarySection
               title="Примитивы"
-              count={filteredPrimitives.length}
+              count={filteredPrimitives.length + customPrimitiveEntries.length}
               isCollapsed={Boolean(collapsedSections.base)}
               onToggle={() => toggleSection('base')}
             >
@@ -2636,6 +2640,70 @@ export default function CadDesigner() {
                   </button>
                 </div>
               ))}
+              {customPrimitiveEntries.map(([key, node]) => {
+                const isUserNode = !(key in DEFAULT_PARTS_DATASET);
+                return (
+                  <div
+                    key={key}
+                    title={isUserNode ? 'Элемент создан пользователем' : undefined}
+                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                      isUserNode
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50 border-l-2 border-l-emerald-500 dark:border-l-emerald-400'
+                        : 'hover:bg-slate-50 dark:hover:bg-neutral-800/60'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
+                          {node.label || key}
+                        </div>
+                        {renderTermInfoLink(
+                          findGlossaryTermForElement(
+                            key,
+                            node.label,
+                            node.semanticTermId
+                          )
+                        )}
+                      </div>
+                      {node.differentiatingFeature && (
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300 truncate mt-0.5">
+                          {node.differentiatingFeature}
+                        </div>
+                      )}
+                      <div className="text-[11px] text-slate-500 dark:text-neutral-400 font-mono truncate mt-0.5">
+                        {key} · {node.args.join(', ')}
+                        {isUserNode && (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-sans font-medium">
+                            {' '}· своё
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isUserNode && (
+                        <button
+                          type="button"
+                          title="Удалить из библиотеки"
+                          aria-label="Удалить из библиотеки"
+                          onClick={() => removeCustomLibraryNode(key)}
+                          className="p-1.5 text-slate-400 dark:text-neutral-500 hover:text-red-600 dark:hover:text-red-400 rounded transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title="Добавить"
+                        aria-label="Добавить"
+                        onClick={() => addLibraryNode(key)}
+                        className="p-1.5 text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded transition-colors flex items-center justify-center cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </CollapsibleLibrarySection>
 
             {/* Level 0 Moldings */}

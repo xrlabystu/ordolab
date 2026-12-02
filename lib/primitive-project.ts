@@ -18,6 +18,8 @@ export interface UnderlayState {
   opacity: number;
   visible: boolean;
   locked: boolean;
+  /** Optional single reference (pivot) point in CAD world coordinates (mm) */
+  pivotPoint?: Point2D | null;
 }
 
 export interface PrimitiveLabProjectFile {
@@ -197,4 +199,82 @@ export function createImageCoordinateHelpers(underlay: UnderlayState) {
   };
 
   return { pixelToWorld, worldToPixel, effectiveMmPerPx };
+}
+
+export function translateUnderlayWithPivot(
+  underlay: UnderlayState,
+  dxMm: number,
+  dyMm: number
+): UnderlayState {
+  return {
+    ...underlay,
+    xMm: underlay.xMm + dxMm,
+    yMm: underlay.yMm + dyMm,
+    pivotPoint: underlay.pivotPoint
+      ? {
+          x: underlay.pivotPoint.x + dxMm,
+          y: underlay.pivotPoint.y + dyMm,
+        }
+      : underlay.pivotPoint,
+  };
+}
+
+export function setUnderlayPositionWithPivot(
+  underlay: UnderlayState,
+  targetXMm: number,
+  targetYMm: number
+): UnderlayState {
+  if (!underlay.pivotPoint) {
+    return {
+      ...underlay,
+      xMm: targetXMm,
+      yMm: targetYMm,
+    };
+  }
+  const dx = targetXMm - underlay.pivotPoint.x;
+  const dy = targetYMm - underlay.pivotPoint.y;
+  return translateUnderlayWithPivot(underlay, dx, dy);
+}
+
+export function scaleUnderlayAroundPivot(
+  underlay: UnderlayState,
+  nextScaleFactor: number
+): UnderlayState {
+  const safeScale = Math.max(0.1, nextScaleFactor);
+  if (!underlay.pivotPoint) {
+    return {
+      ...underlay,
+      scaleFactor: safeScale,
+    };
+  }
+  const k = safeScale / Math.max(1e-9, underlay.scaleFactor);
+  return {
+    ...underlay,
+    scaleFactor: safeScale,
+    xMm: underlay.pivotPoint.x + (underlay.xMm - underlay.pivotPoint.x) * k,
+    yMm: underlay.pivotPoint.y + (underlay.yMm - underlay.pivotPoint.y) * k,
+  };
+}
+
+export function rotateUnderlayAroundPivot(
+  underlay: UnderlayState,
+  nextRotationDeg: number
+): UnderlayState {
+  if (!underlay.pivotPoint) {
+    return {
+      ...underlay,
+      rotationDeg: nextRotationDeg,
+    };
+  }
+  const deltaRad = ((nextRotationDeg - underlay.rotationDeg) * Math.PI) / 180;
+  const cos = Math.cos(deltaRad);
+  const sin = Math.sin(deltaRad);
+  const vx = underlay.xMm - underlay.pivotPoint.x;
+  const vy = underlay.yMm - underlay.pivotPoint.y;
+  return {
+    ...underlay,
+    rotationDeg: nextRotationDeg,
+    xMm: underlay.pivotPoint.x + vx * cos - vy * sin,
+    yMm: underlay.pivotPoint.y + vx * sin + vy * cos,
+  };
 }

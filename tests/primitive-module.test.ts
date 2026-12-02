@@ -34,8 +34,13 @@ import {
   createImageCoordinateHelpers,
   instantiatePresetSpline,
   PRIMITIVE_SPLINE_PRESETS,
+  rotateUnderlayAroundPivot,
+  scaleUnderlayAroundPivot,
+  setUnderlayPositionWithPivot,
+  translateUnderlayWithPivot,
   type UnderlayState,
 } from '../lib/primitive-project';
+import { snapPointToGridNode } from '../lib/grid';
 
 function fitSplineFromSampledCurve(points: Point2D[]): SplineNode[] {
   // Convert polyline / arc samples into a multi-segment cubic Bezier spline whose anchors & handles lie cleanly along the curve
@@ -168,6 +173,49 @@ test('Geometry: underlay pixelToWorld and worldToPixel round-trip accurately wit
     assert.ok(Math.abs(back.x - pxPt.x) < 1e-6);
     assert.ok(Math.abs(back.y - pxPt.y) < 1e-6);
   }
+
+  // Pivot point invariance under scale, rotation, and translation
+  const pivotWorld: Point2D = { x: 162.3, y: -15.4 };
+  const withPivot: UnderlayState = { ...underlay, pivotPoint: pivotWorld };
+  const initialPivotPixel = createImageCoordinateHelpers(withPivot).worldToPixel(
+    pivotWorld.x,
+    pivotWorld.y
+  );
+
+  const scaled = scaleUnderlayAroundPivot(withPivot, 2.45);
+  assert.deepEqual(scaled.pivotPoint, pivotWorld);
+  const scaledPivotPixel = createImageCoordinateHelpers(scaled).worldToPixel(
+    pivotWorld.x,
+    pivotWorld.y
+  );
+  assert.ok(Math.abs(scaledPivotPixel.x - initialPivotPixel.x) < 1e-5);
+  assert.ok(Math.abs(scaledPivotPixel.y - initialPivotPixel.y) < 1e-5);
+
+  const rotated = rotateUnderlayAroundPivot(scaled, -54.2);
+  assert.deepEqual(rotated.pivotPoint, pivotWorld);
+  const rotatedPivotPixel = createImageCoordinateHelpers(rotated).worldToPixel(
+    pivotWorld.x,
+    pivotWorld.y
+  );
+  assert.ok(Math.abs(rotatedPivotPixel.x - initialPivotPixel.x) < 1e-5);
+  assert.ok(Math.abs(rotatedPivotPixel.y - initialPivotPixel.y) < 1e-5);
+
+  const shifted = setUnderlayPositionWithPivot(rotated, 10, -20);
+  assert.deepEqual(shifted.pivotPoint, { x: 10, y: -20 });
+  const shiftedPivotPixel = createImageCoordinateHelpers(shifted).worldToPixel(10, -20);
+  assert.ok(Math.abs(shiftedPivotPixel.x - initialPivotPixel.x) < 1e-5);
+  assert.ok(Math.abs(shiftedPivotPixel.y - initialPivotPixel.y) < 1e-5);
+
+  const translated = translateUnderlayWithPivot(shifted, 5, 12);
+  assert.deepEqual(translated.pivotPoint, { x: 15, y: -8 });
+
+  // Grid-node snapping (Ctrl magnet)
+  const snappedParts = snapPointToGridNode({ x: 13.7, y: -11.2 }, 2.5);
+  assert.deepEqual(snappedParts, { x: 12.5, y: -10 });
+
+  const snappedZero = snapPointToGridNode({ x: -0.4, y: 0.3 }, 5);
+  assert.equal(Object.is(snappedZero.x, -0), false);
+  assert.deepEqual(snappedZero, { x: 0, y: 0 });
 });
 
 test('UI & Spline operations: continuity modes, De Casteljau split, merge admissibility, and underlay invariance', () => {

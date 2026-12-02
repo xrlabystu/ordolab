@@ -262,3 +262,20 @@ export function computeGridConfig({
     isAutoCoarsened,
   };
 }
+
+export function snapPointToGridNode(
+  pt: { x: number; y: number },
+  stepMm: number
+): { x: number; y: number } {
+  const safeStep = Math.max(1e-4, stepMm);
+  const clean = (v: number) => {
+    const snapped = Math.round(v / safeStep) * safeStep;
+    const rounded = Math.round(snapped * 1e6) / 1e6;
+    return Object.is(rounded, -0) ? 0 : rounded;
+  };
+  return {
+    x: clean(pt.x),
+    y: clean(pt.y),
+  };
+}
+

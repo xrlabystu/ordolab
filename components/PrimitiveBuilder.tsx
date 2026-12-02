@@ -13,11 +13,13 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  Copy,
   Crosshair,
   Download,
   Eye,
   EyeOff,
   FilePlus2,
+  FileText,
   Hand,
   Image as ImageIcon,
   Layers,
@@ -97,6 +99,13 @@ import {
   type UnderlayState,
 } from '@/lib/primitive-project';
 import { ARCHITECTURAL_TERMS } from '@/lib/terms-glossary';
+import {
+  CURRENT_METHOD_PROMPT_REVISION,
+  METHOD_AUTHORING_PROMPT,
+  METHOD_PROMPT_FILENAME,
+  METHOD_PROMPT_REVISIONS,
+  METHOD_PROMPT_VERSION_COUNT,
+} from '@/lib/method-prompt';
 
 type EditorToolMode = 'draw' | 'select' | 'pan' | 'underlay';
 type RightPanelTab = 'params' | 'results' | 'methods';
@@ -273,11 +282,25 @@ export default function PrimitiveBuilder() {
   const [methodImportText, setMethodImportText] = useState<string>('');
   const [methodImportErr, setMethodImportErr] = useState<string | null>(null);
 
+  // AI prompt modal & version counter state
+  const [promptModalOpen, setPromptModalOpen] = useState<boolean>(false);
+  const [promptCopied, setPromptCopied] = useState<boolean>(false);
+  const [showPromptHistory, setShowPromptHistory] = useState<boolean>(false);
+
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragAction | null>(null);
   const analysisAbortRef = useRef<AbortController | null>(null);
   const underlayInputRef = useRef<HTMLInputElement | null>(null);
   const projectImportRef = useRef<HTMLInputElement | null>(null);
+  const promptCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (promptCopyTimerRef.current) {
+        clearTimeout(promptCopyTimerRef.current);
+      }
+    };
+  }, []);
 
   const allMethods = useMemo(
     () => [...BUILT_IN_CONSTRUCTION_METHODS, ...customConstructionMethods],
@@ -958,6 +981,45 @@ export default function PrimitiveBuilder() {
     } catch {
       setMethodImportErr('Невалидный JSON метода построения.');
     }
+  };
+
+  const handleCopyMethodPrompt = async () => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(METHOD_AUTHORING_PROMPT);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = METHOD_AUTHORING_PROMPT;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setPromptCopied(true);
+      if (promptCopyTimerRef.current) clearTimeout(promptCopyTimerRef.current);
+      promptCopyTimerRef.current = setTimeout(() => setPromptCopied(false), 2000);
+    } catch {
+      setStatusMessage({
+        kind: 'error',
+        text: 'Не удалось скопировать промпт в буфер обмена.',
+      });
+    }
+  };
+
+  const handleDownloadMethodPrompt = () => {
+    const blob = new Blob([METHOD_AUTHORING_PROMPT], {
+      type: 'text/plain;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = METHOD_PROMPT_FILENAME;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   const selectedNode =
@@ -3081,18 +3143,32 @@ export default function PrimitiveBuilder() {
             {/* TAB 3: METHODS CATALOG & TREATISE FIG 9 */}
             {rightTab === 'methods' && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100 leading-tight">
                     Библиотека методов построения
                   </h3>
-                  <button
-                    type="button"
-                    onClick={() => setMethodImportOpen(true)}
-                    className="px-2 py-1 text-[11px] font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded cursor-pointer flex items-center gap-1"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>JSON-метод</span>
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPromptModalOpen(true)}
+                      title={`Промпт для ИИ (версия v${CURRENT_METHOD_PROMPT_REVISION.version}, выпуск #${METHOD_PROMPT_VERSION_COUNT})`}
+                      className="px-2 py-1 text-[11px] font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800/70 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <FileText className="w-3 h-3" />
+                      <span>Промпт</span>
+                      <span className="font-mono text-[10px] opacity-80">
+                        v{CURRENT_METHOD_PROMPT_REVISION.version}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMethodImportOpen(true)}
+                      className="px-2 py-1 text-[11px] font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>JSON-метод</span>
+                    </button>
+                  </div>
                 </div>
 
                 {allMethods.map((m) => (
@@ -3434,6 +3510,126 @@ export default function PrimitiveBuilder() {
               >
                 Добавить метод
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* AI PROMPT FOR DECLARATIVE JSON METHODS MODAL */}
+      {promptModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setPromptModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[90vh] flex flex-col bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 rounded-lg shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-neutral-800 flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <FileText className="w-4 h-4 text-amber-600 shrink-0" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">
+                  Промпт для создания JSON-метода
+                </h3>
+                <span className="px-2 py-0.5 text-[11px] font-mono font-medium bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800/70 rounded">
+                  v{CURRENT_METHOD_PROMPT_REVISION.version} · редакция #{METHOD_PROMPT_VERSION_COUNT}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPromptModalOpen(false)}
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                aria-label="Закрыть окно промпта"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-5 py-2.5 bg-slate-50 dark:bg-neutral-950/60 border-b border-slate-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-neutral-400">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>
+                  Счётчик версий: <strong className="text-slate-900 dark:text-neutral-100 tabular-nums">{METHOD_PROMPT_VERSION_COUNT}</strong>
+                </span>
+                <span>
+                  Актуальная версия: <strong className="font-mono text-slate-900 dark:text-neutral-100">v{CURRENT_METHOD_PROMPT_REVISION.version}</strong> ({CURRENT_METHOD_PROMPT_REVISION.date})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPromptHistory((v) => !v)}
+                className="text-amber-700 dark:text-amber-300 hover:underline cursor-pointer font-medium"
+              >
+                {showPromptHistory ? 'Скрыть историю версий' : `История версий (${METHOD_PROMPT_VERSION_COUNT})`}
+              </button>
+            </div>
+
+            {showPromptHistory && (
+              <div className="px-5 py-2.5 border-b border-slate-200 dark:border-neutral-800 bg-amber-50/40 dark:bg-amber-950/20 space-y-1.5 max-h-36 overflow-y-auto text-[11px]">
+                {[...METHOD_PROMPT_REVISIONS].reverse().map((rev) => (
+                  <div key={rev.version} className="flex items-start gap-2">
+                    <span className="font-mono font-semibold text-amber-800 dark:text-amber-300 shrink-0">
+                      #{rev.number} · v{rev.version}
+                    </span>
+                    <span className="text-slate-500 dark:text-neutral-400 shrink-0">
+                      ({rev.date})
+                    </span>
+                    <span className="text-slate-700 dark:text-neutral-200">
+                      {rev.summary}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="p-4 flex-1 min-h-0 flex flex-col gap-2">
+              <p className="text-xs text-slate-600 dark:text-neutral-300">
+                Скопируйте или скачайте этот промпт и передайте его ИИ вместе с описанием или изображением способа построения облома, затем импортируйте полученный JSON через «+ JSON-метод».
+              </p>
+              <textarea
+                readOnly
+                value={METHOD_AUTHORING_PROMPT}
+                rows={16}
+                className="w-full flex-1 min-h-[280px] p-3 text-xs font-mono leading-relaxed bg-slate-50 dark:bg-neutral-950 text-slate-800 dark:text-neutral-200 border border-slate-200 dark:border-neutral-800 rounded resize-none focus:outline-none"
+              />
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-mono text-slate-500 dark:text-neutral-400">
+                {METHOD_PROMPT_FILENAME}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPromptModalOpen(false)}
+                  className="px-3 py-1.5 text-xs bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded cursor-pointer"
+                >
+                  Закрыть
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadMethodPrompt}
+                  className="px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded cursor-pointer flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Скачать .txt</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyMethodPrompt}
+                  className="px-3.5 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded cursor-pointer flex items-center gap-1.5 transition-colors"
+                >
+                  {promptCopied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Скопировано</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Копировать</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>

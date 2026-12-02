@@ -768,7 +768,7 @@ function computeSmartSeedsForMethod(
     ];
   }
 
-  // Generic coarse seeds across 1-2 numeric params
+  // Generic coarse seeds across 1+ numeric params
   if (numParams.length === 1) {
     const p = numParams[0];
     const seeds: Array<Record<string, number>> = [];
@@ -780,7 +780,14 @@ function computeSmartSeedsForMethod(
 
   const def: Record<string, number> = {};
   for (const p of numParams) def[p.key] = Number(p.defaultValue);
-  return [def];
+  if (numParams.length === 0) return [def];
+
+  const seeds: Array<Record<string, number>> = [def];
+  for (const p of numParams) {
+    seeds.push({ ...def, [p.key]: p.min + (p.max - p.min) * 0.25 });
+    seeds.push({ ...def, [p.key]: p.min + (p.max - p.min) * 0.75 });
+  }
+  return seeds;
 }
 
 export async function analyzeSplineAgainstMethods(

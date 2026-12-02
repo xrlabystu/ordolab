@@ -32,21 +32,59 @@ export interface DeclarativeMethodStep {
     | 'midpoint'
     | 'point_normal'
     | 'point_offset'
+    | 'point_along'
+    | 'point_polar'
+    | 'project_point'
+    | 'intersect_lines'
+    | 'intersect_line_circle'
+    | 'intersect_circles'
+    | 'set_var'
+    | 'measure_dist'
+    | 'require'
+    | 'aux_line'
+    | 'aux_circle'
     | 'emit_line'
     | 'emit_chord_arc'
     | 'emit_quart_arc'
-    | 'emit_relo_arc';
+    | 'emit_relo_arc'
+    | 'emit_center_arc';
   id?: string;
+  var?: string;
+  value?: number | string | boolean;
   from?: string;
   to?: string;
   a?: string;
   b?: string;
+  a1?: string;
+  a2?: string;
+  b1?: string;
+  b2?: string;
+  point?: string;
+  lineA?: string;
+  lineB?: string;
+  center?: string;
+  c1?: string;
+  c2?: string;
+  ref?: string;
   t?: number | string;
+  dist?: number | string;
+  beyond?: boolean | string;
+  angleDeg?: number | string;
+  radius?: number | string;
+  r1?: number | string;
+  r2?: number | string;
+  select?: 'along' | 'against' | 'near_A' | 'near_B' | 'near_ref' | 'far_ref' | 'left' | 'right';
+  direction?: 'ccw' | 'cw' | 'minor' | 'major' | boolean | string;
   offset?: number | string;
   dx?: number | string;
   dy?: number | string;
   sagitta?: number | string;
-  left?: boolean | string;
+  left?: boolean | string | number;
+  cmp?: '>' | '>=' | '<' | '<=' | '==' | '!=';
+  right?: number | string;
+  reason?: string;
+  kind?: 'center' | 'knot' | 'aux' | 'radius' | 'chord' | 'tangent' | 'construction';
+  label?: string;
   description?: string;
 }
 
@@ -1376,36 +1414,216 @@ export function registerMethodEvaluator(id: string, fn: MethodEvaluator): void {
   METHOD_EVALUATOR_REGISTRY[id] = fn;
 }
 
+type DeclExprToken =
+  | { type: 'num'; value: number }
+  | { type: 'ident'; value: string }
+  | { type: 'op'; value: '+' | '-' | '*' | '/' }
+  | { type: 'lparen' }
+  | { type: 'rparen' }
+  | { type: 'comma' };
+
+function tokenizeDeclExpr(input: string): DeclExprToken[] | null {
+  const tokens: DeclExprToken[] = [];
+  let i = 0;
+  while (i < input.length) {
+    const ch = input[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === '(') {
+      tokens.push({ type: 'lparen' });
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      tokens.push({ type: 'rparen' });
+      i++;
+      continue;
+    }
+    if (ch === ',') {
+      tokens.push({ type: 'comma' });
+      i++;
+      continue;
+    }
+    if (ch === '+' || ch === '-' || ch === '*' || ch === '/') {
+      tokens.push({ type: 'op', value: ch });
+      i++;
+      continue;
+    }
+    if (/\d/.test(ch) || (ch === '.' && i + 1 < input.length && /\d/.test(input[i + 1]))) {
+      let j = i + 1;
+      while (j < input.length && /[\d.]/.test(input[j])) j++;
+      const num = Number(input.slice(i, j));
+      if (!Number.isFinite(num)) return null;
+      tokens.push({ type: 'num', value: num });
+      i = j;
+      continue;
+    }
+    if (/[a-zA-Z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < input.length && /[a-zA-Z0-9_.]/.test(input[j])) j++;
+      tokens.push({ type: 'ident', value: input.slice(i, j) });
+      i = j;
+      continue;
+    }
+    return null;
+  }
+  return tokens;
+}
+
 function evalDeclExpr(
   expr: number | string | boolean | undefined,
   scope: Record<string, number | boolean>,
-  fallback: number
+  fallback: number,
+  points?: Record<string, Point2D>
 ): number {
   if (typeof expr === 'number') return Number.isFinite(expr) ? expr : fallback;
   if (typeof expr === 'boolean') return expr ? 1 : 0;
   if (typeof expr !== 'string') return fallback;
   const trimmed = expr.trim();
-  if (trimmed in scope) {
-    const v = scope[trimmed];
-    return typeof v === 'boolean' ? (v ? 1 : 0) : v;
-  }
+  if (!trimmed) return fallback;
+
+  const lookupIdent = (ident: string): number | null => {
+    if (ident in scope) {
+      const v = scope[ident];
+      return typeof v === 'boolean' ? (v ? 1 : 0) : Number.isFinite(v) ? v : null;
+    }
+    if (points && (ident.endsWith('.x') || ident.endsWith('.y'))) {
+      const dotIdx = ident.lastIndexOf('.');
+      const ptId = ident.slice(0, dotIdx);
+      const axis = ident.slice(dotIdx + 1);
+      const pt = points[ptId];
+      if (pt) return axis === 'x' ? pt.x : pt.y;
+    }
+    return null;
+  };
+
+  const direct = lookupIdent(trimmed);
+  if (direct !== null) return direct;
   const num = Number(trimmed);
   if (Number.isFinite(num)) return num;
-  // Support simple binary expressions "a * b", "a / b", "a + b", "a - b"
-  const match = trimmed.match(/^([a-zA-Z_][a-zA-Z0-9_]*|-?\d+(?:\.\d+)?)\s*([+\-*/])\s*([a-zA-Z_][a-zA-Z0-9_]*|-?\d+(?:\.\d+)?)$/);
-  if (match) {
-    const left = evalDeclExpr(match[1], scope, 0);
-    const right = evalDeclExpr(match[3], scope, 0);
-    switch (match[2]) {
-      case '+':
-        return left + right;
-      case '-':
-        return left - right;
-      case '*':
-        return left * right;
-      case '/':
-        return Math.abs(right) > 1e-9 ? left / right : fallback;
+
+  const tokens = tokenizeDeclExpr(trimmed);
+  if (!tokens || tokens.length === 0) return fallback;
+
+  let pos = 0;
+
+  const parseExpr = (): number => {
+    let val = parseTerm();
+    while (pos < tokens.length) {
+      const tok = tokens[pos];
+      if (tok.type !== 'op' || (tok.value !== '+' && tok.value !== '-')) break;
+      pos++;
+      const rhs = parseTerm();
+      val = tok.value === '+' ? val + rhs : val - rhs;
     }
+    return val;
+  };
+
+  const parseTerm = (): number => {
+    let val = parseUnary();
+    while (pos < tokens.length) {
+      const tok = tokens[pos];
+      if (tok.type !== 'op' || (tok.value !== '*' && tok.value !== '/')) break;
+      pos++;
+      const rhs = parseUnary();
+      if (tok.value === '*') {
+        val = val * rhs;
+      } else {
+        if (Math.abs(rhs) <= 1e-9) return NaN;
+        val = val / rhs;
+      }
+    }
+    return val;
+  };
+
+  const parseUnary = (): number => {
+    const tok = pos < tokens.length ? tokens[pos] : undefined;
+    if (tok && tok.type === 'op' && (tok.value === '+' || tok.value === '-')) {
+      pos++;
+      const v = parseUnary();
+      return tok.value === '-' ? -v : v;
+    }
+    return parsePrimary();
+  };
+
+  const parsePrimary = (): number => {
+    if (pos >= tokens.length) return NaN;
+    const tok = tokens[pos++];
+    if (tok.type === 'num') return tok.value;
+    if (tok.type === 'lparen') {
+      const v = parseExpr();
+      if (pos >= tokens.length || tokens[pos].type !== 'rparen') return NaN;
+      pos++;
+      return v;
+    }
+    if (tok.type === 'ident') {
+      if (pos < tokens.length && tokens[pos].type === 'lparen') {
+        pos++;
+        const args: number[] = [];
+        if (pos < tokens.length && tokens[pos].type !== 'rparen') {
+          args.push(parseExpr());
+          while (pos < tokens.length && tokens[pos].type === 'comma') {
+            pos++;
+            args.push(parseExpr());
+          }
+        }
+        if (pos >= tokens.length || tokens[pos].type !== 'rparen') return NaN;
+        pos++;
+        const fn = tok.value;
+        switch (fn) {
+          case 'abs':
+            return args.length >= 1 ? Math.abs(args[0]) : NaN;
+          case 'sqrt':
+            return args.length >= 1 && args[0] >= 0 ? Math.sqrt(args[0]) : NaN;
+          case 'hypot':
+            return args.length >= 2 ? Math.hypot(args[0], args[1]) : NaN;
+          case 'min':
+            return args.length >= 1 ? Math.min(...args) : NaN;
+          case 'max':
+            return args.length >= 1 ? Math.max(...args) : NaN;
+          case 'clamp':
+            return args.length >= 3
+              ? Math.min(Math.max(args[0], args[1]), args[2])
+              : NaN;
+          case 'sin':
+            return args.length >= 1 ? Math.sin(args[0] * DEG_TO_RAD) : NaN;
+          case 'cos':
+            return args.length >= 1 ? Math.cos(args[0] * DEG_TO_RAD) : NaN;
+          case 'tan':
+            return args.length >= 1 ? Math.tan(args[0] * DEG_TO_RAD) : NaN;
+          case 'atan2':
+            return args.length >= 2 ? Math.atan2(args[0], args[1]) * RAD_TO_DEG : NaN;
+          default:
+            return NaN;
+        }
+      }
+      const resolved = lookupIdent(tok.value);
+      return resolved !== null ? resolved : NaN;
+    }
+    return NaN;
+  };
+
+  const result = parseExpr();
+  if (pos !== tokens.length || !Number.isFinite(result)) {
+    return fallback;
+  }
+  return result;
+}
+
+function evalDeclBool(
+  expr: boolean | string | number | undefined,
+  scope: Record<string, number | boolean>,
+  fallback: boolean
+): boolean {
+  if (typeof expr === 'boolean') return expr;
+  if (typeof expr === 'number') return expr !== 0;
+  if (typeof expr === 'string') {
+    const trimmed = expr.trim();
+    if (trimmed === 'true') return true;
+    if (trimmed === 'false') return false;
+    if (trimmed in scope) return Boolean(scope[trimmed]);
   }
   return fallback;
 }
@@ -1434,6 +1652,11 @@ export function evaluateDeclarativeMethod(
     dy,
     dyDown,
     chord,
+    dirX: dx >= 0 ? 1 : -1,
+    dirY: dy >= 0 ? 1 : -1,
+    absDx: Math.abs(dx),
+    absDy: Math.abs(dy),
+    PI: Math.PI,
   };
   for (const spec of method.inputParams) {
     scope[spec.key] = params[spec.key] ?? spec.defaultValue;
@@ -1449,6 +1672,20 @@ export function evaluateDeclarativeMethod(
   ];
   const auxLines: AuxiliaryLine[] = [];
   const auxCircles: AuxiliaryCircle[] = [];
+  const pushAuxPoint = (
+    label: string,
+    point: Point2D,
+    kind: AuxiliaryPoint['kind']
+  ) => {
+    const existing = auxPoints.find((ap) => ap.label === label);
+    if (existing) {
+      existing.point = point;
+      existing.kind = kind;
+    } else {
+      auxPoints.push({ label, point, kind });
+    }
+  };
+
   const shape = new Shape(start.x, start.y);
   const exportedSpecs: Array<{
     kind: 'line' | 'chord_arc' | 'quart_arc' | 'spec_arc';
@@ -1460,7 +1697,38 @@ export function evaluateDeclarativeMethod(
   }> = [];
 
   for (const step of steps) {
-    if (step.op === 'point_start') {
+    if (step.op === 'set_var' && step.var) {
+      if (typeof step.value === 'boolean') {
+        scope[step.var] = step.value;
+      } else {
+        const val = evalDeclExpr(step.value, scope, NaN, points);
+        if (!Number.isFinite(val)) {
+          return invalidEvaluation(`Не удалось вычислить переменную ${step.var}`);
+        }
+        scope[step.var] = val;
+      }
+    } else if (step.op === 'measure_dist' && step.a && step.b && step.var) {
+      const pa = points[step.a];
+      const pb = points[step.b];
+      if (!pa || !pb) return invalidEvaluation('Не найдена опорная точка для измерения');
+      scope[step.var] = Math.hypot(pb.x - pa.x, pb.y - pa.y);
+    } else if (step.op === 'require' && step.cmp) {
+      const lv = evalDeclExpr(step.left, scope, NaN, points);
+      const rv = evalDeclExpr(step.right, scope, NaN, points);
+      if (!Number.isFinite(lv) || !Number.isFinite(rv)) {
+        return invalidEvaluation(step.reason || 'Некорректное условие применимости');
+      }
+      let ok = true;
+      if (step.cmp === '>') ok = lv > rv;
+      else if (step.cmp === '>=') ok = lv >= rv;
+      else if (step.cmp === '<') ok = lv < rv;
+      else if (step.cmp === '<=') ok = lv <= rv;
+      else if (step.cmp === '==') ok = Math.abs(lv - rv) < 1e-6;
+      else if (step.cmp === '!=') ok = Math.abs(lv - rv) >= 1e-6;
+      if (!ok) {
+        return invalidEvaluation(step.reason || 'Условие применимости метода не выполнено');
+      }
+    } else if (step.op === 'point_start') {
       points[step.id || 'start'] = { ...start };
     } else if (step.op === 'point_end') {
       points[step.id || 'end'] = { ...end };
@@ -1470,7 +1738,11 @@ export function evaluateDeclarativeMethod(
       if (!pa || !pb) return invalidEvaluation('Не найдена опорная точка');
       const pt = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
       points[step.id] = pt;
-      auxPoints.push({ label: step.id, point: pt, kind: 'aux' });
+      pushAuxPoint(
+        step.id,
+        pt,
+        step.kind === 'center' || step.kind === 'knot' ? step.kind : 'aux'
+      );
     } else if (step.op === 'point_normal' && step.from && step.to && step.id) {
       const pa = points[step.from];
       const pb = points[step.to];
@@ -1479,8 +1751,8 @@ export function evaluateDeclarativeMethod(
       const vy = pb.y - pa.y;
       const len = Math.hypot(vx, vy);
       if (len < 1e-6) return invalidEvaluation('Вырожденный отрезок');
-      const t = evalDeclExpr(step.t, scope, 0.5);
-      const offset = evalDeclExpr(step.offset, scope, 0);
+      const t = evalDeclExpr(step.t, scope, 0.5, points);
+      const offset = evalDeclExpr(step.offset, scope, 0, points);
       const nx = -vy / len;
       const ny = vx / len;
       const pt = {
@@ -1488,16 +1760,253 @@ export function evaluateDeclarativeMethod(
         y: pa.y + t * vy + offset * ny,
       };
       points[step.id] = pt;
-      auxPoints.push({ label: step.id, point: pt, kind: 'knot' });
+      pushAuxPoint(
+        step.id,
+        pt,
+        step.kind === 'center' || step.kind === 'aux' ? step.kind : 'knot'
+      );
     } else if (step.op === 'point_offset' && step.from && step.id) {
       const pa = points[step.from];
       if (!pa) return invalidEvaluation('Не найдена опорная точка');
       const pt = {
-        x: pa.x + evalDeclExpr(step.dx, scope, 0),
-        y: pa.y + evalDeclExpr(step.dy, scope, 0),
+        x: pa.x + evalDeclExpr(step.dx, scope, 0, points),
+        y: pa.y + evalDeclExpr(step.dy, scope, 0, points),
       };
       points[step.id] = pt;
-      auxPoints.push({ label: step.id, point: pt, kind: 'knot' });
+      pushAuxPoint(
+        step.id,
+        pt,
+        step.kind === 'center' || step.kind === 'aux' ? step.kind : 'knot'
+      );
+    } else if (step.op === 'point_along' && step.from && step.to && step.id) {
+      const pa = points[step.from];
+      const pb = points[step.to];
+      if (!pa || !pb) return invalidEvaluation('Не найдена опорная точка');
+      const vx = pb.x - pa.x;
+      const vy = pb.y - pa.y;
+      const len = Math.hypot(vx, vy);
+      if (len < 1e-6) return invalidEvaluation('Вырожденный направляющий отрезок');
+      const ux = vx / len;
+      const uy = vy / len;
+      let pt: Point2D;
+      if (step.dist !== undefined) {
+        const dist = evalDeclExpr(step.dist, scope, 0, points);
+        const beyond = evalDeclBool(step.beyond, scope, false);
+        const origin = beyond ? pb : pa;
+        pt = { x: origin.x + dist * ux, y: origin.y + dist * uy };
+      } else {
+        const t = evalDeclExpr(step.t, scope, 0.5, points);
+        pt = { x: pa.x + t * vx, y: pa.y + t * vy };
+      }
+      points[step.id] = pt;
+      pushAuxPoint(
+        step.id,
+        pt,
+        step.kind === 'center' || step.kind === 'knot' ? step.kind : 'aux'
+      );
+    } else if (step.op === 'point_polar' && step.center && step.id) {
+      const pc = points[step.center];
+      if (!pc) return invalidEvaluation('Не найден центр для полярного построения');
+      const radius = evalDeclExpr(step.radius, scope, 0, points);
+      const angleDeg = evalDeclExpr(step.angleDeg, scope, 0, points);
+      let baseAngleRad = 0;
+      if (step.ref) {
+        const pr = points[step.ref];
+        if (!pr) return invalidEvaluation('Не найдена базовая точка направления');
+        if (Math.hypot(pr.x - pc.x, pr.y - pc.y) < 1e-6) {
+          return invalidEvaluation('Вырожденный базовый луч для поворота');
+        }
+        baseAngleRad = Math.atan2(pr.y - pc.y, pr.x - pc.x);
+      }
+      const angRad = baseAngleRad + angleDeg * DEG_TO_RAD;
+      const pt = {
+        x: pc.x + radius * Math.cos(angRad),
+        y: pc.y + radius * Math.sin(angRad),
+      };
+      points[step.id] = pt;
+      pushAuxPoint(
+        step.id,
+        pt,
+        step.kind === 'center' || step.kind === 'aux' ? step.kind : 'knot'
+      );
+    } else if (
+      step.op === 'project_point' &&
+      step.point &&
+      step.lineA &&
+      step.lineB &&
+      step.id
+    ) {
+      const p = points[step.point];
+      const la = points[step.lineA];
+      const lb = points[step.lineB];
+      if (!p || !la || !lb) return invalidEvaluation('Не найдена точка для проекции');
+      const vx = lb.x - la.x;
+      const vy = lb.y - la.y;
+      const lenSq = vx * vx + vy * vy;
+      if (lenSq < 1e-9) return invalidEvaluation('Вырожденная прямая проекции');
+      const t = ((p.x - la.x) * vx + (p.y - la.y) * vy) / lenSq;
+      const pt = { x: la.x + t * vx, y: la.y + t * vy };
+      points[step.id] = pt;
+      pushAuxPoint(
+        step.id,
+        pt,
+        step.kind === 'center' || step.kind === 'knot' ? step.kind : 'aux'
+      );
+    } else if (
+      step.op === 'intersect_lines' &&
+      step.a1 &&
+      step.a2 &&
+      step.b1 &&
+      step.b2 &&
+      step.id
+    ) {
+      const a1 = points[step.a1];
+      const a2 = points[step.a2];
+      const b1 = points[step.b1];
+      const b2 = points[step.b2];
+      if (!a1 || !a2 || !b1 || !b2) {
+        return invalidEvaluation('Не найдена точка для пересечения прямых');
+      }
+      const dax = a2.x - a1.x;
+      const day = a2.y - a1.y;
+      const dbx = b2.x - b1.x;
+      const dby = b2.y - b1.y;
+      const denom = dax * dby - day * dbx;
+      if (Math.abs(denom) < 1e-7 * Math.hypot(dax, day) * Math.hypot(dbx, dby) + 1e-9) {
+        return invalidEvaluation('Прямые параллельны и не пересекаются');
+      }
+      const dxBA = b1.x - a1.x;
+      const dyBA = b1.y - a1.y;
+      const t = (dxBA * dby - dyBA * dbx) / denom;
+      const pt = { x: a1.x + t * dax, y: a1.y + t * day };
+      points[step.id] = pt;
+      pushAuxPoint(
+        step.id,
+        pt,
+        step.kind === 'center' || step.kind === 'knot' ? step.kind : 'aux'
+      );
+    } else if (
+      step.op === 'intersect_line_circle' &&
+      step.lineA &&
+      step.lineB &&
+      step.center &&
+      step.id
+    ) {
+      const la = points[step.lineA];
+      const lb = points[step.lineB];
+      const pc = points[step.center];
+      if (!la || !lb || !pc) {
+        return invalidEvaluation('Не найдена точка для пересечения прямой и окружности');
+      }
+      const r = evalDeclExpr(step.radius, scope, 0, points);
+      const vx = lb.x - la.x;
+      const vy = lb.y - la.y;
+      const len = Math.hypot(vx, vy);
+      if (len < 1e-6 || r <= 1e-6) {
+        return invalidEvaluation('Вырожденная прямая или радиус окружности');
+      }
+      const ux = vx / len;
+      const uy = vy / len;
+      const fx = la.x - pc.x;
+      const fy = la.y - pc.y;
+      const proj = -(fx * ux + fy * uy);
+      const closestX = la.x + proj * ux - pc.x;
+      const closestY = la.y + proj * uy - pc.y;
+      const dSq = closestX * closestX + closestY * closestY;
+      const hSq = r * r - dSq;
+      if (hSq < -1e-4) {
+        return invalidEvaluation('Прямая не пересекает окружность');
+      }
+      const h = Math.sqrt(Math.max(0, hSq));
+      const pPlus = { x: la.x + (proj + h) * ux, y: la.y + (proj + h) * uy };
+      const pMinus = { x: la.x + (proj - h) * ux, y: la.y + (proj - h) * uy };
+      let chosen = pPlus;
+      const sel = step.select || 'along';
+      if (sel === 'against') {
+        chosen = pMinus;
+      } else if (sel === 'near_A') {
+        chosen =
+          Math.hypot(pPlus.x - la.x, pPlus.y - la.y) <=
+          Math.hypot(pMinus.x - la.x, pMinus.y - la.y)
+            ? pPlus
+            : pMinus;
+      } else if (sel === 'near_B') {
+        chosen =
+          Math.hypot(pPlus.x - lb.x, pPlus.y - lb.y) <=
+          Math.hypot(pMinus.x - lb.x, pMinus.y - lb.y)
+            ? pPlus
+            : pMinus;
+      } else if ((sel === 'near_ref' || sel === 'far_ref') && step.ref && points[step.ref]) {
+        const pr = points[step.ref];
+        const dPlus = Math.hypot(pPlus.x - pr.x, pPlus.y - pr.y);
+        const dMinus = Math.hypot(pMinus.x - pr.x, pMinus.y - pr.y);
+        chosen = sel === 'near_ref' ? (dPlus <= dMinus ? pPlus : pMinus) : dPlus >= dMinus ? pPlus : pMinus;
+      }
+      points[step.id] = chosen;
+      pushAuxPoint(
+        step.id,
+        chosen,
+        step.kind === 'center' || step.kind === 'knot' ? step.kind : 'aux'
+      );
+    } else if (step.op === 'intersect_circles' && step.c1 && step.c2 && step.id) {
+      const c1 = points[step.c1];
+      const c2 = points[step.c2];
+      if (!c1 || !c2) {
+        return invalidEvaluation('Не найден центр для пересечения окружностей');
+      }
+      const r1 = evalDeclExpr(step.r1, scope, 0, points);
+      const r2 = evalDeclExpr(step.r2, scope, 0, points);
+      const dxC = c2.x - c1.x;
+      const dyC = c2.y - c1.y;
+      const d = Math.hypot(dxC, dyC);
+      if (d < 1e-6 || r1 <= 1e-6 || r2 <= 1e-6) {
+        return invalidEvaluation('Вырожденное пересечение окружностей');
+      }
+      if (d > r1 + r2 + 1e-4 || d < Math.abs(r1 - r2) - 1e-4) {
+        return invalidEvaluation('Окружности не пересекаются');
+      }
+      const a = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
+      const hSq = r1 * r1 - a * a;
+      const h = Math.sqrt(Math.max(0, hSq));
+      const ux = dxC / d;
+      const uy = dyC / d;
+      const mx = c1.x + a * ux;
+      const my = c1.y + a * uy;
+      // Left and right relative to directed ray c1 -> c2
+      const pLeft = { x: mx - h * uy, y: my + h * ux };
+      const pRight = { x: mx + h * uy, y: my - h * ux };
+      let chosen = pLeft;
+      const sel = step.select || 'left';
+      if (sel === 'right') {
+        chosen = pRight;
+      } else if ((sel === 'near_ref' || sel === 'far_ref') && step.ref && points[step.ref]) {
+        const pr = points[step.ref];
+        const dL = Math.hypot(pLeft.x - pr.x, pLeft.y - pr.y);
+        const dR = Math.hypot(pRight.x - pr.x, pRight.y - pr.y);
+        chosen = sel === 'near_ref' ? (dL <= dR ? pLeft : pRight) : dL >= dR ? pLeft : pRight;
+      }
+      points[step.id] = chosen;
+      pushAuxPoint(
+        step.id,
+        chosen,
+        step.kind === 'center' || step.kind === 'knot' ? step.kind : 'aux'
+      );
+    } else if (step.op === 'aux_line' && step.from && step.to) {
+      const pa = points[step.from];
+      const pb = points[step.to];
+      if (pa && pb) {
+        const lineKind =
+          step.kind === 'radius' || step.kind === 'chord' || step.kind === 'tangent'
+            ? step.kind
+            : 'construction';
+        auxLines.push({ from: pa, to: pb, kind: lineKind, label: step.label });
+      }
+    } else if (step.op === 'aux_circle' && step.center) {
+      const pc = points[step.center];
+      const r = evalDeclExpr(step.radius, scope, 0, points);
+      if (pc && r > 1e-5) {
+        auxCircles.push({ center: pc, radius: r, kind: 'construction' });
+      }
     } else if (step.op === 'emit_line' && step.from && step.to) {
       const pa = points[step.from];
       const pb = points[step.to];
@@ -1514,16 +2023,11 @@ export function evaluateDeclarativeMethod(
       shape.lastCoords = { ...pa };
       const sdx = pb.x - pa.x;
       const sdyDown = pa.y - pb.y;
-      const sag = evalDeclExpr(step.sagitta, scope, 0.2 * chord);
-      const left =
-        typeof step.left === 'boolean'
-          ? step.left
-          : typeof step.left === 'string' && step.left in scope
-            ? Boolean(scope[step.left])
-            : true;
+      const sag = evalDeclExpr(step.sagitta, scope, 0.2 * chord, points);
+      const left = evalDeclBool(step.left, scope, true);
       const prim = shape.chordArc(sdx, sdyDown, sag, left);
       if (prim.center && prim.radius) {
-        auxPoints.push({ label: 'O', point: prim.center, kind: 'center' });
+        pushAuxPoint(step.center || `O${auxCircles.length + 1}`, prim.center, 'center');
         auxLines.push({ from: prim.center, to: pa, kind: 'radius' });
         auxLines.push({ from: prim.center, to: pb, kind: 'radius' });
         auxCircles.push({ center: prim.center, radius: prim.radius, kind: 'construction' });
@@ -1535,6 +2039,83 @@ export function evaluateDeclarativeMethod(
         sagitta: Math.abs(sag),
         left: sag < 0 ? !left : left,
       });
+    } else if (step.op === 'emit_center_arc' && step.center && step.from && step.to) {
+      const pc = points[step.center];
+      const pa = points[step.from];
+      const pb = points[step.to];
+      if (!pc || !pa || !pb) {
+        return invalidEvaluation('Не найдена точка или центр для построения дуги');
+      }
+      const sdx = pb.x - pa.x;
+      const sdyDown = pa.y - pb.y;
+      const segChord = Math.hypot(sdx, pb.y - pa.y);
+      const r0 = Math.hypot(pa.x - pc.x, pa.y - pc.y);
+      const r1 = Math.hypot(pb.x - pc.x, pb.y - pc.y);
+      const rAvg = (r0 + r1) / 2;
+      if (segChord < 1e-5 || rAvg < segChord * 0.499) {
+        return invalidEvaluation('Вырожденная хорда или несовместимый радиус дуги');
+      }
+      if (Math.abs(r0 - r1) > Math.max(0.1, 0.025 * rAvg)) {
+        return invalidEvaluation(
+          `Точки ${step.from} и ${step.to} не равноудалены от центра ${step.center}`
+        );
+      }
+
+      const a0 = Math.atan2(pa.y - pc.y, pa.x - pc.x);
+      const a1 = Math.atan2(pb.y - pc.y, pb.x - pc.x);
+      const twoPi = Math.PI * 2;
+      const normRad = (rad: number) => ((rad % twoPi) + twoPi) % twoPi;
+      const ccwSweep = normRad(a1 - a0);
+      const cwSweep = twoPi - ccwSweep;
+
+      let dirMode: 'ccw' | 'cw' | 'minor' | 'major' = 'minor';
+      if (typeof step.direction === 'boolean') {
+        dirMode = step.direction ? 'ccw' : 'cw';
+      } else if (typeof step.direction === 'string') {
+        const d = step.direction.trim();
+        if (d === 'ccw' || d === 'cw' || d === 'minor' || d === 'major') {
+          dirMode = d;
+        } else if (d in scope) {
+          dirMode = Boolean(scope[d]) ? 'ccw' : 'cw';
+        }
+      }
+
+      let midAngle: number;
+      if (dirMode === 'ccw') {
+        midAngle = a0 + ccwSweep / 2;
+      } else if (dirMode === 'cw') {
+        midAngle = a0 - cwSweep / 2;
+      } else if (dirMode === 'major') {
+        midAngle = ccwSweep >= Math.PI ? a0 + ccwSweep / 2 : a0 - cwSweep / 2;
+      } else {
+        midAngle = ccwSweep <= Math.PI ? a0 + ccwSweep / 2 : a0 - cwSweep / 2;
+      }
+
+      const arcMid = {
+        x: pc.x + rAvg * Math.cos(midAngle),
+        y: pc.y + rAvg * Math.sin(midAngle),
+      };
+      const midChord = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
+      const dyCad = pb.y - pa.y;
+      const nx = -dyCad / segChord;
+      const ny = sdx / segChord;
+      const signedSag = (arcMid.x - midChord.x) * nx + (arcMid.y - midChord.y) * ny;
+      const sagitta = Math.abs(signedSag);
+      const left = signedSag >= 0;
+
+      shape.lastCoords = { ...pa };
+      const prim = shape.chordArc(sdx, sdyDown, sagitta, left);
+      pushAuxPoint(step.center, pc, 'center');
+      auxLines.push({ from: pc, to: pa, kind: 'radius' });
+      auxLines.push({ from: pc, to: pb, kind: 'radius' });
+      auxCircles.push({ center: pc, radius: prim.radius ?? rAvg, kind: 'construction' });
+      exportedSpecs.push({
+        kind: 'chord_arc',
+        dx: sdx,
+        dyDown: sdyDown,
+        sagitta,
+        left,
+      });
     } else if (step.op === 'emit_quart_arc' && step.from && step.to) {
       const pa = points[step.from];
       const pb = points[step.to];
@@ -1542,16 +2123,11 @@ export function evaluateDeclarativeMethod(
       shape.lastCoords = { ...pa };
       const sdx = pb.x - pa.x;
       const sdyDown = pa.y - pb.y;
-      const left =
-        typeof step.left === 'boolean'
-          ? step.left
-          : typeof step.left === 'string' && step.left in scope
-            ? Boolean(scope[step.left])
-            : true;
+      const left = evalDeclBool(step.left, scope, true);
       const quarter = sdx >= 0 ? (left ? 1 : 3) : left ? 4 : 2;
       const prim = shape.quartArc(sdx, sdyDown, quarter, left);
       if (prim.center) {
-        auxPoints.push({ label: 'O', point: prim.center, kind: 'center' });
+        pushAuxPoint(`O${auxPoints.filter((p) => p.kind === 'center').length + 1}`, prim.center, 'center');
       }
       exportedSpecs.push({
         kind: 'quart_arc',
@@ -1567,15 +2143,10 @@ export function evaluateDeclarativeMethod(
       shape.lastCoords = { ...pa };
       const sdx = pb.x - pa.x;
       const sdyDown = pa.y - pb.y;
-      const left =
-        typeof step.left === 'boolean'
-          ? step.left
-          : typeof step.left === 'string' && step.left in scope
-            ? Boolean(scope[step.left])
-            : true;
+      const left = evalDeclBool(step.left, scope, true);
       const prim = shape.specArc(sdx, sdyDown, left);
       if (prim.center && prim.radius) {
-        auxPoints.push({ label: 'O', point: prim.center, kind: 'center' });
+        pushAuxPoint(`O${auxPoints.filter((p) => p.kind === 'center').length + 1}`, prim.center, 'center');
         auxCircles.push({ center: prim.center, radius: prim.radius, kind: 'construction' });
       }
       exportedSpecs.push({ kind: 'spec_arc', dx: sdx, dyDown: sdyDown, left });
@@ -1594,7 +2165,7 @@ export function evaluateDeclarativeMethod(
   );
   const centers = auxPoints
     .filter((a) => a.kind === 'center')
-    .map((a, idx) => ({ label: `O${idx + 1}`, point: a.point }));
+    .map((a) => ({ label: a.label, point: a.point }));
 
   return {
     valid: true,
@@ -1612,7 +2183,7 @@ export function evaluateDeclarativeMethod(
       computedValues: Object.fromEntries(
         Object.entries(scope).map(([k, v]) => [
           k,
-          typeof v === 'boolean' ? (v ? 'Да' : 'Нет') : v,
+          typeof v === 'boolean' ? (v ? 'Да' : 'Нет') : roundNum(v, 4),
         ])
       ),
     },
@@ -2156,6 +2727,113 @@ export const BUILT_IN_CONSTRUCTION_METHODS: ConstructionMethodSpec[] = [
     admissibilityRules: ['|AB| > 0', 'u₂ − u₁ ≥ 0.14', 'Все три дуги < 180° с невырожденными радиусами'],
     status: 'ready',
     handlerId: 'three_center_compound_arc',
+  },
+  {
+    id: 'skocia_french_treatise',
+    version: '1.0.0',
+    name: 'Скоция (французский трактат, 4 центра)',
+    differentiatingFeature:
+      'Четыре C¹-сопряжённые дуги (TK, KH, HL, Lt) через перпендикуляры и серединный перпендикуляр ZQ',
+    geometricPrinciple:
+      'Классическое построение из французского трактата между горизонталями XT (верх) и mt (низ): центр i первой четверти окружности TK опускается на 1/3 высоты XN, центр O второй дуги KH смещается на iO = 1/3·Ki, дуга KH откладывает долю четверти окружности TK, центр Z откладывается на продолжении HO на OZ = 1/4·OH, отрезок tQ = HZ задаёт хорду ZQ, а пересечение серединного перпендикуляра ZQ с вертикалью tO′ даёт центр O′ и точку сопряжения L на луче O′Z.',
+    semanticTermId: 'skocia',
+    inputParams: [
+      {
+        key: 'khArcFrac',
+        label: 'Доля дуги KH от четверти TK',
+        type: 'number',
+        min: 0.15,
+        max: 0.65,
+        step: 0.05,
+        defaultValue: 0.5,
+        unitKind: 'ratio',
+        description:
+          'По тексту трактата arc KH = 1/2 arc TK (45°); на чертеже допускается уточнение от 1/3 до 1/2',
+      },
+    ],
+    dependentQuantities: [
+      { key: 'r1', label: 'Радиус iT = iK', formula: 'dyDown / 3' },
+      { key: 'r2', label: 'Радиус OK = OH', formula: 'r1 + r1 / 3' },
+      { key: 'r3', label: 'Радиус ZH = ZL = tQ', formula: 'r2 + r2 / 4' },
+    ],
+    declarativeOps: [
+      '1. r1 = dyDown / 3; опустить i от T на r1, K сдвинуть на r1 внутрь.',
+      '2. Сместить центр O от i наружу на r1 / 3; r2 = |OK|.',
+      '3. Повернуть луч OK вокруг O на 90°·khArcFrac → точка H.',
+      '4. Продолжить HO за O на OZ = r2 / 4 → центр Z; r3 = |HZ|.',
+      '5. Отложить от t вверх вертикаль tQ = r3; провести серединный перпендикуляр к ZQ до пересечения с tQ → центр O′.',
+      '6. На продолжении O′Z на расстоянии r3 от Z получить L и провести 4 дуги TK, KH, HL, Lt.',
+    ],
+    declarativeSteps: [
+      { op: 'require', left: 'dyDown', cmp: '>', right: 0.1, reason: 'Точка T должна быть выше точки t' },
+      { op: 'point_start', id: 'T' },
+      { op: 'point_end', id: 't' },
+      { op: 'set_var', var: 'r1', value: 'dyDown / 3' },
+      { op: 'point_offset', from: 'T', dx: 0, dy: '-r1', id: 'i', kind: 'center' },
+      { op: 'point_offset', from: 'i', dx: '-dirX * r1', dy: 0, id: 'K', kind: 'knot' },
+      { op: 'point_offset', from: 'i', dx: 'dirX * r1 / 3', dy: 0, id: 'O', kind: 'center' },
+      { op: 'measure_dist', a: 'O', b: 'K', var: 'r2' },
+      {
+        op: 'point_polar',
+        center: 'O',
+        ref: 'K',
+        angleDeg: 'dirX * 90 * khArcFrac',
+        radius: 'r2',
+        id: 'H',
+        kind: 'knot',
+      },
+      { op: 'point_along', from: 'H', to: 'O', beyond: true, dist: 'r2 / 4', id: 'Z', kind: 'center' },
+      { op: 'measure_dist', a: 'H', b: 'Z', var: 'r3' },
+      { op: 'point_offset', from: 't', dx: 0, dy: 'r3', id: 'Q', kind: 'aux' },
+      {
+        op: 'require',
+        left: 'Z.y - Q.y',
+        cmp: '>',
+        right: 0.05,
+        reason: 'Геометрически O′ должно располагаться выше Q (Z.y > Q.y)',
+      },
+      { op: 'midpoint', a: 'Z', b: 'Q', id: 'M', kind: 'aux' },
+      { op: 'point_normal', from: 'Z', to: 'Q', t: 0.5, offset: 'r3', id: 'M_perp', kind: 'aux' },
+      { op: 'intersect_lines', a1: 'M', a2: 'M_perp', b1: 't', b2: 'Q', id: 'O_prime', kind: 'center' },
+      { op: 'point_along', from: 'O_prime', to: 'Z', beyond: true, dist: 'r3', id: 'L', kind: 'knot' },
+      {
+        op: 'require',
+        left: '(L.x - H.x) * dirX',
+        cmp: '>',
+        right: 0.05,
+        reason: 'Узел L должен смещаться от H в сторону конечной точки t',
+      },
+      {
+        op: 'require',
+        left: 'H.y - L.y',
+        cmp: '>',
+        right: 0.05,
+        reason: 'Узел L должен располагаться ниже узла H',
+      },
+      {
+        op: 'require',
+        left: '(t.x - L.x) * dirX',
+        cmp: '>',
+        right: 0.05,
+        reason: 'Узел L должен предшествовать конечной точке t',
+      },
+      { op: 'aux_line', from: 'Z', to: 'Q', kind: 'construction' },
+      { op: 'aux_line', from: 'M', to: 'O_prime', kind: 'construction' },
+      { op: 'aux_line', from: 't', to: 'O_prime', kind: 'construction' },
+      { op: 'emit_center_arc', center: 'i', from: 'T', to: 'K', direction: 'minor' },
+      { op: 'emit_center_arc', center: 'O', from: 'K', to: 'H', direction: 'minor' },
+      { op: 'emit_center_arc', center: 'Z', from: 'H', to: 'L', direction: 'minor' },
+      { op: 'emit_center_arc', center: 'O_prime', from: 'L', to: 't', direction: 'minor' },
+    ],
+    admissibilityRules: ['dyDown > 0', 'Z.y > Q.y (центр O′ выше Q)', 'Монотонный переход H → L → t без возвратной петли'],
+    documentedDimensions: [
+      { label: 'Xy', value: '1/3 XN' },
+      { label: 'iO', value: '1/3 Ki' },
+      { label: 'arc KH', value: '1/2 arc TK (45°)' },
+      { label: 'OZ', value: '1/4 OH' },
+      { label: 'HZ', value: 'tQ' },
+    ],
+    status: 'ready',
   },
   // Treatise Fig. 9 test cases (Section 10) — preserved transparently without fabricating missing constraints
   {

@@ -601,3 +601,161 @@ test('Session export naming: generates sequential method-based labels and unique
     assert.equal(firstKey in DEFAULT_PARTS_DATASET, false);
   }
 });
+
+test('Declarative compass-and-straightedge engine: French treatise 4-arc Scotie achieves C1 continuity, DXF export, and analyzer match', async () => {
+  const scotia = getMethod('skocia_french_treatise');
+  const start: Point2D = { x: 100, y: 0 };
+  const end: Point2D = { x: 170, y: -90 };
+
+  for (const khArcFrac of [0.5, 1 / 3]) {
+    const ev = evaluateConstructionMethod(scotia, start, end, { khArcFrac });
+    assert.equal(ev.valid, true, `French Scotie failed for khArcFrac=${khArcFrac}: ${ev.reason ?? ''}`);
+    assert.equal(ev.primitives.length, 4);
+    assert.ok(Math.hypot(ev.primitives[0].start.x - start.x, ev.primitives[0].start.y - start.y) < 1e-4);
+    const last = ev.primitives[3];
+    assert.ok(Math.hypot(last.end.x - end.x, last.end.y - end.y) < 1e-4);
+
+    // Every junction (K, H, L) must be C1 tangent-continuous
+    for (const kink of ev.inspector.junctionAnglesDeg) {
+      assert.ok(kink < 0.05, `Expected C1 tangency, got kink ${kink}°`);
+    }
+
+    // Export to parts & compile in DXFBuilder
+    const exported = ev.exportToPartCalls('proportional', 10);
+    assert.equal(exported.parts.length, 4);
+    const builder = new DXFBuilder({
+      ...DEFAULT_PARTS_DATASET,
+      test_french_scotia: {
+        level: 0,
+        section: 'Примитивы',
+        label: 'Французская скоция',
+        args: exported.args,
+        parts: exported.parts,
+      },
+    });
+    const compiled = builder.compileProfile(
+      [
+        {
+          id: 'sc-1',
+          name: 'test_french_scotia',
+          args: { width: ['part', '*', 7], height: ['part', '*', 9] },
+        },
+      ],
+      { partMm: 10, startXParts: 10, close: false }
+    );
+    assert.equal(compiled.allPrimitives.length, 4);
+    assert.ok(Math.hypot(compiled.endPoint.x - end.x, compiled.endPoint.y - end.y) < 1e-2);
+  }
+
+  // Narrow box with 45 deg arc KH must reject backward cusp cleanly, while 30 deg remains valid
+  const narrowEnd: Point2D = { x: 155, y: -90 };
+  const narrowReject = evaluateConstructionMethod(scotia, start, narrowEnd, { khArcFrac: 0.5 });
+  assert.equal(narrowReject.valid, false);
+  const narrowOk = evaluateConstructionMethod(scotia, start, narrowEnd, { khArcFrac: 1 / 3 });
+  assert.equal(narrowOk.valid, true);
+  for (const kink of narrowOk.inspector.junctionAnglesDeg) {
+    assert.ok(kink < 0.05);
+  }
+
+  // Mirrored orientation (dx < 0)
+  const mirrored = evaluateConstructionMethod(scotia, { x: 170, y: 0 }, { x: 100, y: -90 }, {
+    khArcFrac: 0.5,
+  });
+  assert.equal(mirrored.valid, true);
+  assert.equal(mirrored.primitives.length, 4);
+  for (const kink of mirrored.inspector.junctionAnglesDeg) {
+    assert.ok(kink < 0.05);
+  }
+
+  // Invalid upward curve must be rejected cleanly by require guard
+  const invalidUp = evaluateConstructionMethod(scotia, { x: 100, y: -90 }, { x: 170, y: 0 }, {
+    khArcFrac: 0.5,
+  });
+  assert.equal(invalidUp.valid, false);
+
+  // Analyzer recognition test
+  const evDefault = evaluateConstructionMethod(scotia, start, end, { khArcFrac: 0.5 });
+  assert.equal(evDefault.valid, true);
+  const sampled = samplePrimitivesByArcLength(evDefault.primitives, 73);
+  const segCount = 6;
+  const scotiaSpline: SplineNode[] = [];
+  for (let s = 0; s <= segCount; s++) {
+    const idx = Math.round((s / segCount) * (sampled.samples.length - 1));
+    const cur = sampled.samples[idx];
+    const prev = sampled.samples[Math.max(0, idx - Math.round(72 / segCount))];
+    const next = sampled.samples[Math.min(sampled.samples.length - 1, idx + Math.round(72 / segCount))];
+    const hInLen = s === 0 ? 0 : Math.hypot(cur.point.x - prev.point.x, cur.point.y - prev.point.y) / 3;
+    const hOutLen = s === segCount ? 0 : Math.hypot(next.point.x - cur.point.x, next.point.y - cur.point.y) / 3;
+    scotiaSpline.push({
+      id: makeSplineId(`sc-${s}`),
+      anchor: { ...cur.point },
+      handleIn: s === 0 ? null : { x: cur.point.x - cur.tangent.x * hInLen, y: cur.point.y - cur.tangent.y * hInLen },
+      handleOut: s === segCount ? null : { x: cur.point.x + cur.tangent.x * hOutLen, y: cur.point.y + cur.tangent.y * hOutLen },
+      continuity: 'smooth',
+    });
+  }
+  const report = await analyzeSplineAgainstMethods(scotiaSpline, BUILT_IN_CONSTRUCTION_METHODS, {
+    partMm: 10,
+    sampleCount: 90,
+    weights: DEFAULT_ANALYSIS_WEIGHTS,
+  });
+  const match = report.results.find((r) => r.method.id === 'skocia_french_treatise');
+  assert.ok(match, 'Expected skocia_french_treatise in analysis ranking');
+  assert.ok(match.metrics.rmseParts < 0.05, `Expected low RMSE, got ${match.metrics.rmseParts}`);
+});
+
+test('Declarative compass-and-straightedge engine: circle/line intersections, projections, and complex expressions', () => {
+  const customCircleMethod: ConstructionMethodSpec = {
+    id: 'test_euclid_relo_via_circles',
+    version: '1.0.0',
+    name: 'Тестовая дуга через intersect_circles и выражение',
+    differentiatingFeature: 'Равносторонний треугольник через пересечение окружностей',
+    geometricPrinciple: 'Пересечение двух окружностей радиуса chord и проекция середины',
+    inputParams: [],
+    dependentQuantities: [],
+    declarativeOps: ['intersect_circles + emit_center_arc'],
+    declarativeSteps: [
+      { op: 'point_start', id: 'A' },
+      { op: 'point_end', id: 'B' },
+      { op: 'set_var', var: 'rad', value: '(chord * (1 + 1)) / 2' },
+      { op: 'intersect_circles', c1: 'A', r1: 'rad', c2: 'B', r2: 'rad', select: 'left', id: 'C', kind: 'center' },
+      { op: 'project_point', point: 'C', lineA: 'A', lineB: 'B', id: 'M' },
+      { op: 'measure_dist', a: 'C', b: 'M', var: 'triH' },
+      { op: 'require', left: 'abs(triH - (chord * sqrt(3) / 2))', cmp: '<', right: 0.05 },
+      { op: 'emit_center_arc', center: 'C', from: 'A', to: 'B', direction: 'minor' },
+    ],
+    admissibilityRules: ['|AB| > 0'],
+    status: 'ready',
+  };
+
+  const ev = evaluateDeclarativeMethod(customCircleMethod, { x: 100, y: 0 }, { x: 120, y: -40 }, {});
+  assert.equal(ev.valid, true, ev.reason ?? '');
+  assert.equal(ev.primitives.length, 1);
+  assert.ok(Math.abs((ev.primitives[0].radius ?? 0) - Math.hypot(20, 40)) < 1e-3);
+
+  // Test intersect_line_circle
+  const lineCircleMethod: ConstructionMethodSpec = {
+    id: 'test_line_circle_intersection',
+    version: '1.0.0',
+    name: 'Тест пересечения прямой и окружности',
+    differentiatingFeature: 'Точка на луче и окружности',
+    geometricPrinciple: 'Пересечение AB с окружностью радиуса chord/2 вокруг A',
+    inputParams: [],
+    dependentQuantities: [],
+    declarativeOps: ['intersect_line_circle'],
+    declarativeSteps: [
+      { op: 'point_start', id: 'A' },
+      { op: 'point_end', id: 'B' },
+      { op: 'intersect_line_circle', lineA: 'A', lineB: 'B', center: 'A', radius: 'chord * 0.5', select: 'near_B', id: 'M' },
+      { op: 'emit_line', from: 'A', to: 'M' },
+      { op: 'emit_line', from: 'M', to: 'B' },
+    ],
+    admissibilityRules: ['|AB| > 0'],
+    status: 'ready',
+  };
+  const lcEv = evaluateDeclarativeMethod(lineCircleMethod, { x: 0, y: 0 }, { x: 30, y: -40 }, {});
+  assert.equal(lcEv.valid, true);
+  assert.equal(lcEv.primitives.length, 2);
+  assert.ok(Math.hypot(lcEv.primitives[0].end.x - 15, lcEv.primitives[0].end.y - -20) < 1e-4);
+});
+

@@ -194,16 +194,14 @@ export default function PrimitiveBuilder() {
 
   const commitSplineChange = useCallback(
     (updater: (prev: SplineNode[]) => SplineNode[], recordHistory = true) => {
-      setNodesDirect((prev) => {
-        const next = updater(prev);
-        if (recordHistory) {
-          setSplinePast((p) => [...p.slice(-60), prev]);
-          setSplineFuture([]);
-        }
-        return next;
-      });
+      const next = updater(nodes);
+      if (recordHistory) {
+        setSplinePast((p) => [...p.slice(-60), nodes]);
+        setSplineFuture([]);
+      }
+      setNodesDirect(next);
     },
-    [setNodesDirect]
+    [nodes, setNodesDirect]
   );
 
   // Modular & grid settings
@@ -225,6 +223,7 @@ export default function PrimitiveBuilder() {
   const [selectedSegIdx, setSelectedSegIdx] = useState<number | null>(null);
   const [wholeCurveSelected, setWholeCurveSelected] = useState<boolean>(false);
   const [cursorWorld, setCursorWorld] = useState<Point2D | null>(null);
+  const [emptyHintDismissed, setEmptyHintDismissed] = useState<boolean>(false);
 
   // Viewport transform
   const [zoom, setZoom] = useState<number>(4);
@@ -374,28 +373,20 @@ export default function PrimitiveBuilder() {
   );
 
   const handleUndo = useCallback(() => {
-    setSplinePast((past) => {
-      if (past.length === 0) return past;
-      const prev = past[past.length - 1];
-      setNodesDirect((curr) => {
-        setSplineFuture((f) => [curr, ...f]);
-        return prev;
-      });
-      return past.slice(0, -1);
-    });
-  }, [setNodesDirect]);
+    if (splinePast.length === 0) return;
+    const prev = splinePast[splinePast.length - 1];
+    setSplinePast((p) => p.slice(0, -1));
+    setSplineFuture((f) => [nodes, ...f]);
+    setNodesDirect(prev);
+  }, [nodes, setNodesDirect, splinePast]);
 
   const handleRedo = useCallback(() => {
-    setSplineFuture((future) => {
-      if (future.length === 0) return future;
-      const next = future[0];
-      setNodesDirect((curr) => {
-        setSplinePast((p) => [...p, curr]);
-        return next;
-      });
-      return future.slice(1);
-    });
-  }, [setNodesDirect]);
+    if (splineFuture.length === 0) return;
+    const next = splineFuture[0];
+    setSplineFuture((f) => f.slice(1));
+    setSplinePast((p) => [...p, nodes]);
+    setNodesDirect(next);
+  }, [nodes, setNodesDirect, splineFuture]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -734,7 +725,7 @@ export default function PrimitiveBuilder() {
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    const nextZoom = Math.min(40, Math.max(0.4, zoom * factor));
+    const nextZoom = Math.min(60, Math.max(0.25, zoom * factor));
     const worldX = (sx - pan.x) / zoom;
     const worldY = (sy - pan.y) / zoom;
     setZoom(nextZoom);
@@ -743,6 +734,22 @@ export default function PrimitiveBuilder() {
       y: sy - worldY * nextZoom,
     });
   };
+
+  const zoomAtViewportCenter = useCallback(
+    (factor: number) => {
+      const cx = viewportSize.w / 2;
+      const cy = viewportSize.h / 2;
+      const nextZoom = Math.min(60, Math.max(0.25, zoom * factor));
+      const worldX = (cx - pan.x) / zoom;
+      const worldY = (cy - pan.y) / zoom;
+      setZoom(nextZoom);
+      setPan({
+        x: cx - worldX * nextZoom,
+        y: cy - worldY * nextZoom,
+      });
+    },
+    [pan.x, pan.y, viewportSize.h, viewportSize.w, zoom]
+  );
 
   // Grid & Rulers calculations
   const gridConfig = useMemo(
@@ -782,10 +789,10 @@ export default function PrimitiveBuilder() {
       worldRight,
       worldTop,
       worldBottom,
-      minorXs: sampleRange(gridConfig.minorStepMm, worldLeft, worldRight, 240),
-      minorYs: sampleRange(gridConfig.minorStepMm, worldTop, worldBottom, 240),
-      majorXs: sampleRange(gridConfig.majorStepMm, worldLeft, worldRight, 120),
-      majorYs: sampleRange(gridConfig.majorStepMm, worldTop, worldBottom, 120),
+      minorXs: sampleRange(gridConfig.minorStepMm, worldLeft, worldRight, 320),
+      minorYs: sampleRange(gridConfig.minorStepMm, worldTop, worldBottom, 320),
+      majorXs: sampleRange(gridConfig.majorStepMm, worldLeft, worldRight, 160),
+      majorYs: sampleRange(gridConfig.majorStepMm, worldTop, worldBottom, 160),
       superMajorXs: gridConfig.superMajorStepMm
         ? sampleRange(gridConfig.superMajorStepMm, worldLeft, worldRight, 80)
         : [],
@@ -1672,7 +1679,7 @@ export default function PrimitiveBuilder() {
               <button
                 type="button"
                 title="Уменьшить"
-                onClick={() => setZoom((z) => Math.max(0.4, z / 1.2))}
+                onClick={() => zoomAtViewportCenter(1 / 1.2)}
                 className="p-1.5 rounded bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 cursor-pointer"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
@@ -1683,7 +1690,7 @@ export default function PrimitiveBuilder() {
               <button
                 type="button"
                 title="Увеличить"
-                onClick={() => setZoom((z) => Math.min(40, z * 1.2))}
+                onClick={() => zoomAtViewportCenter(1.2)}
                 className="p-1.5 rounded bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 cursor-pointer"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
@@ -1934,68 +1941,92 @@ export default function PrimitiveBuilder() {
                 onWheel={handleWheelZoom}
               >
                 <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-                  {/* Adaptive Coordinate Grid */}
-                  <g strokeWidth={1} vectorEffect="non-scaling-stroke">
-                    {gridBounds.minorXs.map((x) => (
-                      <line
-                        key={`gx-m-${x}`}
-                        x1={x}
-                        y1={gridBounds.worldTop}
-                        x2={x}
-                        y2={gridBounds.worldBottom}
-                        stroke={palette.minor}
-                      />
-                    ))}
-                    {gridBounds.minorYs.map((y) => (
-                      <line
-                        key={`gy-m-${y}`}
-                        x1={gridBounds.worldLeft}
-                        y1={y}
-                        x2={gridBounds.worldRight}
-                        y2={y}
-                        stroke={palette.minor}
-                      />
-                    ))}
-                    {gridBounds.majorXs.map((x) => (
-                      <line
-                        key={`gx-M-${x}`}
-                        x1={x}
-                        y1={gridBounds.worldTop}
-                        x2={x}
-                        y2={gridBounds.worldBottom}
-                        stroke={palette.major}
-                      />
-                    ))}
-                    {gridBounds.majorYs.map((y) => (
-                      <line
-                        key={`gy-M-${y}`}
-                        x1={gridBounds.worldLeft}
-                        y1={y}
-                        x2={gridBounds.worldRight}
-                        y2={y}
-                        stroke={palette.major}
-                      />
-                    ))}
-                    {gridBounds.superMajorXs.map((x) => (
-                      <line
-                        key={`gx-S-${x}`}
-                        x1={x}
-                        y1={gridBounds.worldTop}
-                        x2={x}
-                        y2={gridBounds.worldBottom}
-                        stroke={palette.superMajor}
-                      />
-                    ))}
-                    {gridBounds.superMajorYs.map((y) => (
-                      <line
-                        key={`gy-S-${y}`}
-                        x1={gridBounds.worldLeft}
-                        y1={y}
-                        x2={gridBounds.worldRight}
-                        y2={y}
-                        stroke={palette.superMajor}
-                      />
-                    ))}
+                  {/* Adaptive Vector Coordinate Grid */}
+                  <g shapeRendering="crispEdges">
+                    {gridBounds.minorXs.map((x) => {
+                      if (Math.abs(x) < 1e-5) return null;
+                      return (
+                        <line
+                          key={`gx-m-${x}`}
+                          x1={x}
+                          y1={gridBounds.worldTop}
+                          x2={x}
+                          y2={gridBounds.worldBottom}
+                          stroke={palette.minor}
+                          strokeWidth={0.85 / zoom}
+                        />
+                      );
+                    })}
+                    {gridBounds.minorYs.map((y) => {
+                      if (Math.abs(y) < 1e-5) return null;
+                      return (
+                        <line
+                          key={`gy-m-${y}`}
+                          x1={gridBounds.worldLeft}
+                          y1={y}
+                          x2={gridBounds.worldRight}
+                          y2={y}
+                          stroke={palette.minor}
+                          strokeWidth={0.85 / zoom}
+                        />
+                      );
+                    })}
+                    {gridBounds.majorXs.map((x) => {
+                      if (Math.abs(x) < 1e-5) return null;
+                      return (
+                        <line
+                          key={`gx-M-${x}`}
+                          x1={x}
+                          y1={gridBounds.worldTop}
+                          x2={x}
+                          y2={gridBounds.worldBottom}
+                          stroke={palette.major}
+                          strokeWidth={1.15 / zoom}
+                        />
+                      );
+                    })}
+                    {gridBounds.majorYs.map((y) => {
+                      if (Math.abs(y) < 1e-5) return null;
+                      return (
+                        <line
+                          key={`gy-M-${y}`}
+                          x1={gridBounds.worldLeft}
+                          y1={y}
+                          x2={gridBounds.worldRight}
+                          y2={y}
+                          stroke={palette.major}
+                          strokeWidth={1.15 / zoom}
+                        />
+                      );
+                    })}
+                    {gridBounds.superMajorXs.map((x) => {
+                      if (Math.abs(x) < 1e-5) return null;
+                      return (
+                        <line
+                          key={`gx-S-${x}`}
+                          x1={x}
+                          y1={gridBounds.worldTop}
+                          x2={x}
+                          y2={gridBounds.worldBottom}
+                          stroke={palette.superMajor}
+                          strokeWidth={1.4 / zoom}
+                        />
+                      );
+                    })}
+                    {gridBounds.superMajorYs.map((y) => {
+                      if (Math.abs(y) < 1e-5) return null;
+                      return (
+                        <line
+                          key={`gy-S-${y}`}
+                          x1={gridBounds.worldLeft}
+                          y1={y}
+                          x2={gridBounds.worldRight}
+                          y2={y}
+                          stroke={palette.superMajor}
+                          strokeWidth={1.4 / zoom}
+                        />
+                      );
+                    })}
                   </g>
 
                   {/* Origin Axes X=0 and Y=0 */}
@@ -2006,9 +2037,9 @@ export default function PrimitiveBuilder() {
                     y2={gridBounds.worldBottom}
                     stroke={palette.axis}
                     strokeOpacity={0.55}
-                    strokeDasharray="5 5"
-                    strokeWidth={1.2}
-                    vectorEffect="non-scaling-stroke"
+                    strokeDasharray={`${5 / zoom} ${5 / zoom}`}
+                    strokeWidth={1.2 / zoom}
+                    shapeRendering="crispEdges"
                   />
                   <line
                     x1={gridBounds.worldLeft}
@@ -2017,9 +2048,9 @@ export default function PrimitiveBuilder() {
                     y2={0}
                     stroke={palette.axis}
                     strokeOpacity={0.35}
-                    strokeDasharray="4 6"
-                    strokeWidth={1}
-                    vectorEffect="non-scaling-stroke"
+                    strokeDasharray={`${4 / zoom} ${6 / zoom}`}
+                    strokeWidth={1 / zoom}
+                    shapeRendering="crispEdges"
                   />
 
                   {/* Independent Underlay Image Layer */}
@@ -2063,9 +2094,8 @@ export default function PrimitiveBuilder() {
                             fill="none"
                             stroke="#38BDF8"
                             strokeOpacity={0.25}
-                            strokeDasharray="3 4"
-                            strokeWidth={1}
-                            vectorEffect="non-scaling-stroke"
+                            strokeDasharray={`${3 / zoom} ${4 / zoom}`}
+                            strokeWidth={1 / zoom}
                           />
                         ))}
                         {liveOverlay.evaluation.auxLines.map((l, idx) => (
@@ -2083,9 +2113,8 @@ export default function PrimitiveBuilder() {
                                   : '#94A3B8'
                             }
                             strokeOpacity={0.65}
-                            strokeDasharray="3 3"
-                            strokeWidth={1.1}
-                            vectorEffect="non-scaling-stroke"
+                            strokeDasharray={`${3 / zoom} ${3 / zoom}`}
+                            strokeWidth={1.1 / zoom}
                           />
                         ))}
                         {liveOverlay.evaluation.auxPoints.map((pt, idx) => (
@@ -2202,10 +2231,9 @@ export default function PrimitiveBuilder() {
                             d={prim.svgPath}
                             fill="none"
                             stroke="#10B981"
-                            strokeWidth={2.3}
-                            strokeDasharray="6 3"
+                            strokeWidth={2.3 / zoom}
+                            strokeDasharray={`${6 / zoom} ${3 / zoom}`}
                             strokeLinecap="round"
-                            vectorEffect="non-scaling-stroke"
                           />
                         ))}
                       </g>
@@ -2256,9 +2284,8 @@ export default function PrimitiveBuilder() {
                         }
                         stroke="#F59E0B"
                         strokeOpacity={0.5}
-                        strokeDasharray="4 4"
-                        strokeWidth={1.3}
-                        vectorEffect="non-scaling-stroke"
+                        strokeDasharray={`${4 / zoom} ${4 / zoom}`}
+                        strokeWidth={1.3 / zoom}
                       />
                     )}
 
@@ -2408,15 +2435,25 @@ export default function PrimitiveBuilder() {
               </svg>
 
               {/* Empty Canvas Hint */}
-              {nodes.length === 0 && (
+              {nodes.length === 0 && !emptyHintDismissed && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
-                  <div className="max-w-sm bg-neutral-900/90 text-neutral-100 border border-neutral-700 rounded-lg p-5 text-center space-y-2">
-                    <p className="text-sm font-semibold">
-                      Кликните по холсту, чтобы задать начальную и узловые точки
-                    </p>
-                    <p className="text-xs text-neutral-300 leading-relaxed">
-                      Или загрузите исторический чертёж-подложку / выберите тестовый профиль на верхней панели.
-                    </p>
+                  <div className="pointer-events-auto max-w-sm bg-neutral-900/90 text-neutral-100 border border-neutral-700 rounded-lg p-5 text-center space-y-3 shadow-lg">
+                    <div className="space-y-1.5">
+                      <p className="text-sm font-semibold">
+                        Кликните по холсту, чтобы задать начальную и узловые точки
+                      </p>
+                      <p className="text-xs text-neutral-300 leading-relaxed">
+                        Или загрузите исторический чертёж-подложку / выберите тестовый профиль на верхней панели.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => setEmptyHintDismissed(true)}
+                      className="px-4 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md cursor-pointer transition-colors"
+                    >
+                      Ок
+                    </button>
                   </div>
                 </div>
               )}

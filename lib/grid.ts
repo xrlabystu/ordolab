@@ -12,7 +12,7 @@ export interface GridLevelConfig {
   isAutoCoarsened: boolean;
 }
 
-export function formatGridNum(val: number, decimals = 2): string {
+export function formatGridNum(val: number, decimals = 3): string {
   const rounded = Math.round(val * 1000) / 1000;
   if (Math.abs(rounded) < 1e-6) return '0';
   return Number.isInteger(rounded)
@@ -83,14 +83,14 @@ function getPartsTierLabel(parts: number, moduleParts: 12 | 18): string {
 }
 
 const METRIC_LADDER_MM = [
-  1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,
+  0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,
 ];
 
 function getPartsLadder(moduleParts: 12 | 18): number[] {
   if (moduleParts === 18) {
-    return [0.25, 0.5, 1, 2, 3, 6, 9, 18, 36, 54, 90, 180, 360, 900, 1800];
+    return [0.025, 0.05, 0.125, 0.25, 0.5, 1, 2, 3, 6, 9, 18, 36, 54, 90, 180, 360, 900, 1800];
   }
-  return [0.25, 0.5, 1, 2, 3, 6, 12, 24, 36, 60, 120, 240, 600, 1200];
+  return [0.025, 0.05, 0.125, 0.25, 0.5, 1, 2, 3, 6, 12, 24, 36, 60, 120, 240, 600, 1200];
 }
 
 export function computeGridConfig({

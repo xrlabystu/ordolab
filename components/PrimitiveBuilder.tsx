@@ -18,16 +18,19 @@ import {
   Copy,
   Crosshair,
   Download,
+  Expand,
   Eye,
   EyeOff,
   FilePlus2,
   FileText,
   FolderPlus,
+  Grid3x3,
   Hand,
   Image as ImageIcon,
   Layers,
   Lock,
   Magnet,
+  Maximize2,
   MousePointer,
   PenTool,
   Play,
@@ -36,6 +39,8 @@ import {
   RotateCcw,
   Save,
   Scissors,
+  Settings,
+  Shrink,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -174,34 +179,50 @@ function roundDisplay(n: number, decimals = 2): string {
   return Number.isInteger(r) ? String(r) : r.toFixed(decimals).replace(/\.?0+$/, '');
 }
 
-function getPalette(isDark: boolean) {
-  return isDark
-    ? {
-        bg: '#0A0A0A',
-        minor: 'rgba(255,255,255,0.06)',
-        major: 'rgba(255,255,255,0.14)',
-        superMajor: 'rgba(255,255,255,0.24)',
-        axis: '#EF4444',
-        rulerBg: '#171717',
-        rulerBorder: '#262626',
-        rulerMinor: '#404040',
-        rulerMajor: '#737373',
-        rulerSuper: '#A3A3A3',
-        rulerLabel: '#A3A3A3',
-      }
-    : {
-        bg: '#FFFFFF',
-        minor: 'rgba(15,23,42,0.06)',
-        major: 'rgba(15,23,42,0.14)',
-        superMajor: 'rgba(15,23,42,0.26)',
-        axis: '#DC2626',
-        rulerBg: '#F8FAFC',
-        rulerBorder: '#E2E8F0',
-        rulerMinor: '#CBD5E1',
-        rulerMajor: '#64748B',
-        rulerSuper: '#334155',
-        rulerLabel: '#475569',
-      };
+function lerpHexColor(hexA: string, hexB: string, t: number): string {
+  const clamped = Math.max(0, Math.min(1, t));
+  const parse = (hex: string) => {
+    const h = hex.replace('#', '');
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+    ];
+  };
+  const [r1, g1, b1] = parse(hexA);
+  const [r2, g2, b2] = parse(hexB);
+  const r = Math.round(r1 + (r2 - r1) * clamped);
+  const g = Math.round(g1 + (g2 - g1) * clamped);
+  const b = Math.round(b1 + (b2 - b1) * clamped);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function getGridPalette(isDark: boolean, brightnessPct: number) {
+  const clamped = Math.max(0, Math.min(200, brightnessPct));
+  const opacity = clamped <= 100 ? clamped / 100 : 1;
+  const boost = clamped > 100 ? (clamped - 100) / 100 : 0;
+
+  if (isDark) {
+    return {
+      opacity,
+      minor: lerpHexColor('#171717', '#333333', boost),
+      major: lerpHexColor('#262626', '#525252', boost),
+      superMajor: lerpHexColor('#3A3A3A', '#737373', boost),
+      baseline: lerpHexColor('#525252', '#A3A3A3', boost),
+      label: lerpHexColor('#A3A3A3', '#F5F5F5', boost),
+      labelOpacity: clamped === 0 ? 0 : clamped <= 100 ? Math.max(0.2, opacity) : 1,
+    };
+  }
+
+  return {
+    opacity,
+    minor: lerpHexColor('#EEF2F6', '#CBD5E1', boost),
+    major: lerpHexColor('#CBD5E1', '#94A3B8', boost),
+    superMajor: lerpHexColor('#94A3B8', '#475569', boost),
+    baseline: lerpHexColor('#94A3B8', '#334155', boost),
+    label: lerpHexColor('#64748B', '#1E293B', boost),
+    labelOpacity: clamped === 0 ? 0 : clamped <= 100 ? Math.max(0.25, opacity) : 1,
+  };
 }
 
 function BlurCommitNumberInput({
@@ -351,6 +372,18 @@ export default function PrimitiveBuilder() {
     dataset,
     setDataset,
     setCollapsedSections,
+    viewportTheme,
+    setViewportTheme,
+    gridUnit,
+    setGridUnit,
+    gridStepMode,
+    setGridStepMode,
+    gridCustomStep,
+    setGridCustomStep,
+    gridBrightness,
+    setGridBrightness,
+    showRulers,
+    setShowRulers,
     customConstructionMethods,
     setCustomConstructionMethods,
     primitiveSplineNodes,
@@ -360,6 +393,13 @@ export default function PrimitiveBuilder() {
     primitiveReport,
     setPrimitiveReport,
   } = useCadSession();
+
+  const unitMode = gridUnit;
+  const isDarkCanvas = viewportTheme === 'dark';
+  const setIsDarkCanvas = useCallback(
+    (dark: boolean) => setViewportTheme(dark ? 'dark' : 'light'),
+    [setViewportTheme]
+  );
 
   // Initialize default preset on first visit if spline is completely empty
   const [splinePast, setSplinePast] = useState<SplineNode[][]>([]);
@@ -383,15 +423,12 @@ export default function PrimitiveBuilder() {
   // Modular & grid settings
   const [partMm, setPartMm] = useState<number>(10);
   const [moduleParts, setModuleParts] = useState<12 | 18>(12);
-  const [unitMode, setUnitMode] = useState<GridUnit>('parts');
   const [snapStepParts, setSnapStepParts] = useState<number>(0.5);
   const [snapBoundaries, setSnapBoundaries] = useState<boolean>(true);
   const [snapIntermediate, setSnapIntermediate] = useState<boolean>(false);
-  const [showRulers, setShowRulers] = useState<boolean>(true);
   const [showTangents, setShowTangents] = useState<boolean>(true);
   const [showLengths, setShowLengths] = useState<boolean>(true);
   const [showPointOrder, setShowPointOrder] = useState<boolean>(true);
-  const [isDarkCanvas, setIsDarkCanvas] = useState<boolean>(true);
 
   // Editor state
   const [toolMode, setToolMode] = useState<EditorToolMode>('draw');
@@ -405,6 +442,8 @@ export default function PrimitiveBuilder() {
   const [pivotSelected, setPivotSelected] = useState<boolean>(false);
   const [ctrlPressed, setCtrlPressed] = useState<boolean>(false);
   const [isDraggingCanvas, setIsDraggingCanvas] = useState<boolean>(false);
+  const [isCanvasFullscreen, setIsCanvasFullscreen] = useState<boolean>(false);
+  const [canvasSettingsOpen, setCanvasSettingsOpen] = useState<boolean>(false);
 
   // Viewport transform
   const [zoom, setZoom] = useState<number>(4);
@@ -465,6 +504,7 @@ export default function PrimitiveBuilder() {
   const [showPromptHistory, setShowPromptHistory] = useState<boolean>(false);
 
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasSettingsRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragAction | null>(null);
   const analysisAbortRef = useRef<AbortController | null>(null);
   const underlayInputRef = useRef<HTMLInputElement | null>(null);
@@ -530,7 +570,24 @@ export default function PrimitiveBuilder() {
     [partMm, snapStepParts, unitMode]
   );
 
-  // Grid & Rulers configuration
+  const handleGridUnitChange = useCallback(
+    (nextUnit: GridUnit) => {
+      if (nextUnit === gridUnit) return;
+      setGridUnit(nextUnit);
+      if (nextUnit === 'mm') {
+        setGridCustomStep((prev) =>
+          Math.max(0.5, Number((prev * partMm).toFixed(2))) || 10
+        );
+      } else {
+        setGridCustomStep((prev) =>
+          Math.max(0.1, Number((prev / partMm).toFixed(3))) || 1
+        );
+      }
+    },
+    [gridUnit, partMm, setGridCustomStep, setGridUnit]
+  );
+
+  // Grid & Rulers configuration (matches Чертеж LOD & manual step)
   const gridConfig = useMemo(
     () =>
       computeGridConfig({
@@ -538,10 +595,10 @@ export default function PrimitiveBuilder() {
         partMm,
         moduleParts,
         gridUnit: unitMode,
-        gridStepMode: 'auto',
-        manualStep: 1,
+        gridStepMode,
+        manualStep: gridCustomStep,
       }),
-    [moduleParts, partMm, unitMode, zoom]
+    [gridCustomStep, gridStepMode, moduleParts, partMm, unitMode, zoom]
   );
 
   const fitCurveToCanvas = useCallback(
@@ -711,6 +768,10 @@ export default function PrimitiveBuilder() {
         e.preventDefault();
         handleRedo();
       } else if (e.key === 'Escape') {
+        if (canvasSettingsOpen) {
+          setCanvasSettingsOpen(false);
+          return;
+        }
         if (placingUnderlayPivot) {
           setPlacingUnderlayPivot(false);
           return;
@@ -723,6 +784,10 @@ export default function PrimitiveBuilder() {
           setSelectedSegIdx(null);
           setWholeCurveSelected(false);
           setPivotSelected(false);
+          return;
+        }
+        if (isCanvasFullscreen) {
+          setIsCanvasFullscreen(false);
           return;
         }
         setSelectedNodeIdx(null);
@@ -763,9 +828,11 @@ export default function PrimitiveBuilder() {
       window.removeEventListener('blur', onWindowBlur);
     };
   }, [
+    canvasSettingsOpen,
     commitSplineChange,
     handleRedo,
     handleUndo,
+    isCanvasFullscreen,
     nodes,
     pivotSelected,
     placingUnderlayPivot,
@@ -1332,6 +1399,22 @@ export default function PrimitiveBuilder() {
     }
   };
 
+  useEffect(() => {
+    if (!canvasSettingsOpen) return;
+    const handlePointerDownOutside = (e: PointerEvent) => {
+      if (
+        canvasSettingsRef.current &&
+        !canvasSettingsRef.current.contains(e.target as Node)
+      ) {
+        setCanvasSettingsOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDownOutside);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDownOutside);
+    };
+  }, [canvasSettingsOpen]);
+
   const handleWheelZoom = (e: React.WheelEvent<SVGSVGElement>) => {
     e.preventDefault();
     const el = canvasWrapRef.current;
@@ -1340,7 +1423,7 @@ export default function PrimitiveBuilder() {
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    const nextZoom = Math.min(60, Math.max(0.25, zoom * factor));
+    const nextZoom = Math.min(60, Math.max(0.01, zoom * factor));
     const worldX = (sx - pan.x) / zoom;
     const worldY = (sy - pan.y) / zoom;
     setZoom(nextZoom);
@@ -1354,7 +1437,7 @@ export default function PrimitiveBuilder() {
     (factor: number) => {
       const cx = viewportSize.w / 2;
       const cy = viewportSize.h / 2;
-      const nextZoom = Math.min(60, Math.max(0.25, zoom * factor));
+      const nextZoom = Math.min(60, Math.max(0.01, zoom * factor));
       const worldX = (cx - pan.x) / zoom;
       const worldY = (cy - pan.y) / zoom;
       setZoom(nextZoom);
@@ -1366,14 +1449,14 @@ export default function PrimitiveBuilder() {
     [pan.x, pan.y, viewportSize.h, viewportSize.w, zoom]
   );
 
-  // Grid & Rulers bounds
+  // Grid & Rulers bounds (identical LOD sampling & padding to Чертеж)
   const gridBounds = useMemo(() => {
     const w = viewportSize.w;
     const h = viewportSize.h;
-    const worldLeft = -pan.x / zoom - 100 / zoom;
-    const worldRight = (w - pan.x) / zoom + 100 / zoom;
-    const worldTop = -pan.y / zoom - 100 / zoom;
-    const worldBottom = (h - pan.y) / zoom + 100 / zoom;
+    const worldLeft = -pan.x / zoom - 120 / zoom;
+    const worldRight = (w - pan.x) / zoom + 120 / zoom;
+    const worldTop = -pan.y / zoom - 120 / zoom;
+    const worldBottom = (h - pan.y) / zoom + 120 / zoom;
 
     const sampleRange = (step: number, minVal: number, maxVal: number, maxCount: number) => {
       if (!(step > 0) || !Number.isFinite(step)) return [] as number[];
@@ -1391,10 +1474,10 @@ export default function PrimitiveBuilder() {
       worldRight,
       worldTop,
       worldBottom,
-      minorXs: sampleRange(gridConfig.minorStepMm, worldLeft, worldRight, 320),
-      minorYs: sampleRange(gridConfig.minorStepMm, worldTop, worldBottom, 320),
-      majorXs: sampleRange(gridConfig.majorStepMm, worldLeft, worldRight, 160),
-      majorYs: sampleRange(gridConfig.majorStepMm, worldTop, worldBottom, 160),
+      minorXs: sampleRange(gridConfig.minorStepMm, worldLeft, worldRight, 260),
+      minorYs: sampleRange(gridConfig.minorStepMm, worldTop, worldBottom, 260),
+      majorXs: sampleRange(gridConfig.majorStepMm, worldLeft, worldRight, 140),
+      majorYs: sampleRange(gridConfig.majorStepMm, worldTop, worldBottom, 140),
       superMajorXs: gridConfig.superMajorStepMm
         ? sampleRange(gridConfig.superMajorStepMm, worldLeft, worldRight, 80)
         : [],
@@ -1404,7 +1487,25 @@ export default function PrimitiveBuilder() {
     };
   }, [gridConfig, pan.x, pan.y, viewportSize.h, viewportSize.w, zoom]);
 
-  const palette = getPalette(isDarkCanvas);
+  const gridPalette = useMemo(
+    () => getGridPalette(isDarkCanvas, gridBrightness),
+    [isDarkCanvas, gridBrightness]
+  );
+  const rulerColors = isDarkCanvas
+    ? {
+        minor: '#404040',
+        major: '#737373',
+        superMajor: '#A3A3A3',
+        label: '#A3A3A3',
+        zero: '#EF4444',
+      }
+    : {
+        minor: '#CBD5E1',
+        major: '#64748B',
+        superMajor: '#334155',
+        label: '#475569',
+        zero: '#DC2626',
+      };
   const majorStepPx = gridConfig.majorStepMm * zoom;
   const hrMajorLabelStride = majorStepPx < 22 ? 5 : majorStepPx < 44 ? 2 : 1;
   const vrMajorLabelStride = majorStepPx < 14 ? 5 : majorStepPx < 24 ? 2 : 1;
@@ -2114,7 +2215,7 @@ export default function PrimitiveBuilder() {
                 </span>
                 <select
                   value={unitMode}
-                  onChange={(e) => setUnitMode(e.target.value as GridUnit)}
+                  onChange={(e) => handleGridUnitChange(e.target.value as GridUnit)}
                   className="w-full px-2 py-1.5 text-xs bg-slate-50 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded"
                 >
                   <option value="parts">Парты (п.)</option>
@@ -2608,7 +2709,13 @@ export default function PrimitiveBuilder() {
         </aside>
 
         {/* CENTER WORKSPACE: Interactive Canvas + Rulers */}
-        <section className="flex-1 min-w-0 min-h-[420px] flex flex-col bg-neutral-950">
+        <section
+          className={
+            isCanvasFullscreen
+              ? 'fixed inset-0 z-40 flex flex-col bg-white dark:bg-neutral-950 min-w-0'
+              : 'flex-1 min-w-0 min-h-[420px] flex flex-col bg-neutral-950'
+          }
+        >
           {/* Canvas Toolbar */}
           <div className="shrink-0 px-3 py-1.5 bg-white dark:bg-neutral-900 border-b border-slate-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-1.5">
@@ -2722,32 +2829,36 @@ export default function PrimitiveBuilder() {
           {/* Grid + Rulers + SVG Canvas */}
           <div
             className={`flex-1 min-h-0 overflow-hidden ${
-              showRulers ? 'grid grid-cols-[84px_1fr] grid-rows-[32px_1fr]' : 'relative flex'
-            }`}
-            style={{ backgroundColor: palette.bg }}
+              showRulers ? 'grid grid-cols-[84px_1fr] grid-rows-[32px_1fr]' : 'relative flex flex-col'
+            } ${isDarkCanvas ? 'bg-neutral-950' : 'bg-slate-50'}`}
           >
             {showRulers && (
-              <div
-                className="flex items-center justify-center border-r border-b text-[10px] font-mono font-semibold uppercase select-none"
-                style={{
-                  backgroundColor: palette.rulerBg,
-                  borderColor: palette.rulerBorder,
-                  color: palette.rulerLabel,
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleGridUnitChange(unitMode === 'parts' ? 'mm' : 'parts');
                 }}
+                title="Единицы линейки и сетки (нажмите, чтобы переключить п. / мм)"
+                className={`h-[32px] w-[84px] border-r border-b flex items-center justify-center text-[11px] font-mono font-semibold cursor-pointer transition-colors select-none ${
+                  isDarkCanvas
+                    ? 'bg-neutral-900 border-neutral-800 text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800'
+                    : 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                }`}
               >
-                {unitMode === 'parts' ? 'п / м' : 'мм'}
-              </div>
+                {unitMode === 'mm' ? 'мм' : `${moduleParts} п./м`}
+              </button>
             )}
 
             {/* Horizontal Ruler */}
             {showRulers && (
               <div
                 aria-label="Горизонтальная линейка"
-                className="relative overflow-hidden border-b select-none"
-                style={{
-                  backgroundColor: palette.rulerBg,
-                  borderColor: palette.rulerBorder,
-                }}
+                className={`h-[32px] relative overflow-hidden border-b select-none ${
+                  isDarkCanvas
+                    ? 'bg-neutral-900 border-neutral-800'
+                    : 'bg-white border-slate-200'
+                }`}
               >
                 <svg className="w-full h-full block" aria-hidden="true">
                   {curveRulerBounds && (() => {
@@ -2800,42 +2911,43 @@ export default function PrimitiveBuilder() {
                   })()}
                   {gridBounds.minorXs.map((wx) => {
                     const sx = wx * zoom + pan.x;
-                    if (sx < -4 || sx > viewportSize.w + 4) return null;
+                    if (sx < -2 || sx > viewportSize.w + 2) return null;
                     return (
                       <line
                         key={`hr-m-${wx}`}
                         x1={sx}
-                        y1={25}
+                        y1={26}
                         x2={sx}
                         y2={32}
-                        stroke={palette.rulerMinor}
+                        stroke={rulerColors.minor}
                         strokeWidth={1}
                       />
                     );
                   })}
                   {gridBounds.majorXs.map((wx) => {
+                    if (Math.abs(wx) < 1e-5) return null;
                     const sx = wx * zoom + pan.x;
-                    if (sx < -20 || sx > viewportSize.w + 20) return null;
+                    if (sx < -60 || sx > viewportSize.w + 60) return null;
                     const stepIndex = Math.round(wx / gridConfig.majorStepMm);
-                    const showLabel =
-                      Math.abs(wx) < 1e-6 || stepIndex % hrMajorLabelStride === 0;
+                    const showLabel = stepIndex % hrMajorLabelStride === 0;
                     return (
                       <g key={`hr-M-${wx}`}>
                         <line
                           x1={sx}
-                          y1={Math.abs(wx) < 1e-6 ? 0 : 14}
+                          y1={20}
                           x2={sx}
                           y2={32}
-                          stroke={Math.abs(wx) < 1e-6 ? palette.axis : palette.rulerMajor}
-                          strokeWidth={Math.abs(wx) < 1e-6 ? 1.4 : 1}
+                          stroke={rulerColors.major}
+                          strokeWidth={1}
                         />
                         {showLabel && (
                           <text
-                            x={sx + 3}
-                            y={13}
-                            fill={Math.abs(wx) < 1e-6 ? palette.axis : palette.rulerLabel}
+                            x={sx + 4}
+                            y={11}
+                            fill={rulerColors.label}
                             fontSize={10}
-                            fontFamily="var(--font-mono), monospace"
+                            fontFamily="monospace"
+                            dominantBaseline="central"
                           >
                             {formatGridAxisLabel(
                               wx,
@@ -2849,6 +2961,45 @@ export default function PrimitiveBuilder() {
                       </g>
                     );
                   })}
+                  {gridBounds.superMajorXs.map((wx) => {
+                    if (Math.abs(wx) < 1e-5) return null;
+                    const sx = wx * zoom + pan.x;
+                    if (sx < -2 || sx > viewportSize.w + 2) return null;
+                    return (
+                      <line
+                        key={`hr-S-${wx}`}
+                        x1={sx}
+                        y1={15}
+                        x2={sx}
+                        y2={32}
+                        stroke={rulerColors.superMajor}
+                        strokeWidth={1.25}
+                      />
+                    );
+                  })}
+                  {pan.x >= -30 && pan.x <= viewportSize.w + 30 && (
+                    <g>
+                      <line
+                        x1={pan.x}
+                        y1={12}
+                        x2={pan.x}
+                        y2={32}
+                        stroke={rulerColors.zero}
+                        strokeWidth={1.5}
+                      />
+                      <text
+                        x={pan.x + 4}
+                        y={11}
+                        fill={rulerColors.zero}
+                        fontSize={10}
+                        fontWeight={700}
+                        fontFamily="monospace"
+                        dominantBaseline="central"
+                      >
+                        0
+                      </text>
+                    </g>
+                  )}
                 </svg>
 
                 {/* Curve Width Readout */}
@@ -2885,11 +3036,11 @@ export default function PrimitiveBuilder() {
             {showRulers && (
               <div
                 aria-label="Вертикальная линейка"
-                className="relative overflow-hidden border-r select-none"
-                style={{
-                  backgroundColor: palette.rulerBg,
-                  borderColor: palette.rulerBorder,
-                }}
+                className={`w-[84px] relative overflow-hidden border-r select-none ${
+                  isDarkCanvas
+                    ? 'bg-neutral-900 border-neutral-800'
+                    : 'bg-white border-slate-200'
+                }`}
               >
                 <svg className="w-full h-full block" aria-hidden="true">
                   {curveRulerBounds && (() => {
@@ -2942,44 +3093,45 @@ export default function PrimitiveBuilder() {
                   })()}
                   {gridBounds.minorYs.map((wySvg) => {
                     const sy = wySvg * zoom + pan.y;
-                    if (sy < -4 || sy > viewportSize.h + 4) return null;
+                    if (sy < -2 || sy > viewportSize.h + 2) return null;
                     return (
                       <line
                         key={`vr-m-${wySvg}`}
-                        x1={77}
+                        x1={78}
                         y1={sy}
                         x2={84}
                         y2={sy}
-                        stroke={palette.rulerMinor}
+                        stroke={rulerColors.minor}
                         strokeWidth={1}
                       />
                     );
                   })}
                   {gridBounds.majorYs.map((wySvg) => {
+                    if (Math.abs(wySvg) < 1e-5) return null;
                     const sy = wySvg * zoom + pan.y;
-                    if (sy < -20 || sy > viewportSize.h + 20) return null;
+                    if (sy < -60 || sy > viewportSize.h + 60) return null;
                     const stepIndex = Math.round(wySvg / gridConfig.majorStepMm);
-                    const showLabel =
-                      Math.abs(wySvg) < 1e-6 || stepIndex % vrMajorLabelStride === 0;
+                    const showLabel = stepIndex % vrMajorLabelStride === 0;
                     const cadY = -wySvg;
                     return (
                       <g key={`vr-M-${wySvg}`}>
                         <line
-                          x1={Math.abs(wySvg) < 1e-6 ? 0 : 66}
+                          x1={72}
                           y1={sy}
                           x2={84}
                           y2={sy}
-                          stroke={Math.abs(wySvg) < 1e-6 ? palette.axis : palette.rulerMajor}
-                          strokeWidth={Math.abs(wySvg) < 1e-6 ? 1.4 : 1}
+                          stroke={rulerColors.major}
+                          strokeWidth={1}
                         />
                         {showLabel && (
                           <text
-                            x={62}
-                            y={sy + 3.5}
+                            x={67}
+                            y={sy}
                             textAnchor="end"
-                            fill={Math.abs(wySvg) < 1e-6 ? palette.axis : palette.rulerLabel}
+                            dominantBaseline="central"
+                            fill={rulerColors.label}
                             fontSize={10}
-                            fontFamily="var(--font-mono), monospace"
+                            fontFamily="monospace"
                           >
                             {formatGridAxisLabel(
                               cadY,
@@ -2993,6 +3145,46 @@ export default function PrimitiveBuilder() {
                       </g>
                     );
                   })}
+                  {gridBounds.superMajorYs.map((wySvg) => {
+                    if (Math.abs(wySvg) < 1e-5) return null;
+                    const sy = wySvg * zoom + pan.y;
+                    if (sy < -2 || sy > viewportSize.h + 2) return null;
+                    return (
+                      <line
+                        key={`vr-S-${wySvg}`}
+                        x1={68}
+                        y1={sy}
+                        x2={84}
+                        y2={sy}
+                        stroke={rulerColors.superMajor}
+                        strokeWidth={1.25}
+                      />
+                    );
+                  })}
+                  {pan.y >= -30 && pan.y <= viewportSize.h + 30 && (
+                    <g>
+                      <line
+                        x1={70}
+                        y1={pan.y}
+                        x2={84}
+                        y2={pan.y}
+                        stroke={rulerColors.zero}
+                        strokeWidth={1.5}
+                      />
+                      <text
+                        x={67}
+                        y={pan.y}
+                        fill={rulerColors.zero}
+                        fontSize={10}
+                        fontWeight={700}
+                        fontFamily="monospace"
+                        textAnchor="end"
+                        dominantBaseline="central"
+                      >
+                        0
+                      </text>
+                    </g>
+                  )}
                 </svg>
 
                 {/* Curve Height Readout */}
@@ -3050,9 +3242,9 @@ export default function PrimitiveBuilder() {
                 onWheel={handleWheelZoom}
               >
                 <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-                  {/* Adaptive Vector Coordinate Grid */}
-                  <g shapeRendering="crispEdges">
-                    {gridBounds.minorXs.map((x) => {
+                  {/* Minor Coordinate Grid */}
+                  {gridPalette.opacity > 0 &&
+                    gridBounds.minorXs.map((x) => {
                       if (Math.abs(x) < 1e-5) return null;
                       return (
                         <line
@@ -3061,12 +3253,14 @@ export default function PrimitiveBuilder() {
                           y1={gridBounds.worldTop}
                           x2={x}
                           y2={gridBounds.worldBottom}
-                          stroke={palette.minor}
+                          stroke={gridPalette.minor}
+                          strokeOpacity={gridPalette.opacity}
                           strokeWidth={0.85 / zoom}
                         />
                       );
                     })}
-                    {gridBounds.minorYs.map((y) => {
+                  {gridPalette.opacity > 0 &&
+                    gridBounds.minorYs.map((y) => {
                       if (Math.abs(y) < 1e-5) return null;
                       return (
                         <line
@@ -3075,12 +3269,16 @@ export default function PrimitiveBuilder() {
                           y1={y}
                           x2={gridBounds.worldRight}
                           y2={y}
-                          stroke={palette.minor}
+                          stroke={gridPalette.minor}
+                          strokeOpacity={gridPalette.opacity}
                           strokeWidth={0.85 / zoom}
                         />
                       );
                     })}
-                    {gridBounds.majorXs.map((x) => {
+
+                  {/* Major Coordinate Grid (дм / м / 12-18 парт / модули) */}
+                  {gridPalette.opacity > 0 &&
+                    gridBounds.majorXs.map((x) => {
                       if (Math.abs(x) < 1e-5) return null;
                       return (
                         <line
@@ -3089,12 +3287,14 @@ export default function PrimitiveBuilder() {
                           y1={gridBounds.worldTop}
                           x2={x}
                           y2={gridBounds.worldBottom}
-                          stroke={palette.major}
+                          stroke={gridPalette.major}
+                          strokeOpacity={gridPalette.opacity}
                           strokeWidth={1.15 / zoom}
                         />
                       );
                     })}
-                    {gridBounds.majorYs.map((y) => {
+                  {gridPalette.opacity > 0 &&
+                    gridBounds.majorYs.map((y) => {
                       if (Math.abs(y) < 1e-5) return null;
                       return (
                         <line
@@ -3103,12 +3303,16 @@ export default function PrimitiveBuilder() {
                           y1={y}
                           x2={gridBounds.worldRight}
                           y2={y}
-                          stroke={palette.major}
+                          stroke={gridPalette.major}
+                          strokeOpacity={gridPalette.opacity}
                           strokeWidth={1.15 / zoom}
                         />
                       );
                     })}
-                    {gridBounds.superMajorXs.map((x) => {
+
+                  {/* Super-Major Structural Landmarks (1 дм / 1 м / 1 модуль) */}
+                  {gridPalette.opacity > 0 &&
+                    gridBounds.superMajorXs.map((x) => {
                       if (Math.abs(x) < 1e-5) return null;
                       return (
                         <line
@@ -3117,12 +3321,14 @@ export default function PrimitiveBuilder() {
                           y1={gridBounds.worldTop}
                           x2={x}
                           y2={gridBounds.worldBottom}
-                          stroke={palette.superMajor}
+                          stroke={gridPalette.superMajor}
+                          strokeOpacity={gridPalette.opacity}
                           strokeWidth={1.4 / zoom}
                         />
                       );
                     })}
-                    {gridBounds.superMajorYs.map((y) => {
+                  {gridPalette.opacity > 0 &&
+                    gridBounds.superMajorYs.map((y) => {
                       if (Math.abs(y) < 1e-5) return null;
                       return (
                         <line
@@ -3131,36 +3337,89 @@ export default function PrimitiveBuilder() {
                           y1={y}
                           x2={gridBounds.worldRight}
                           y2={y}
-                          stroke={palette.superMajor}
+                          stroke={gridPalette.superMajor}
+                          strokeOpacity={gridPalette.opacity}
                           strokeWidth={1.4 / zoom}
                         />
                       );
                     })}
-                  </g>
 
-                  {/* Origin Axes X=0 and Y=0 */}
-                  <line
-                    x1={0}
-                    y1={gridBounds.worldTop}
-                    x2={0}
-                    y2={gridBounds.worldBottom}
-                    stroke={palette.axis}
-                    strokeOpacity={0.55}
-                    strokeDasharray={`${5 / zoom} ${5 / zoom}`}
-                    strokeWidth={1.2 / zoom}
-                    shapeRendering="crispEdges"
-                  />
+                  {/* Baseline Y = 0 */}
                   <line
                     x1={gridBounds.worldLeft}
                     y1={0}
                     x2={gridBounds.worldRight}
                     y2={0}
-                    stroke={palette.axis}
-                    strokeOpacity={0.35}
-                    strokeDasharray={`${4 / zoom} ${6 / zoom}`}
-                    strokeWidth={1 / zoom}
-                    shapeRendering="crispEdges"
+                    stroke={gridPalette.baseline}
+                    strokeOpacity={Math.max(0.35, gridPalette.opacity)}
+                    strokeWidth={1.25 / zoom}
                   />
+
+                  {/* Column Axis X = 0 */}
+                  <line
+                    x1={0}
+                    y1={gridBounds.worldTop}
+                    x2={0}
+                    y2={gridBounds.worldBottom}
+                    stroke={isDarkCanvas ? '#EF4444' : '#DC2626'}
+                    strokeWidth={1.5 / zoom}
+                    strokeDasharray={`${8 / zoom} ${4 / zoom}`}
+                  />
+
+                  {/* Grid labels along X and Y in selected unit & LOD */}
+                  {gridPalette.labelOpacity > 0 &&
+                    gridBounds.majorXs
+                      .filter((_, idx) =>
+                        gridConfig.majorStepMm * zoom < 48 ? idx % 2 === 0 : true
+                      )
+                      .map((gx) => (
+                        <text
+                          key={`tx-${gx}`}
+                          x={gx + 3 / zoom}
+                          y={-5 / zoom}
+                          fill={gridPalette.label}
+                          fillOpacity={gridPalette.labelOpacity}
+                          fontSize={10 / zoom}
+                          fontFamily="monospace"
+                          style={{ pointerEvents: 'none' }}
+                        >
+                          {formatGridAxisLabel(
+                            gx,
+                            gridConfig.majorStepMm,
+                            unitMode,
+                            partMm,
+                            moduleParts
+                          )}
+                        </text>
+                      ))}
+
+                  {gridPalette.labelOpacity > 0 &&
+                    gridBounds.majorYs
+                      .filter((gy) => Math.abs(gy) > 1e-5)
+                      .filter((_, idx) =>
+                        gridConfig.majorStepMm * zoom < 32 ? idx % 2 === 0 : true
+                      )
+                      .map((gy) => (
+                        <text
+                          key={`ty-${gy}`}
+                          x={-6 / zoom}
+                          y={gy + 3 / zoom}
+                          textAnchor="end"
+                          fill={gridPalette.label}
+                          fillOpacity={gridPalette.labelOpacity}
+                          fontSize={10 / zoom}
+                          fontFamily="monospace"
+                          style={{ pointerEvents: 'none' }}
+                        >
+                          {formatGridAxisLabel(
+                            -gy,
+                            gridConfig.majorStepMm,
+                            unitMode,
+                            partMm,
+                            moduleParts
+                          )}
+                        </text>
+                      ))}
 
                   {/* Independent Underlay Image Layer */}
                   {primitiveUnderlay && primitiveUnderlay.visible && (
@@ -3944,9 +4203,320 @@ export default function PrimitiveBuilder() {
                 </g>
               </svg>
 
+              {/* Axis & Grid Legend */}
+              <div className="absolute top-3 left-3 z-10 flex flex-col gap-1.5 pointer-events-none">
+                <div
+                  className={`px-2.5 py-1 rounded text-[11px] font-mono tabular-nums ${
+                    isDarkCanvas
+                      ? 'bg-neutral-900/90 text-neutral-300 border border-neutral-800'
+                      : 'bg-white/90 text-slate-700 border border-slate-200'
+                  }`}
+                >
+                  Ось X = 0 · Сетка: {gridConfig.minorStepDisplay} / осн. {gridConfig.majorStepDisplay}
+                </div>
+              </div>
+
+              {/* Canvas Grid Settings ("Настройки") Button & Popover */}
+              <div
+                ref={canvasSettingsRef}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute top-3 right-3 z-20 flex flex-col items-end"
+              >
+                <button
+                  type="button"
+                  onClick={() => setCanvasSettingsOpen((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    canvasSettingsOpen
+                      ? 'bg-amber-500 text-neutral-950 border-amber-500 font-semibold'
+                      : isDarkCanvas
+                        ? 'bg-neutral-900/95 border-neutral-700 text-neutral-200 hover:bg-neutral-800'
+                        : 'bg-white/95 border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>Настройки</span>
+                </button>
+
+                {canvasSettingsOpen && (
+                  <div
+                    className={`mt-2 w-[320px] sm:w-[350px] rounded-lg border p-3.5 shadow-xl space-y-3.5 text-xs ${
+                      isDarkCanvas
+                        ? 'bg-neutral-900/95 border-neutral-700 text-neutral-200'
+                        : 'bg-white/95 border-slate-200 text-slate-800'
+                    }`}
+                  >
+                    <div
+                      className={`flex items-center justify-between border-b pb-2 ${
+                        isDarkCanvas ? 'border-neutral-800' : 'border-slate-200'
+                      }`}
+                    >
+                      <span className="font-semibold flex items-center gap-1.5">
+                        <Grid3x3 className="w-3.5 h-3.5 text-amber-500" />
+                        <span>Настройки сетки чертежа</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCanvasSettingsOpen(false)}
+                        aria-label="Закрыть настройки"
+                        className="p-1 rounded hover:bg-neutral-500/20 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Grid Units */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
+                        Единицы сетки
+                      </span>
+                      <div
+                        className={`flex p-0.5 rounded-md ${
+                          isDarkCanvas ? 'bg-neutral-800' : 'bg-slate-100'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleGridUnitChange('parts')}
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                            unitMode === 'parts'
+                              ? isDarkCanvas
+                                ? 'bg-neutral-700 text-neutral-50'
+                                : 'bg-white text-slate-900 shadow-xs'
+                              : isDarkCanvas
+                                ? 'text-neutral-400 hover:text-neutral-200'
+                                : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Парты
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleGridUnitChange('mm')}
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                            unitMode === 'mm'
+                              ? isDarkCanvas
+                                ? 'bg-neutral-700 text-neutral-50'
+                                : 'bg-white text-slate-900 shadow-xs'
+                              : isDarkCanvas
+                                ? 'text-neutral-400 hover:text-neutral-200'
+                                : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          мм
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Rulers Toggle ("Линейки") */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
+                        Линейки
+                      </span>
+                      <div
+                        className={`flex p-0.5 rounded-md ${
+                          isDarkCanvas ? 'bg-neutral-800' : 'bg-slate-100'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setShowRulers(true)}
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                            showRulers
+                              ? isDarkCanvas
+                                ? 'bg-neutral-700 text-neutral-50'
+                                : 'bg-white text-slate-900 shadow-xs'
+                              : isDarkCanvas
+                                ? 'text-neutral-400 hover:text-neutral-200'
+                                : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Показать
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowRulers(false)}
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                            !showRulers
+                              ? isDarkCanvas
+                                ? 'bg-neutral-700 text-neutral-50'
+                                : 'bg-white text-slate-900 shadow-xs'
+                              : isDarkCanvas
+                                ? 'text-neutral-400 hover:text-neutral-200'
+                                : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Скрыть
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Step & Presets */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
+                          Шаг сетки
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setGridStepMode('auto')}
+                          className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                            gridStepMode === 'auto'
+                              ? 'bg-amber-500 text-neutral-950 border-amber-500 font-semibold'
+                              : isDarkCanvas
+                                ? 'bg-neutral-800 text-neutral-300 border-neutral-700 hover:border-neutral-500'
+                                : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          Авто (LOD)
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(unitMode === 'parts'
+                          ? [
+                              { label: '0.5 п.', value: 0.5 },
+                              { label: '1 п.', value: 1 },
+                              { label: '2 п.', value: 2 },
+                              { label: '6 п.', value: 6 },
+                              { label: `${moduleParts} п. (1 м.)`, value: moduleParts },
+                            ]
+                          : [
+                              { label: '1 мм', value: 1 },
+                              { label: '10 мм', value: 10 },
+                              { label: '1 дм', value: 100 },
+                              { label: '1 м', value: 1000 },
+                            ]
+                        ).map((preset) => {
+                          const isActive =
+                            gridStepMode === 'manual' &&
+                            Math.abs(gridCustomStep - preset.value) < 1e-5;
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => {
+                                setGridStepMode('manual');
+                                setGridCustomStep(preset.value);
+                              }}
+                              className={`px-2 py-1 text-[11px] font-mono tabular-nums rounded border transition-colors cursor-pointer ${
+                                isActive
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300 font-semibold'
+                                  : isDarkCanvas
+                                    ? 'bg-neutral-800 text-neutral-300 border-neutral-700 hover:border-neutral-500'
+                                    : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+
+                        <div
+                          className={`flex items-center border rounded focus-within:border-amber-500 ${
+                            isDarkCanvas
+                              ? 'bg-neutral-800 border-neutral-700'
+                              : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          <BlurCommitNumberInput
+                            min={0.05}
+                            step={unitMode === 'mm' ? 1 : 0.25}
+                            fallback={unitMode === 'mm' ? 10 : 1}
+                            value={gridCustomStep}
+                            onCommit={(v) => {
+                              setGridStepMode('manual');
+                              setGridCustomStep(v);
+                            }}
+                            className="w-14 px-1.5 py-0.5 text-[11px] font-mono tabular-nums bg-transparent focus:outline-none"
+                          />
+                          <span
+                            className={`pr-1.5 text-[10px] ${
+                              isDarkCanvas ? 'text-neutral-400' : 'text-slate-400'
+                            }`}
+                          >
+                            {unitMode === 'mm' ? 'мм' : 'п.'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Coordinate Grid Brightness */}
+                    <div
+                      className={`space-y-1.5 pt-2 border-t ${
+                        isDarkCanvas ? 'border-neutral-800' : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
+                          Яркость координатной сетки
+                        </span>
+                        <span className="font-mono tabular-nums text-[11px] font-semibold">
+                          {gridBrightness}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={5}
+                        value={gridBrightness}
+                        onChange={(e) => setGridBrightness(Number(e.target.value))}
+                        aria-label="Яркость координатной сетки"
+                        className="w-full accent-amber-500 cursor-pointer"
+                      />
+                      <div className="grid grid-cols-4 gap-1">
+                        {[
+                          { label: 'Скрыть', value: 0 },
+                          { label: 'Тихая', value: 45 },
+                          { label: 'Норма', value: 100 },
+                          { label: 'Яркая', value: 165 },
+                        ].map((preset) => (
+                          <button
+                            key={preset.value}
+                            type="button"
+                            onClick={() => setGridBrightness(preset.value)}
+                            className={`py-1 text-[11px] rounded border transition-colors cursor-pointer ${
+                              gridBrightness === preset.value
+                                ? 'bg-amber-500 text-neutral-950 border-amber-500 font-semibold'
+                                : isDarkCanvas
+                                  ? 'bg-neutral-800 text-neutral-300 border-neutral-700 hover:border-neutral-500'
+                                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* LOD Level Summary */}
+                    <div
+                      className={`pt-2 border-t text-[11px] font-mono tabular-nums ${
+                        isDarkCanvas
+                          ? 'border-neutral-800 text-neutral-400'
+                          : 'border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      <span>
+                        Уровень: <strong>{gridConfig.minorTierLabel}</strong> (
+                        {gridConfig.minorStepDisplay}) →{' '}
+                        <strong>{gridConfig.majorTierLabel}</strong> (
+                        {gridConfig.majorStepDisplay})
+                      </span>
+                      {gridConfig.isAutoCoarsened && (
+                        <div className="text-amber-500 font-sans font-medium mt-0.5">
+                          · укрупнено при отдалении
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Underlay Pivot Placement Banner */}
               {placingUnderlayPivot && (
-                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-10 px-3 py-1.5 rounded-md bg-amber-600/95 text-white text-xs font-medium shadow-md whitespace-nowrap flex items-center gap-2">
+                <div className="pointer-events-none absolute top-12 left-1/2 -translate-x-1/2 z-10 px-3 py-1.5 rounded-md bg-amber-600/95 text-white text-xs font-medium shadow-md whitespace-nowrap flex items-center gap-2">
                   <span>
                     Кликните по полю чертежа, чтобы задать опорную точку · Ctrl — магнит к узлам сетки (Esc — отмена)
                   </span>
@@ -4021,6 +4591,59 @@ export default function PrimitiveBuilder() {
                 >
                   <Redo2 className="w-3.5 h-3.5 shrink-0" />
                   <span>Шаг вперед</span>
+                </button>
+              </div>
+
+              {/* Zoom / Fit / Fullscreen Controls */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                className={`absolute bottom-4 right-4 z-10 flex items-center gap-1 p-1 rounded-md border ${
+                  isDarkCanvas
+                    ? 'bg-neutral-900/95 border-neutral-800 text-neutral-200'
+                    : 'bg-white/95 border-slate-200 text-slate-700'
+                }`}
+              >
+                <button
+                  type="button"
+                  title="Увеличить"
+                  onClick={() => zoomAtViewportCenter(1.25)}
+                  className="p-2 hover:bg-slate-500/15 rounded cursor-pointer"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  title="Уменьшить"
+                  onClick={() => zoomAtViewportCenter(1 / 1.25)}
+                  className="p-2 hover:bg-slate-500/15 rounded cursor-pointer"
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fitCurveToCanvas(nodes)}
+                  title="Вписать в экран"
+                  className="px-2.5 py-1.5 text-xs font-medium hover:bg-slate-500/15 rounded flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Вписать в экран</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsCanvasFullscreen((prev) => !prev)}
+                  title={
+                    isCanvasFullscreen
+                      ? 'Выйти из полноэкранного режима (Esc)'
+                      : 'Чертёж на весь экран'
+                  }
+                  className="p-2 hover:bg-slate-500/15 rounded cursor-pointer"
+                >
+                  {isCanvasFullscreen ? (
+                    <Shrink className="w-4 h-4" />
+                  ) : (
+                    <Expand className="w-4 h-4" />
+                  )}
                 </button>
               </div>
             </div>

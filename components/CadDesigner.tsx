@@ -279,6 +279,46 @@ function findCompiledById(
   return undefined;
 }
 
+interface ElementRenderContext {
+  el: ConstructorElement;
+  index: number;
+  parentId: string | null;
+  siblingsLength: number;
+  compiledItem: CompiledItemResult | undefined;
+}
+
+function findElementRenderContext(
+  list: ConstructorElement[],
+  compiledList: CompiledItemResult[],
+  targetId: string | null,
+  parentId: string | null = null
+): ElementRenderContext | null {
+  if (!targetId) return null;
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const compiledItem = compiledList[i];
+    if (item.id === targetId) {
+      return {
+        el: item,
+        index: i,
+        parentId,
+        siblingsLength: list.length,
+        compiledItem,
+      };
+    }
+    if (item.isGroup && item.children && item.children.length > 0) {
+      const nested = findElementRenderContext(
+        item.children,
+        compiledItem?.children ?? [],
+        targetId,
+        item.id
+      );
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
 function getCompiledItemBoundsSvg(item: CompiledItemResult): {
   minX: number;
   maxX: number;
@@ -570,6 +610,16 @@ export default function CadDesigner() {
   } | null>(null);
 
   const [isCanvasFullscreen, setIsCanvasFullscreen] = useState<boolean>(false);
+  const [lastSelectedElementId, setLastSelectedElementId] = useState<string | null>(
+    null
+  );
+  const [fullscreenCardCollapsed, setFullscreenCardCollapsed] =
+    useState<boolean>(false);
+  const rememberSelectedId = useCallback((id: string | null) => {
+    if (!id) return;
+    setLastSelectedElementId(id);
+    setFullscreenCardCollapsed(false);
+  }, []);
   const [canvasSettingsOpen, setCanvasSettingsOpen] = useState<boolean>(false);
   const canvasSettingsRef = useRef<HTMLDivElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
@@ -797,14 +847,27 @@ export default function CadDesigner() {
   useEffect(() => {
     if (!isCanvasFullscreen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (
+        e.key === 'Escape' &&
+        !sourceModalTarget &&
+        !canvasSettingsOpen &&
+        !importModalOpen &&
+        !exportJsonModalOpen
+      ) {
         setIsCanvasFullscreen(false);
         setTimeout(() => fitToScreen(), 50);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isCanvasFullscreen, fitToScreen]);
+  }, [
+    canvasSettingsOpen,
+    exportJsonModalOpen,
+    fitToScreen,
+    importModalOpen,
+    isCanvasFullscreen,
+    sourceModalTarget,
+  ]);
 
   const startColumnResize = (which: 'left' | 'center', e: React.MouseEvent) => {
     if (e.button !== 0) return;
@@ -875,6 +938,16 @@ export default function CadDesigner() {
   }, [canvasSettingsOpen]);
 
   const toggleCanvasFullscreen = () => {
+    if (!isCanvasFullscreen) {
+      const activeId =
+        selectedId ??
+        (selectedGroupIds.length > 0
+          ? selectedGroupIds[selectedGroupIds.length - 1]
+          : null);
+      if (activeId) {
+        rememberSelectedId(activeId);
+      }
+    }
     setIsCanvasFullscreen((prev) => !prev);
     setTimeout(() => fitToScreen(), 50);
   };
@@ -971,6 +1044,7 @@ export default function CadDesigner() {
       elements: insertElementInTree(curr.elements, next, insertPosition, selectedId),
     }));
     setSelectedId(next.id);
+    rememberSelectedId(next.id);
     setSelectionAnchorId(next.id);
     setSelectedGroupIds([]);
     setSelectionMode('simple');
@@ -1016,6 +1090,7 @@ export default function CadDesigner() {
       elements: insertElementInTree(curr.elements, next, insertPosition, selectedId),
     }));
     setSelectedId(next.id);
+    rememberSelectedId(next.id);
     setSelectionAnchorId(next.id);
     setSelectedGroupIds([]);
     setSelectionMode('simple');
@@ -1229,6 +1304,7 @@ export default function CadDesigner() {
       const nextId = orderedIds[nextIndex];
 
       setSelectedId(nextId);
+      rememberSelectedId(nextId);
       setSelectionAnchorId(nextId);
       setSelectedGroupIds([]);
       revealAndScrollToElement(nextId, true);
@@ -1248,6 +1324,7 @@ export default function CadDesigner() {
       elements,
       ensureItemInViewAtCurrentZoom,
       fitItemToScreen,
+      rememberSelectedId,
       revealAndScrollToElement,
       selectedId,
       selectionMode,
@@ -1389,6 +1466,7 @@ export default function CadDesigner() {
           setSelectedGroupIds(rangeIds.length > 1 ? rangeIds : []);
         }
         setSelectedId(id);
+        rememberSelectedId(id);
         if (opts.fromCanvas) {
           revealAndScrollToElement(id);
         }
@@ -1407,11 +1485,14 @@ export default function CadDesigner() {
         const next = base.filter((x) => x !== id);
         setSelectedGroupIds(next);
         if (selectedId === id) {
-          setSelectedId(next.length > 0 ? next[next.length - 1] : null);
+          const fallbackId = next.length > 0 ? next[next.length - 1] : null;
+          setSelectedId(fallbackId);
+          rememberSelectedId(fallbackId);
         }
       } else {
         setSelectedGroupIds([...base, id]);
         setSelectedId(id);
+        rememberSelectedId(id);
         if (opts.fromCanvas) {
           revealAndScrollToElement(id);
         }
@@ -1421,6 +1502,7 @@ export default function CadDesigner() {
     }
 
     setSelectedId(id);
+    rememberSelectedId(id);
     setSelectionAnchorId(id);
     setSelectedGroupIds([]);
     if (opts.fromCanvas) {
@@ -1442,6 +1524,7 @@ export default function CadDesigner() {
     }
     setSelectionMode('fit');
     setSelectedId(id);
+    rememberSelectedId(id);
     setSelectionAnchorId(id);
     setSelectedGroupIds([]);
     const compiledItem = findCompiledById(compiled.items, id);
@@ -1618,17 +1701,19 @@ export default function CadDesigner() {
 
   // Grouping & multi-selection controls (Обломы level 0 / Составные узлы level 1 / Конструкции level 2)
   const toggleSelectForGroup = (id: string) => {
-    setSelectedGroupIds((prev) => {
-      if (prev.includes(id)) {
-        const next = prev.filter((x) => x !== id);
-        if (selectedId === id) {
-          setSelectedId(next.length > 0 ? next[next.length - 1] : null);
-        }
-        return next;
+    if (selectedGroupIds.includes(id)) {
+      const next = selectedGroupIds.filter((x) => x !== id);
+      setSelectedGroupIds(next);
+      if (selectedId === id) {
+        const fallbackId = next.length > 0 ? next[next.length - 1] : null;
+        setSelectedId(fallbackId);
+        rememberSelectedId(fallbackId);
       }
-      setSelectedId(id);
-      return [...prev, id];
-    });
+      return;
+    }
+    setSelectedGroupIds([...selectedGroupIds, id]);
+    setSelectedId(id);
+    rememberSelectedId(id);
   };
 
   const canGroupSelected = useMemo(() => {
@@ -1691,6 +1776,8 @@ export default function CadDesigner() {
       };
     });
     setSelectedGroupIds([]);
+    setSelectedId(newGroupId);
+    rememberSelectedId(newGroupId);
     setGroupNameInput('');
   };
 
@@ -2417,6 +2504,604 @@ export default function CadDesigner() {
       </Link>
     );
   };
+
+  const renderElementNode = (
+    el: ConstructorElement,
+    index: number,
+    parentId: string | null,
+    siblingsLength: number,
+    compiledItem: CompiledItemResult | undefined,
+    depth = 0
+  ): React.ReactNode => {
+    const isCheckedForGroup = selectedGroupIds.includes(el.id);
+    const isActive =
+      hoveredId === el.id ||
+      selectedId === el.id ||
+      isCheckedForGroup;
+
+    const x1 = compiledItem ? compiledItem.start.x / partMm : 0;
+    const y1 = compiledItem ? compiledItem.start.y / partMm : 0;
+    const x2 = compiledItem ? compiledItem.end.x / partMm : 0;
+    const y2 = compiledItem ? compiledItem.end.y / partMm : 0;
+
+    const handleDropOnCard = (e: React.DragEvent) => {
+      e.stopPropagation();
+      if (!dragOrigin) return;
+      if (
+        dragOrigin.parentId !== parentId ||
+        dragOrigin.index === index
+      ) {
+        setDragOrigin(null);
+        return;
+      }
+      commitDrawingChange((curr) => ({
+        ...curr,
+        elements: reorderInList(
+          curr.elements,
+          parentId,
+          dragOrigin.index,
+          index
+        ),
+      }));
+      setDragOrigin(null);
+    };
+
+    if (el.isGroup) {
+      const gLevel: GroupLevel = el.groupLevel ?? 1;
+      const levelStyles =
+        gLevel === 0
+          ? {
+              card: 'border-sky-300 dark:border-sky-800/80 bg-sky-50/35 dark:bg-sky-950/25',
+              badge: 'bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200 border-sky-200 dark:border-sky-700/70',
+              indent: 'border-sky-300 dark:border-sky-700/70',
+            }
+          : gLevel === 1
+            ? {
+                card: 'border-amber-300 dark:border-amber-800/80 bg-amber-50/35 dark:bg-amber-950/25',
+                badge: 'bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 border-amber-200 dark:border-amber-700/70',
+                indent: 'border-amber-300 dark:border-amber-700/70',
+              }
+            : {
+                card: 'border-violet-300 dark:border-violet-800/80 bg-violet-50/35 dark:bg-violet-950/25',
+                badge: 'bg-violet-100 dark:bg-violet-900/60 text-violet-900 dark:text-violet-200 border-violet-200 dark:border-violet-700/70',
+                indent: 'border-violet-300 dark:border-violet-700/70',
+              };
+      const children = el.children ?? [];
+
+      return (
+        <div
+          key={el.id}
+          data-element-id={el.id}
+          draggable
+          onDragStart={(e) => {
+            e.stopPropagation();
+            setDragOrigin({ parentId, index });
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onDrop={handleDropOnCard}
+          onMouseEnter={(e) => {
+            e.stopPropagation();
+            setHoveredId(el.id);
+          }}
+          onMouseLeave={(e) => {
+            e.stopPropagation();
+            setHoveredId(null);
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            const ctrlOrMeta = e.ctrlKey || e.metaKey;
+            const shiftKey = e.shiftKey;
+            if (
+              (ctrlOrMeta || shiftKey) &&
+              !(e.target as HTMLElement).closest('input, select, button, a')
+            ) {
+              e.preventDefault();
+              handleElementClick(el.id, { ctrlOrMeta, shiftKey });
+              return;
+            }
+            handleElementClick(el.id, {
+              ctrlOrMeta: false,
+              shiftKey: false,
+            });
+          }}
+          onDoubleClick={(e) => handleElementDoubleClick(el.id, e)}
+          className={`border rounded-md p-2.5 transition-colors ${
+            isActive
+              ? 'ring-2 ring-amber-500/40 border-amber-500 bg-white dark:bg-neutral-900'
+              : levelStyles.card
+          }`}
+        >
+          {/* Group Header */}
+          <div className="flex items-center justify-between gap-1.5 mb-1.5">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <input
+                type="checkbox"
+                checked={isCheckedForGroup}
+                title="Выбрать объединение"
+                onClick={(e) => e.stopPropagation()}
+                onChange={() => toggleSelectForGroup(el.id)}
+                className="w-3.5 h-3.5 accent-slate-900 dark:accent-neutral-100 rounded shrink-0 cursor-pointer"
+              />
+              <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-neutral-500 shrink-0 cursor-grab" />
+              <button
+                type="button"
+                title="Развернуть/свернуть"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleGroupCollapse(el.id);
+                }}
+                className="p-0.5 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 rounded cursor-pointer shrink-0"
+              >
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                    el.collapsed ? '-rotate-90' : 'rotate-0'
+                  }`}
+                />
+              </button>
+              <input
+                type="text"
+                value={el.label ?? el.name}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) =>
+                  handleRenameGroup(el.id, e.target.value)
+                }
+                className="min-w-0 flex-1 px-1.5 py-0.5 text-xs font-semibold text-slate-900 dark:text-neutral-100 bg-white/75 dark:bg-neutral-900/75 border border-transparent hover:border-slate-200 dark:hover:border-neutral-700 focus:border-slate-400 dark:focus:border-neutral-500 rounded focus:outline-none truncate"
+              />
+              {renderTermInfoLink(
+                findGlossaryTermForElement(el.name, el.label)
+              )}
+              <button
+                type="button"
+                title="Источник"
+                aria-label="Источник"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openSourceModal(el, el.label || el.name);
+                }}
+                className={`p-1 rounded transition-colors shrink-0 cursor-pointer ${
+                  resolveElementSource(el)
+                    ? 'text-amber-700 dark:text-amber-400 bg-amber-100/80 dark:bg-amber-950/60 hover:bg-amber-200/80 dark:hover:bg-amber-900/70'
+                    : 'text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-white/80 dark:hover:bg-neutral-800'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+              </button>
+              <select
+                value={gLevel}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) =>
+                  handleChangeGroupLevel(
+                    el.id,
+                    Number(e.target.value) as GroupLevel
+                  )
+                }
+                className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border shrink-0 cursor-pointer focus:outline-none ${levelStyles.badge}`}
+              >
+                <option value={0}>Баз. эл. (L0)</option>
+                <option value={1}>Облом (L1)</option>
+                <option value={2}>Констр. (L2)</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                title="Развернуть/свернуть"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleGroupCollapse(el.id);
+                }}
+                className="p-1 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded cursor-pointer"
+              >
+                {el.collapsed ? (
+                  <UnfoldVertical className="w-3.5 h-3.5" />
+                ) : (
+                  <FoldVertical className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                title="Вверх"
+                disabled={index === 0}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  moveElement(parentId, index, -1);
+                }}
+                className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 disabled:opacity-30 rounded cursor-pointer"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Вниз"
+                disabled={index === siblingsLength - 1}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  moveElement(parentId, index, 1);
+                }}
+                className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 disabled:opacity-30 rounded cursor-pointer"
+              >
+                <ArrowDown className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Сохранить в библиотеку parts.json"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleSaveGroupToLibrary(el);
+                }}
+                className="p-1 text-slate-500 dark:text-neutral-400 hover:text-emerald-700 dark:hover:text-emerald-400 rounded cursor-pointer"
+              >
+                {savedGroupId === el.id ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                title="Дублировать объединение"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  duplicateElement(parentId, index);
+                }}
+                className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 rounded cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Разгруппировать (извлечь элементы)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleUngroup(el.id);
+                }}
+                className="p-1 text-amber-700 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-950/60 rounded cursor-pointer"
+              >
+                <Ungroup className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Удалить объединение"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeElement(el.id);
+                }}
+                className="p-1 text-slate-400 dark:text-neutral-500 hover:text-red-600 dark:hover:text-red-400 rounded cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Group Summary */}
+          <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 dark:text-neutral-400 px-1">
+            <span>
+              {countLeafElements(children)} эл. · ({formatNum(x1)},{' '}
+              {formatNum(y1)}) → ({formatNum(x2)}, {formatNum(y2)}) п.
+            </span>
+            <span>
+              ΔX {formatNum(x2 - x1)} · ∑ΔY {formatNum(y1 - y2)}
+            </span>
+          </div>
+
+          {/* Nested Children */}
+          {!el.collapsed && (
+            <div
+              className={`mt-2.5 pl-2.5 ml-1.5 border-l-2 ${levelStyles.indent} space-y-2`}
+            >
+              {children.map((child, childIdx) =>
+                renderElementNode(
+                  child,
+                  childIdx,
+                  el.id,
+                  children.length,
+                  compiledItem?.children?.[childIdx],
+                  depth + 1
+                )
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const nodeDef = dataset[el.name];
+    const baseSpec = BASE_PRIMITIVES.find((p) => p.name === el.name);
+    const displayName = nodeDef?.label || baseSpec?.label || el.name;
+    const isComposite = (nodeDef?.level ?? 0) >= 1;
+
+    return (
+      <div
+        key={el.id}
+        data-element-id={el.id}
+        draggable
+        onDragStart={(e) => {
+          e.stopPropagation();
+          setDragOrigin({ parentId, index });
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onDrop={handleDropOnCard}
+        onMouseEnter={(e) => {
+          e.stopPropagation();
+          setHoveredId(el.id);
+        }}
+        onMouseLeave={(e) => {
+          e.stopPropagation();
+          setHoveredId(null);
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          const ctrlOrMeta = e.ctrlKey || e.metaKey;
+          const shiftKey = e.shiftKey;
+          if (
+            (ctrlOrMeta || shiftKey) &&
+            !(e.target as HTMLElement).closest('input, select, button, a')
+          ) {
+            e.preventDefault();
+            handleElementClick(el.id, { ctrlOrMeta, shiftKey });
+            return;
+          }
+          handleElementClick(el.id, {
+            ctrlOrMeta: false,
+            shiftKey: false,
+          });
+        }}
+        onDoubleClick={(e) => handleElementDoubleClick(el.id, e)}
+        className={`bg-white dark:bg-neutral-900 border rounded-md p-3 transition-colors ${
+          isActive
+            ? 'border-amber-500 ring-1 ring-amber-500/30'
+            : 'border-slate-200 dark:border-neutral-800 hover:border-slate-300 dark:hover:border-neutral-700'
+        }`}
+      >
+        {/* Card Header */}
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <input
+              type="checkbox"
+              checked={isCheckedForGroup}
+              title="Выбрать для объединения"
+              onClick={(e) => e.stopPropagation()}
+              onChange={() => toggleSelectForGroup(el.id)}
+              className="w-3.5 h-3.5 accent-slate-900 dark:accent-neutral-100 rounded shrink-0 cursor-pointer"
+            />
+            <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-neutral-500 shrink-0 cursor-grab" />
+            <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-neutral-500 shrink-0">
+              {String(index + 1).padStart(2, '0')}.
+            </span>
+            <span className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
+              {displayName}
+            </span>
+            {renderTermInfoLink(
+              findGlossaryTermForElement(el.name, displayName)
+            )}
+            <button
+              type="button"
+              title="Источник"
+              aria-label="Источник"
+              onClick={(e) => {
+                e.stopPropagation();
+                openSourceModal(el, displayName);
+              }}
+              className={`p-1 rounded transition-colors shrink-0 cursor-pointer ${
+                resolveElementSource(el)
+                  ? 'text-amber-700 dark:text-amber-400 bg-amber-100/80 dark:bg-amber-950/60 hover:bg-amber-200/80 dark:hover:bg-amber-900/70'
+                  : 'text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+            </button>
+            {compiledItem?.isHorizontalStep && (
+              <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400 shrink-0">
+                · уступ
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {isComposite && (
+              <button
+                type="button"
+                title="Развернуть/свернуть"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  expandCompositeElement(el);
+                }}
+                className="p-1 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded cursor-pointer"
+              >
+                <UnfoldVertical className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              title="Вверх"
+              disabled={index === 0}
+              onClick={(e) => {
+                e.stopPropagation();
+                moveElement(parentId, index, -1);
+              }}
+              className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 disabled:opacity-30 rounded cursor-pointer"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Вниз"
+              disabled={index === siblingsLength - 1}
+              onClick={(e) => {
+                e.stopPropagation();
+                moveElement(parentId, index, 1);
+              }}
+              className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 disabled:opacity-30 rounded cursor-pointer"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Дублировать"
+              onClick={(e) => {
+                e.stopPropagation();
+                duplicateElement(parentId, index);
+              }}
+              className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 rounded cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Удалить"
+              onClick={(e) => {
+                e.stopPropagation();
+                removeElement(el.id);
+              }}
+              className="p-1 text-slate-400 dark:text-neutral-500 hover:text-red-600 dark:hover:text-red-400 rounded cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Parameter Inputs */}
+        <div className="grid grid-cols-2 gap-2">
+          {Object.entries(el.args).map(([key, val]) => {
+            if (typeof val === 'boolean' || key === 'left') {
+              const checked = Boolean(val);
+              return (
+                <label
+                  key={key}
+                  className="col-span-1 flex items-center gap-2 text-xs text-slate-700 dark:text-neutral-300 bg-slate-50 dark:bg-neutral-800/80 border border-slate-200 dark:border-neutral-700 rounded px-2 py-1 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) =>
+                      updateElementArg(el.id, key, e.target.checked)
+                    }
+                    className="w-3.5 h-3.5 accent-slate-900 dark:accent-neutral-100"
+                  />
+                  <span className="font-mono text-[11px]">left</span>
+                </label>
+              );
+            }
+
+            if (key === 'quarter') {
+              return (
+                <div key={key} className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-neutral-400 w-14 shrink-0">
+                    quarter
+                  </span>
+                  <select
+                    value={Number(val) || 1}
+                    onChange={(e) =>
+                      updateElementArg(el.id, key, e.target.value)
+                    }
+                    className="flex-1 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
+                  >
+                    <option value={1}>1 (I)</option>
+                    <option value={2}>2 (II)</option>
+                    <option value={3}>3 (III)</option>
+                    <option value={4}>4 (IV)</option>
+                  </select>
+                </div>
+              );
+            }
+
+            const isDimensionless = DIMENSIONLESS_KEYS.has(key);
+            const coeff = getArgMultiplier(val);
+            const displayedVal = isDimensionless
+              ? coeff
+              : unitMode === 'mm'
+                ? Number((coeff * partMm).toFixed(3))
+                : Number(coeff.toFixed(4));
+
+            return (
+              <div key={key} className="flex items-center gap-1.5">
+                <span
+                  title={key}
+                  className="text-[11px] font-mono text-slate-500 dark:text-neutral-400 w-[76px] shrink-0 truncate"
+                >
+                  {key}
+                </span>
+                <div className="flex-1 flex items-center bg-slate-50 dark:bg-neutral-800/80 border border-slate-200 dark:border-neutral-700 rounded focus-within:border-slate-400 dark:focus-within:border-neutral-500">
+                  <ParamNumberInput
+                    value={displayedVal}
+                    onCommit={(raw) => updateElementArg(el.id, key, raw)}
+                    className="w-full px-2 py-1 text-xs font-mono tabular-nums text-slate-900 dark:text-neutral-100 bg-transparent focus:outline-none"
+                  />
+                  {!isDimensionless && (
+                    <span className="pr-2 text-[10px] text-slate-400 dark:text-neutral-500 shrink-0">
+                      {unitMode === 'mm' ? 'мм' : 'п.'}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {el.name === 'column' &&
+          compiledItem &&
+          Math.abs(getArgMultiplier(el.args.top_radius) - x1) > 0.005 && (
+            <div className="mt-2 px-2 py-1.5 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 rounded flex items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-200">
+              <span>
+                На чертеже: {formatNum(x1)} → {formatNum(x2)} п.
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  commitDrawingChange((curr) => ({
+                    ...curr,
+                    elements: updateElementInTree(
+                      curr.elements,
+                      el.id,
+                      (targetEl) => ({
+                        ...targetEl,
+                        args: {
+                          ...targetEl.args,
+                          top_radius: makePartExpr(x1),
+                          base_radius: makePartExpr(x2),
+                        },
+                      })
+                    ),
+                  }));
+                }}
+                className="font-semibold text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 underline cursor-pointer shrink-0"
+              >
+                Подогнать
+              </button>
+            </div>
+          )}
+
+        {/* Computed Coordinates Row */}
+        <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-neutral-800 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-neutral-400">
+          <span>
+            ({formatNum(x1)}, {formatNum(y1)}) → ({formatNum(x2)},{' '}
+            {formatNum(y2)}) п.
+          </span>
+          <span>
+            ΔX {formatNum(x2 - x1)} · ΔY {formatNum(y1 - y2)}
+          </span>
+        </div>
+      </div>
+    );
+  };
+
+  const fullscreenTargetId =
+    selectedId ??
+    (selectedGroupIds.length > 0
+      ? selectedGroupIds[selectedGroupIds.length - 1]
+      : lastSelectedElementId);
+
+  const fullscreenElementCtx = isCanvasFullscreen
+    ? findElementRenderContext(elements, compiled.items, fullscreenTargetId)
+    : null;
 
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100 overflow-x-hidden">
@@ -3332,9 +4017,12 @@ export default function CadDesigner() {
                     ) : (
                       <button
                         type="button"
-                        onClick={() =>
-                          setSelectedGroupIds(elements.map((el) => el.id))
-                        }
+                        onClick={() => {
+                          setSelectedGroupIds(elements.map((el) => el.id));
+                          if (elements.length > 0) {
+                            rememberSelectedId(elements[elements.length - 1].id);
+                          }
+                        }}
                         className="text-amber-700 dark:text-neutral-300 hover:text-amber-900 dark:hover:text-neutral-50 font-medium cursor-pointer"
                       >
                         Выбрать все
@@ -3431,606 +4119,16 @@ export default function CadDesigner() {
                 </button>
               </div>
             ) : (
-              (() => {
-                const renderElementNode = (
-                  el: ConstructorElement,
-                  index: number,
-                  parentId: string | null,
-                  siblingsLength: number,
-                  compiledItem: CompiledItemResult | undefined,
-                  depth = 0
-                ): React.ReactNode => {
-                  const isCheckedForGroup = selectedGroupIds.includes(el.id);
-                  const isActive =
-                    hoveredId === el.id ||
-                    selectedId === el.id ||
-                    isCheckedForGroup;
-
-                  const x1 = compiledItem ? compiledItem.start.x / partMm : 0;
-                  const y1 = compiledItem ? compiledItem.start.y / partMm : 0;
-                  const x2 = compiledItem ? compiledItem.end.x / partMm : 0;
-                  const y2 = compiledItem ? compiledItem.end.y / partMm : 0;
-
-                  const handleDropOnCard = (e: React.DragEvent) => {
-                    e.stopPropagation();
-                    if (!dragOrigin) return;
-                    if (
-                      dragOrigin.parentId !== parentId ||
-                      dragOrigin.index === index
-                    ) {
-                      setDragOrigin(null);
-                      return;
-                    }
-                    commitDrawingChange((curr) => ({
-                      ...curr,
-                      elements: reorderInList(
-                        curr.elements,
-                        parentId,
-                        dragOrigin.index,
-                        index
-                      ),
-                    }));
-                    setDragOrigin(null);
-                  };
-
-                  if (el.isGroup) {
-                    const gLevel: GroupLevel = el.groupLevel ?? 1;
-                    const levelStyles =
-                      gLevel === 0
-                        ? {
-                            card: 'border-sky-300 dark:border-sky-800/80 bg-sky-50/35 dark:bg-sky-950/25',
-                            badge: 'bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200 border-sky-200 dark:border-sky-700/70',
-                            indent: 'border-sky-300 dark:border-sky-700/70',
-                          }
-                        : gLevel === 1
-                          ? {
-                              card: 'border-amber-300 dark:border-amber-800/80 bg-amber-50/35 dark:bg-amber-950/25',
-                              badge: 'bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 border-amber-200 dark:border-amber-700/70',
-                              indent: 'border-amber-300 dark:border-amber-700/70',
-                            }
-                          : {
-                              card: 'border-violet-300 dark:border-violet-800/80 bg-violet-50/35 dark:bg-violet-950/25',
-                              badge: 'bg-violet-100 dark:bg-violet-900/60 text-violet-900 dark:text-violet-200 border-violet-200 dark:border-violet-700/70',
-                              indent: 'border-violet-300 dark:border-violet-700/70',
-                            };
-                    const children = el.children ?? [];
-
-                    return (
-                      <div
-                        key={el.id}
-                        data-element-id={el.id}
-                        draggable
-                        onDragStart={(e) => {
-                          e.stopPropagation();
-                          setDragOrigin({ parentId, index });
-                        }}
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                        }}
-                        onDrop={handleDropOnCard}
-                        onMouseEnter={(e) => {
-                          e.stopPropagation();
-                          setHoveredId(el.id);
-                        }}
-                        onMouseLeave={(e) => {
-                          e.stopPropagation();
-                          setHoveredId(null);
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const ctrlOrMeta = e.ctrlKey || e.metaKey;
-                          const shiftKey = e.shiftKey;
-                          if (
-                            (ctrlOrMeta || shiftKey) &&
-                            !(e.target as HTMLElement).closest('input, select, button, a')
-                          ) {
-                            e.preventDefault();
-                            handleElementClick(el.id, { ctrlOrMeta, shiftKey });
-                            return;
-                          }
-                          handleElementClick(el.id, {
-                            ctrlOrMeta: false,
-                            shiftKey: false,
-                          });
-                        }}
-                        onDoubleClick={(e) => handleElementDoubleClick(el.id, e)}
-                        className={`border rounded-md p-2.5 transition-colors ${
-                          isActive
-                            ? 'ring-2 ring-amber-500/40 border-amber-500 bg-white dark:bg-neutral-900'
-                            : levelStyles.card
-                        }`}
-                      >
-                        {/* Group Header */}
-                        <div className="flex items-center justify-between gap-1.5 mb-1.5">
-                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                            <input
-                              type="checkbox"
-                              checked={isCheckedForGroup}
-                              title="Выбрать объединение"
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={() => toggleSelectForGroup(el.id)}
-                              className="w-3.5 h-3.5 accent-slate-900 dark:accent-neutral-100 rounded shrink-0 cursor-pointer"
-                            />
-                            <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-neutral-500 shrink-0 cursor-grab" />
-                            <button
-                              type="button"
-                              title="Развернуть/свернуть"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleToggleGroupCollapse(el.id);
-                              }}
-                              className="p-0.5 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 rounded cursor-pointer shrink-0"
-                            >
-                              <ChevronDown
-                                className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                                  el.collapsed ? '-rotate-90' : 'rotate-0'
-                                }`}
-                              />
-                            </button>
-                            <input
-                              type="text"
-                              value={el.label ?? el.name}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={(e) =>
-                                handleRenameGroup(el.id, e.target.value)
-                              }
-                              className="min-w-0 flex-1 px-1.5 py-0.5 text-xs font-semibold text-slate-900 dark:text-neutral-100 bg-white/75 dark:bg-neutral-900/75 border border-transparent hover:border-slate-200 dark:hover:border-neutral-700 focus:border-slate-400 dark:focus:border-neutral-500 rounded focus:outline-none truncate"
-                            />
-                            {renderTermInfoLink(
-                              findGlossaryTermForElement(el.name, el.label)
-                            )}
-                            <button
-                              type="button"
-                              title="Источник"
-                              aria-label="Источник"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openSourceModal(el, el.label || el.name);
-                              }}
-                              className={`p-1 rounded transition-colors shrink-0 cursor-pointer ${
-                                resolveElementSource(el)
-                                  ? 'text-amber-700 dark:text-amber-400 bg-amber-100/80 dark:bg-amber-950/60 hover:bg-amber-200/80 dark:hover:bg-amber-900/70'
-                                  : 'text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-white/80 dark:hover:bg-neutral-800'
-                              }`}
-                            >
-                              <BookOpen className="w-3.5 h-3.5" />
-                            </button>
-                            <select
-                              value={gLevel}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={(e) =>
-                                handleChangeGroupLevel(
-                                  el.id,
-                                  Number(e.target.value) as GroupLevel
-                                )
-                              }
-                              className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border shrink-0 cursor-pointer focus:outline-none ${levelStyles.badge}`}
-                            >
-                              <option value={0}>Баз. эл. (L0)</option>
-                              <option value={1}>Облом (L1)</option>
-                              <option value={2}>Констр. (L2)</option>
-                            </select>
-                          </div>
-
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <button
-                              type="button"
-                              title="Развернуть/свернуть"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleToggleGroupCollapse(el.id);
-                              }}
-                              className="p-1 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded cursor-pointer"
-                            >
-                              {el.collapsed ? (
-                                <UnfoldVertical className="w-3.5 h-3.5" />
-                              ) : (
-                                <FoldVertical className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              title="Вверх"
-                              disabled={index === 0}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                moveElement(parentId, index, -1);
-                              }}
-                              className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 disabled:opacity-30 rounded cursor-pointer"
-                            >
-                              <ArrowUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Вниз"
-                              disabled={index === siblingsLength - 1}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                moveElement(parentId, index, 1);
-                              }}
-                              className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 disabled:opacity-30 rounded cursor-pointer"
-                            >
-                              <ArrowDown className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Сохранить в библиотеку parts.json"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleSaveGroupToLibrary(el);
-                              }}
-                              className="p-1 text-slate-500 dark:text-neutral-400 hover:text-emerald-700 dark:hover:text-emerald-400 rounded cursor-pointer"
-                            >
-                              {savedGroupId === el.id ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                              ) : (
-                                <BookmarkPlus className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              title="Дублировать объединение"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                duplicateElement(parentId, index);
-                              }}
-                              className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 rounded cursor-pointer"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Разгруппировать (извлечь элементы)"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleUngroup(el.id);
-                              }}
-                              className="p-1 text-amber-700 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-950/60 rounded cursor-pointer"
-                            >
-                              <Ungroup className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Удалить объединение"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                removeElement(el.id);
-                              }}
-                              className="p-1 text-slate-400 dark:text-neutral-500 hover:text-red-600 dark:hover:text-red-400 rounded cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Group Summary */}
-                        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 dark:text-neutral-400 px-1">
-                          <span>
-                            {countLeafElements(children)} эл. · ({formatNum(x1)},{' '}
-                            {formatNum(y1)}) → ({formatNum(x2)}, {formatNum(y2)}) п.
-                          </span>
-                          <span>
-                            ΔX {formatNum(x2 - x1)} · ∑ΔY {formatNum(y1 - y2)}
-                          </span>
-                        </div>
-
-                        {/* Nested Children */}
-                        {!el.collapsed && (
-                          <div
-                            className={`mt-2.5 pl-2.5 ml-1.5 border-l-2 ${levelStyles.indent} space-y-2`}
-                          >
-                            {children.map((child, childIdx) =>
-                              renderElementNode(
-                                child,
-                                childIdx,
-                                el.id,
-                                children.length,
-                                compiledItem?.children?.[childIdx],
-                                depth + 1
-                              )
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  }
-
-                  const nodeDef = dataset[el.name];
-                  const baseSpec = BASE_PRIMITIVES.find((p) => p.name === el.name);
-                  const displayName = nodeDef?.label || baseSpec?.label || el.name;
-                  const isComposite = (nodeDef?.level ?? 0) >= 1;
-
-                  return (
-                    <div
-                      key={el.id}
-                      data-element-id={el.id}
-                      draggable
-                      onDragStart={(e) => {
-                        e.stopPropagation();
-                        setDragOrigin({ parentId, index });
-                      }}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                      }}
-                      onDrop={handleDropOnCard}
-                      onMouseEnter={(e) => {
-                        e.stopPropagation();
-                        setHoveredId(el.id);
-                      }}
-                      onMouseLeave={(e) => {
-                        e.stopPropagation();
-                        setHoveredId(null);
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const ctrlOrMeta = e.ctrlKey || e.metaKey;
-                        const shiftKey = e.shiftKey;
-                        if (
-                          (ctrlOrMeta || shiftKey) &&
-                          !(e.target as HTMLElement).closest('input, select, button, a')
-                        ) {
-                          e.preventDefault();
-                          handleElementClick(el.id, { ctrlOrMeta, shiftKey });
-                          return;
-                        }
-                        handleElementClick(el.id, {
-                          ctrlOrMeta: false,
-                          shiftKey: false,
-                        });
-                      }}
-                      onDoubleClick={(e) => handleElementDoubleClick(el.id, e)}
-                      className={`bg-white dark:bg-neutral-900 border rounded-md p-3 transition-colors ${
-                        isActive
-                          ? 'border-amber-500 ring-1 ring-amber-500/30'
-                          : 'border-slate-200 dark:border-neutral-800 hover:border-slate-300 dark:hover:border-neutral-700'
-                      }`}
-                    >
-                      {/* Card Header */}
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={isCheckedForGroup}
-                            title="Выбрать для объединения"
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={() => toggleSelectForGroup(el.id)}
-                            className="w-3.5 h-3.5 accent-slate-900 dark:accent-neutral-100 rounded shrink-0 cursor-pointer"
-                          />
-                          <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-neutral-500 shrink-0 cursor-grab" />
-                          <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-neutral-500 shrink-0">
-                            {String(index + 1).padStart(2, '0')}.
-                          </span>
-                          <span className="text-xs font-semibold text-slate-900 dark:text-neutral-100 truncate">
-                            {displayName}
-                          </span>
-                          {renderTermInfoLink(
-                            findGlossaryTermForElement(el.name, displayName)
-                          )}
-                          <button
-                            type="button"
-                            title="Источник"
-                            aria-label="Источник"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openSourceModal(el, displayName);
-                            }}
-                            className={`p-1 rounded transition-colors shrink-0 cursor-pointer ${
-                              resolveElementSource(el)
-                                ? 'text-amber-700 dark:text-amber-400 bg-amber-100/80 dark:bg-amber-950/60 hover:bg-amber-200/80 dark:hover:bg-amber-900/70'
-                                : 'text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800'
-                            }`}
-                          >
-                            <BookOpen className="w-3.5 h-3.5" />
-                          </button>
-                          {compiledItem?.isHorizontalStep && (
-                            <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400 shrink-0">
-                              · уступ
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          {isComposite && (
-                            <button
-                              type="button"
-                              title="Развернуть/свернуть"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                expandCompositeElement(el);
-                              }}
-                              className="p-1 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded cursor-pointer"
-                            >
-                              <UnfoldVertical className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            title="Вверх"
-                            disabled={index === 0}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              moveElement(parentId, index, -1);
-                            }}
-                            className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 disabled:opacity-30 rounded cursor-pointer"
-                          >
-                            <ArrowUp className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            title="Вниз"
-                            disabled={index === siblingsLength - 1}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              moveElement(parentId, index, 1);
-                            }}
-                            className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 disabled:opacity-30 rounded cursor-pointer"
-                          >
-                            <ArrowDown className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            title="Дублировать"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              duplicateElement(parentId, index);
-                            }}
-                            className="p-1 text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 rounded cursor-pointer"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            title="Удалить"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              removeElement(el.id);
-                            }}
-                            className="p-1 text-slate-400 dark:text-neutral-500 hover:text-red-600 dark:hover:text-red-400 rounded cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Parameter Inputs */}
-                      <div className="grid grid-cols-2 gap-2">
-                        {Object.entries(el.args).map(([key, val]) => {
-                          if (typeof val === 'boolean' || key === 'left') {
-                            const checked = Boolean(val);
-                            return (
-                              <label
-                                key={key}
-                                className="col-span-1 flex items-center gap-2 text-xs text-slate-700 dark:text-neutral-300 bg-slate-50 dark:bg-neutral-800/80 border border-slate-200 dark:border-neutral-700 rounded px-2 py-1 cursor-pointer"
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={(e) =>
-                                    updateElementArg(el.id, key, e.target.checked)
-                                  }
-                                  className="w-3.5 h-3.5 accent-slate-900 dark:accent-neutral-100"
-                                />
-                                <span className="font-mono text-[11px]">left</span>
-                              </label>
-                            );
-                          }
-
-                          if (key === 'quarter') {
-                            return (
-                              <div key={key} className="flex items-center gap-1.5">
-                                <span className="text-[11px] font-mono text-slate-500 dark:text-neutral-400 w-14 shrink-0">
-                                  quarter
-                                </span>
-                                <select
-                                  value={Number(val) || 1}
-                                  onChange={(e) =>
-                                    updateElementArg(el.id, key, e.target.value)
-                                  }
-                                  className="flex-1 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
-                                >
-                                  <option value={1}>1 (I)</option>
-                                  <option value={2}>2 (II)</option>
-                                  <option value={3}>3 (III)</option>
-                                  <option value={4}>4 (IV)</option>
-                                </select>
-                              </div>
-                            );
-                          }
-
-                          const isDimensionless = DIMENSIONLESS_KEYS.has(key);
-                          const coeff = getArgMultiplier(val);
-                          const displayedVal = isDimensionless
-                            ? coeff
-                            : unitMode === 'mm'
-                              ? Number((coeff * partMm).toFixed(3))
-                              : Number(coeff.toFixed(4));
-
-                          return (
-                            <div key={key} className="flex items-center gap-1.5">
-                              <span
-                                title={key}
-                                className="text-[11px] font-mono text-slate-500 dark:text-neutral-400 w-[76px] shrink-0 truncate"
-                              >
-                                {key}
-                              </span>
-                              <div className="flex-1 flex items-center bg-slate-50 dark:bg-neutral-800/80 border border-slate-200 dark:border-neutral-700 rounded focus-within:border-slate-400 dark:focus-within:border-neutral-500">
-                                <ParamNumberInput
-                                  value={displayedVal}
-                                  onCommit={(raw) => updateElementArg(el.id, key, raw)}
-                                  className="w-full px-2 py-1 text-xs font-mono tabular-nums text-slate-900 dark:text-neutral-100 bg-transparent focus:outline-none"
-                                />
-                                {!isDimensionless && (
-                                  <span className="pr-2 text-[10px] text-slate-400 dark:text-neutral-500 shrink-0">
-                                    {unitMode === 'mm' ? 'мм' : 'п.'}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {el.name === 'column' &&
-                        compiledItem &&
-                        Math.abs(getArgMultiplier(el.args.top_radius) - x1) > 0.005 && (
-                          <div className="mt-2 px-2 py-1.5 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 rounded flex items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-200">
-                            <span>
-                              На чертеже: {formatNum(x1)} → {formatNum(x2)} п.
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                commitDrawingChange((curr) => ({
-                                  ...curr,
-                                  elements: updateElementInTree(
-                                    curr.elements,
-                                    el.id,
-                                    (targetEl) => ({
-                                      ...targetEl,
-                                      args: {
-                                        ...targetEl.args,
-                                        top_radius: makePartExpr(x1),
-                                        base_radius: makePartExpr(x2),
-                                      },
-                                    })
-                                  ),
-                                }));
-                              }}
-                              className="font-semibold text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 underline cursor-pointer shrink-0"
-                            >
-                              Подогнать
-                            </button>
-                          </div>
-                        )}
-
-                      {/* Computed Coordinates Row */}
-                      <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-neutral-800 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-neutral-400">
-                        <span>
-                          ({formatNum(x1)}, {formatNum(y1)}) → ({formatNum(x2)},{' '}
-                          {formatNum(y2)}) п.
-                        </span>
-                        <span>
-                          ΔX {formatNum(x2 - x1)} · ΔY {formatNum(y1 - y2)}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                };
-
-                return elements.map((el, index) =>
-                  renderElementNode(
-                    el,
-                    index,
-                    null,
-                    elements.length,
-                    compiled.items[index],
-                    0
-                  )
-                );
-              })()
+              elements.map((el, index) =>
+                renderElementNode(
+                  el,
+                  index,
+                  null,
+                  elements.length,
+                  compiled.items[index],
+                  0
+                )
+              )
             )}
           </div>
         </section>
@@ -4524,6 +4622,14 @@ export default function CadDesigner() {
               onPointerLeave={handlePointerUp}
               onClick={() => {
                 if (!didPanDragRef.current) {
+                  const prevActiveId =
+                    selectedId ??
+                    (selectedGroupIds.length > 0
+                      ? selectedGroupIds[selectedGroupIds.length - 1]
+                      : null);
+                  if (prevActiveId) {
+                    setLastSelectedElementId(prevActiveId);
+                  }
                   setSelectedId(null);
                   setSelectionAnchorId(null);
                   setSelectedGroupIds([]);
@@ -5139,46 +5245,122 @@ export default function CadDesigner() {
               )}
             </div>
 
-            {/* Undo / Redo Controls on Drawing Canvas */}
-            <div
-              onClick={(e) => e.stopPropagation()}
-              onPointerDown={(e) => e.stopPropagation()}
-              className={`absolute bottom-4 left-4 z-10 flex items-center gap-1 p-1 rounded-md border ${
-                isDarkCanvas
-                  ? 'bg-neutral-900/95 border-neutral-800 text-neutral-200'
-                  : 'bg-white/95 border-slate-200 text-slate-700'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={handleUndo}
-                disabled={!canUndo}
-                title="Шаг назад (Ctrl+Z)"
-                aria-label="Шаг назад"
-                className={`px-2.5 py-1.5 text-xs font-medium rounded flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+            {/* Bottom-Left Canvas Controls: Last Selected Element Editor (Fullscreen) + Undo / Redo */}
+            <div className="absolute bottom-4 left-4 z-20 flex flex-col items-start gap-2 pointer-events-none max-w-[calc(100%-2rem)]">
+              {isCanvasFullscreen && fullscreenElementCtx && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onWheel={(e) => e.stopPropagation()}
+                  className="pointer-events-auto w-[min(420px,calc(100vw-2rem))] rounded-lg border border-slate-200 dark:border-neutral-700 bg-white/95 dark:bg-neutral-900/95 text-slate-900 dark:text-neutral-100 shadow-xl backdrop-blur-xs overflow-hidden"
+                >
+                  <div className="px-3 py-1.5 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-neutral-800 bg-slate-50/90 dark:bg-neutral-950/70">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400 shrink-0">
+                        Выделенный элемент
+                      </span>
+                      <span className="text-[11px] text-slate-600 dark:text-neutral-300 truncate">
+                        {fullscreenElementCtx.el.isGroup
+                          ? fullscreenElementCtx.el.label ||
+                            fullscreenElementCtx.el.name
+                          : dataset[fullscreenElementCtx.el.name]?.label ||
+                            BASE_PRIMITIVES.find(
+                              (p) => p.name === fullscreenElementCtx.el.name
+                            )?.label ||
+                            fullscreenElementCtx.el.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setUnitMode(unitMode === 'parts' ? 'mm' : 'parts')
+                        }
+                        title="Переключить единицы параметров (парты / миллиметры)"
+                        className="px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-slate-700 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
+                      >
+                        {unitMode === 'parts' ? 'п.' : 'мм'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFullscreenCardCollapsed((v) => !v)}
+                        title={
+                          fullscreenCardCollapsed
+                            ? 'Развернуть карточку'
+                            : 'Свернуть карточку'
+                        }
+                        aria-label={
+                          fullscreenCardCollapsed
+                            ? 'Развернуть карточку'
+                            : 'Свернуть карточку'
+                        }
+                        className="p-1 rounded text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100 hover:bg-slate-200/70 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                      >
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                            fullscreenCardCollapsed ? 'rotate-180' : 'rotate-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  {!fullscreenCardCollapsed && (
+                    <div className="p-2 max-h-[50vh] overflow-y-auto">
+                      {renderElementNode(
+                        fullscreenElementCtx.el,
+                        fullscreenElementCtx.index,
+                        fullscreenElementCtx.parentId,
+                        fullscreenElementCtx.siblingsLength,
+                        fullscreenElementCtx.compiledItem,
+                        0
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Undo / Redo Controls on Drawing Canvas */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                className={`pointer-events-auto flex items-center gap-1 p-1 rounded-md border ${
                   isDarkCanvas
-                    ? 'hover:bg-neutral-800 disabled:hover:bg-transparent'
-                    : 'hover:bg-slate-100 disabled:hover:bg-transparent'
+                    ? 'bg-neutral-900/95 border-neutral-800 text-neutral-200'
+                    : 'bg-white/95 border-slate-200 text-slate-700'
                 }`}
               >
-                <Undo2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Шаг назад</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleRedo}
-                disabled={!canRedo}
-                title="Шаг вперед (Ctrl+Y / Ctrl+Shift+Z)"
-                aria-label="Шаг вперед"
-                className={`px-2.5 py-1.5 text-xs font-medium rounded flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
-                  isDarkCanvas
-                    ? 'hover:bg-neutral-800 disabled:hover:bg-transparent'
-                    : 'hover:bg-slate-100 disabled:hover:bg-transparent'
-                }`}
-              >
-                <Redo2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Шаг вперед</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={!canUndo}
+                  title="Шаг назад (Ctrl+Z)"
+                  aria-label="Шаг назад"
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                    isDarkCanvas
+                      ? 'hover:bg-neutral-800 disabled:hover:bg-transparent'
+                      : 'hover:bg-slate-100 disabled:hover:bg-transparent'
+                  }`}
+                >
+                  <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Шаг назад</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={!canRedo}
+                  title="Шаг вперед (Ctrl+Y / Ctrl+Shift+Z)"
+                  aria-label="Шаг вперед"
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                    isDarkCanvas
+                      ? 'hover:bg-neutral-800 disabled:hover:bg-transparent'
+                      : 'hover:bg-slate-100 disabled:hover:bg-transparent'
+                  }`}
+                >
+                  <Redo2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Шаг вперед</span>
+                </button>
+              </div>
             </div>
 
             {/* Zoom / Fit Controls */}

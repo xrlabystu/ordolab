@@ -72,9 +72,11 @@ import {
   type SplineNode,
 } from '@/lib/bezier-spline';
 import {
+  computeCurveRulerBounds,
   computeGridConfig,
   formatGridAxisLabel,
   formatGridNum,
+  formatRulerSpanLabel,
   snapPointToGridNode,
   type GridUnit,
 } from '@/lib/grid';
@@ -590,7 +592,17 @@ export default function PrimitiveBuilder() {
     setSplinePast((p) => p.slice(0, -1));
     setSplineFuture((f) => [nodes, ...f]);
     setNodesDirect(prev);
-  }, [nodes, setNodesDirect, splinePast]);
+    setSelectedNodeIdx((idx) => (idx !== null && idx < prev.length ? idx : null));
+    setSelectedSegIdx((idx) =>
+      idx !== null && idx < prev.length - 1 ? idx : null
+    );
+    if (prev.length < 2) {
+      setWholeCurveSelected(false);
+    }
+    setPrimitiveReport(null);
+    setSelectedMethodId(null);
+    setManualParams(null);
+  }, [nodes, setNodesDirect, setPrimitiveReport, splinePast]);
 
   const handleRedo = useCallback(() => {
     if (splineFuture.length === 0) return;
@@ -598,7 +610,17 @@ export default function PrimitiveBuilder() {
     setSplineFuture((f) => f.slice(1));
     setSplinePast((p) => [...p, nodes]);
     setNodesDirect(next);
-  }, [nodes, setNodesDirect, splineFuture]);
+    setSelectedNodeIdx((idx) => (idx !== null && idx < next.length ? idx : null));
+    setSelectedSegIdx((idx) =>
+      idx !== null && idx < next.length - 1 ? idx : null
+    );
+    if (next.length < 2) {
+      setWholeCurveSelected(false);
+    }
+    setPrimitiveReport(null);
+    setSelectedMethodId(null);
+    setManualParams(null);
+  }, [nodes, setNodesDirect, setPrimitiveReport, splineFuture]);
 
   const handleReverseSpline = useCallback(() => {
     if (nodes.length < 2) return;
@@ -685,6 +707,9 @@ export default function PrimitiveBuilder() {
         } else {
           handleUndo();
         }
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y' && !e.shiftKey) {
+        e.preventDefault();
+        handleRedo();
       } else if (e.key === 'Escape') {
         if (placingUnderlayPivot) {
           setPlacingUnderlayPivot(false);
@@ -1016,6 +1041,30 @@ export default function PrimitiveBuilder() {
   const sampledSpline = useMemo(
     () => sampleSplineByArcLength(nodes, sampleCount, 180),
     [nodes, sampleCount]
+  );
+
+  const curveRulerBounds = useMemo(
+    () =>
+      computeCurveRulerBounds({
+        anchorPoints: nodes.map((n) => n.anchor),
+        densePoints: sampledSpline.densePoints,
+        cursorWorld,
+        minorStepMm: gridConfig.minorStepMm,
+        includeCursor:
+          toolMode === 'draw' &&
+          nodes.length >= 1 &&
+          !placingUnderlayPivot &&
+          !isDraggingCanvas,
+      }),
+    [
+      cursorWorld,
+      gridConfig.minorStepMm,
+      isDraggingCanvas,
+      nodes,
+      placingUnderlayPivot,
+      sampledSpline.densePoints,
+      toolMode,
+    ]
   );
 
   const liveOverlay: {
@@ -1765,7 +1814,8 @@ export default function PrimitiveBuilder() {
 
           <button
             type="button"
-            title="Отменить (Ctrl+Z)"
+            title="Шаг назад (Ctrl+Z)"
+            aria-label="Шаг назад"
             onClick={handleUndo}
             disabled={splinePast.length === 0}
             className="p-1.5 text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 disabled:opacity-40 rounded-md cursor-pointer"
@@ -1774,7 +1824,8 @@ export default function PrimitiveBuilder() {
           </button>
           <button
             type="button"
-            title="Повторить (Ctrl+Shift+Z)"
+            title="Шаг вперед (Ctrl+Y / Ctrl+Shift+Z)"
+            aria-label="Шаг вперед"
             onClick={handleRedo}
             disabled={splineFuture.length === 0}
             className="p-1.5 text-slate-700 dark:text-neutral-200 bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 disabled:opacity-40 rounded-md cursor-pointer"
@@ -2691,6 +2742,7 @@ export default function PrimitiveBuilder() {
             {/* Horizontal Ruler */}
             {showRulers && (
               <div
+                aria-label="Горизонтальная линейка"
                 className="relative overflow-hidden border-b select-none"
                 style={{
                   backgroundColor: palette.rulerBg,
@@ -2698,6 +2750,54 @@ export default function PrimitiveBuilder() {
                 }}
               >
                 <svg className="w-full h-full block" aria-hidden="true">
+                  {curveRulerBounds && (() => {
+                    const x1 = pan.x + curveRulerBounds.minX * zoom;
+                    const x2 = pan.x + curveRulerBounds.maxX * zoom;
+                    if (x2 < -10 || x1 > viewportSize.w + 10) return null;
+                    const sxCur = curveRulerBounds.snappedCursor
+                      ? pan.x + curveRulerBounds.snappedCursor.x * zoom
+                      : null;
+                    return (
+                      <g>
+                        <rect
+                          x={x1}
+                          y={0}
+                          width={Math.max(2, x2 - x1)}
+                          height={32}
+                          fill="rgba(245, 158, 11, 0.18)"
+                        />
+                        <line
+                          x1={x1}
+                          y1={0}
+                          x2={x1}
+                          y2={32}
+                          stroke="#F59E0B"
+                          strokeWidth={1.75}
+                        />
+                        {x2 - x1 > 1 && (
+                          <line
+                            x1={x2}
+                            y1={0}
+                            x2={x2}
+                            y2={32}
+                            stroke="#F59E0B"
+                            strokeWidth={1.75}
+                          />
+                        )}
+                        {sxCur !== null && sxCur > x1 + 1 && sxCur < x2 - 1 && (
+                          <line
+                            x1={sxCur}
+                            y1={0}
+                            x2={sxCur}
+                            y2={32}
+                            stroke="#F59E0B"
+                            strokeWidth={1.3}
+                            strokeDasharray="3 2"
+                          />
+                        )}
+                      </g>
+                    );
+                  })()}
                   {gridBounds.minorXs.map((wx) => {
                     const sx = wx * zoom + pan.x;
                     if (sx < -4 || sx > viewportSize.w + 4) return null;
@@ -2750,12 +2850,41 @@ export default function PrimitiveBuilder() {
                     );
                   })}
                 </svg>
+
+                {/* Curve Width Readout */}
+                {curveRulerBounds && (() => {
+                  const x1 = pan.x + curveRulerBounds.minX * zoom;
+                  const x2 = pan.x + curveRulerBounds.maxX * zoom;
+                  if (x2 < -10 || x1 > viewportSize.w + 10) return null;
+                  const spanMm = Math.max(0, curveRulerBounds.maxX - curveRulerBounds.minX);
+                  const label = formatRulerSpanLabel(
+                    spanMm,
+                    unitMode,
+                    partMm,
+                    moduleParts
+                  );
+                  const visStart = Math.max(0, x1);
+                  const visEnd = Math.min(viewportSize.w, x2);
+                  const badgeX = Math.max(
+                    46,
+                    Math.min(viewportSize.w - 46, (visStart + visEnd) / 2)
+                  );
+                  return (
+                    <div
+                      style={{ left: `${badgeX}px` }}
+                      className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 px-2 py-0.5 rounded bg-amber-500 text-neutral-950 border border-amber-300/80 shadow-sm text-[13px] font-mono font-bold tabular-nums leading-none whitespace-nowrap"
+                    >
+                      {label}
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
             {/* Vertical Ruler (Horizontal readable digits) */}
             {showRulers && (
               <div
+                aria-label="Вертикальная линейка"
                 className="relative overflow-hidden border-r select-none"
                 style={{
                   backgroundColor: palette.rulerBg,
@@ -2763,6 +2892,54 @@ export default function PrimitiveBuilder() {
                 }}
               >
                 <svg className="w-full h-full block" aria-hidden="true">
+                  {curveRulerBounds && (() => {
+                    const y1 = pan.y + curveRulerBounds.minY * zoom;
+                    const y2 = pan.y + curveRulerBounds.maxY * zoom;
+                    if (y2 < -10 || y1 > viewportSize.h + 10) return null;
+                    const syCur = curveRulerBounds.snappedCursor
+                      ? pan.y - curveRulerBounds.snappedCursor.y * zoom
+                      : null;
+                    return (
+                      <g>
+                        <rect
+                          x={0}
+                          y={y1}
+                          width={84}
+                          height={Math.max(2, y2 - y1)}
+                          fill="rgba(245, 158, 11, 0.18)"
+                        />
+                        <line
+                          x1={0}
+                          y1={y1}
+                          x2={84}
+                          y2={y1}
+                          stroke="#F59E0B"
+                          strokeWidth={1.75}
+                        />
+                        {y2 - y1 > 1 && (
+                          <line
+                            x1={0}
+                            y1={y2}
+                            x2={84}
+                            y2={y2}
+                            stroke="#F59E0B"
+                            strokeWidth={1.75}
+                          />
+                        )}
+                        {syCur !== null && syCur > y1 + 1 && syCur < y2 - 1 && (
+                          <line
+                            x1={0}
+                            y1={syCur}
+                            x2={84}
+                            y2={syCur}
+                            stroke="#F59E0B"
+                            strokeWidth={1.3}
+                            strokeDasharray="3 2"
+                          />
+                        )}
+                      </g>
+                    );
+                  })()}
                   {gridBounds.minorYs.map((wySvg) => {
                     const sy = wySvg * zoom + pan.y;
                     if (sy < -4 || sy > viewportSize.h + 4) return null;
@@ -2817,6 +2994,34 @@ export default function PrimitiveBuilder() {
                     );
                   })}
                 </svg>
+
+                {/* Curve Height Readout */}
+                {curveRulerBounds && (() => {
+                  const y1 = pan.y + curveRulerBounds.minY * zoom;
+                  const y2 = pan.y + curveRulerBounds.maxY * zoom;
+                  if (y2 < -10 || y1 > viewportSize.h + 10) return null;
+                  const spanMm = Math.max(0, curveRulerBounds.maxY - curveRulerBounds.minY);
+                  const label = formatRulerSpanLabel(
+                    spanMm,
+                    unitMode,
+                    partMm,
+                    moduleParts
+                  );
+                  const visStart = Math.max(0, y1);
+                  const visEnd = Math.min(viewportSize.h, y2);
+                  const badgeY = Math.max(
+                    16,
+                    Math.min(viewportSize.h - 16, (visStart + visEnd) / 2)
+                  );
+                  return (
+                    <div
+                      style={{ top: `${badgeY}px` }}
+                      className="pointer-events-none absolute left-1/2 -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-amber-500 text-neutral-950 border border-amber-300/80 shadow-sm text-[13px] font-mono font-bold tabular-nums leading-none whitespace-nowrap"
+                    >
+                      {label}
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -3776,6 +3981,48 @@ export default function PrimitiveBuilder() {
                   </div>
                 </div>
               )}
+
+              {/* Undo / Redo Controls on Drawing Canvas */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                className={`absolute bottom-4 left-4 z-10 flex items-center gap-1 p-1 rounded-md border ${
+                  isDarkCanvas
+                    ? 'bg-neutral-900/95 border-neutral-800 text-neutral-200'
+                    : 'bg-white/95 border-slate-200 text-slate-700'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={splinePast.length === 0}
+                  title="Шаг назад (Ctrl+Z)"
+                  aria-label="Шаг назад"
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                    isDarkCanvas
+                      ? 'hover:bg-neutral-800 disabled:hover:bg-transparent'
+                      : 'hover:bg-slate-100 disabled:hover:bg-transparent'
+                  }`}
+                >
+                  <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Шаг назад</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={splineFuture.length === 0}
+                  title="Шаг вперед (Ctrl+Y / Ctrl+Shift+Z)"
+                  aria-label="Шаг вперед"
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                    isDarkCanvas
+                      ? 'hover:bg-neutral-800 disabled:hover:bg-transparent'
+                      : 'hover:bg-slate-100 disabled:hover:bg-transparent'
+                  }`}
+                >
+                  <Redo2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Шаг вперед</span>
+                </button>
+              </div>
             </div>
           </div>
         </section>

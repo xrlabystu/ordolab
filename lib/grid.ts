@@ -70,6 +70,37 @@ export function formatGridAxisLabel(
   return `${formatGridNum(valueParts)}п`;
 }
 
+export function formatRulerSpanLabel(
+  spanMm: number,
+  gridUnit: GridUnit,
+  partMm: number,
+  moduleParts: 12 | 18
+): string {
+  if (gridUnit === 'mm') {
+    const roundedMm = Math.round(Math.abs(spanMm) * 100) / 100;
+    const str = formatGridNum(roundedMm, 2).replace('.', ',');
+    return `${str}мм`;
+  }
+  const safePart = Math.max(0.01, partMm);
+  const totalParts = Math.abs(spanMm) / safePart;
+  const rounded = Math.round(totalParts * 1000) / 1000;
+  const snapped =
+    Math.abs(rounded - Math.round(rounded)) < 1e-4
+      ? Math.round(rounded)
+      : rounded;
+  let m = Math.floor((snapped + 1e-6) / moduleParts);
+  let rem = Math.max(0, Math.round((snapped - m * moduleParts) * 1000) / 1000);
+  if (rem >= moduleParts - 1e-4) {
+    m += 1;
+    rem = 0;
+  }
+  const remStr = formatGridNum(rem, 2).replace('.', ',');
+  if (m === 0) {
+    return `${remStr}p`;
+  }
+  return `${m}m ${remStr}p`;
+}
+
 function getMetricTierLabel(mm: number): string {
   if (mm >= 1000) return 'Метры';
   if (mm >= 100) return 'Дециметры';
@@ -279,3 +310,64 @@ export function snapPointToGridNode(
   };
 }
 
+export interface RulerBounds2D {
+  minX: number;
+  maxX: number;
+  /** Minimum SVG Y (= -CAD_Y) */
+  minY: number;
+  /** Maximum SVG Y (= -CAD_Y) */
+  maxY: number;
+  snappedCursor: { x: number; y: number } | null;
+}
+
+export function computeCurveRulerBounds({
+  anchorPoints,
+  densePoints,
+  cursorWorld,
+  minorStepMm,
+  includeCursor,
+}: {
+  anchorPoints: ReadonlyArray<{ x: number; y: number }>;
+  densePoints: ReadonlyArray<{ x: number; y: number }>;
+  cursorWorld: { x: number; y: number } | null;
+  minorStepMm: number;
+  includeCursor: boolean;
+}): RulerBounds2D | null {
+  if (anchorPoints.length === 0) return null;
+
+  const snappedCursor =
+    includeCursor && cursorWorld
+      ? snapPointToGridNode(cursorWorld, minorStepMm)
+      : null;
+
+  if (anchorPoints.length < 2 && !snappedCursor) return null;
+
+  const basePts =
+    anchorPoints.length >= 2 && densePoints.length > 0
+      ? densePoints
+      : anchorPoints;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  const expand = (p: { x: number; y: number }) => {
+    const px = p.x === 0 ? 0 : p.x;
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    const sy = p.y === 0 ? 0 : -p.y;
+    if (sy < minY) minY = sy;
+    if (sy > maxY) maxY = sy;
+  };
+
+  for (const p of basePts) {
+    expand(p);
+  }
+  if (snappedCursor) {
+    expand(snappedCursor);
+  }
+
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+  return { minX, maxX, minY, maxY, snappedCursor };
+}

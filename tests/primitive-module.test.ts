@@ -46,7 +46,11 @@ import {
   translateUnderlayWithPivot,
   type UnderlayState,
 } from '../lib/primitive-project';
-import { snapPointToGridNode } from '../lib/grid';
+import {
+  computeCurveRulerBounds,
+  formatRulerSpanLabel,
+  snapPointToGridNode,
+} from '../lib/grid';
 
 function fitSplineFromSampledCurve(points: Point2D[]): SplineNode[] {
   // Convert polyline / arc samples into a multi-segment cubic Bezier spline whose anchors & handles lie cleanly along the curve
@@ -222,6 +226,12 @@ test('Geometry: underlay pixelToWorld and worldToPixel round-trip accurately wit
   const snappedZero = snapPointToGridNode({ x: -0.4, y: 0.3 }, 5);
   assert.equal(Object.is(snappedZero.x, -0), false);
   assert.deepEqual(snappedZero, { x: 0, y: 0 });
+
+  // Ruler span formatting for curve dimensions
+  assert.equal(formatRulerSpanLabel(40, 'parts', 10, 12), '4p');
+  assert.equal(formatRulerSpanLabel(155, 'parts', 10, 12), '1m 3,5p');
+  assert.equal(formatRulerSpanLabel(120, 'parts', 10, 12), '1m 0p');
+  assert.equal(formatRulerSpanLabel(35.5, 'mm', 10, 12), '35,5мм');
 });
 
 test('UI & Spline operations: continuity modes, De Casteljau split, merge admissibility, and underlay invariance', () => {
@@ -835,3 +845,65 @@ test('Method rebuild: primitivesToSplineNodes & evaluateMethodForEndpoints rebui
   assert.equal(inc.evaluation.valid, false);
 });
 
+test('Ruler bounds in Draw mode: calculates grid-snapped dimensions from first point to cursor', () => {
+  // No points -> null
+  assert.equal(
+    computeCurveRulerBounds({
+      anchorPoints: [],
+      densePoints: [],
+      cursorWorld: { x: 23, y: -37 },
+      minorStepMm: 5,
+      includeCursor: true,
+    }),
+    null
+  );
+
+  // 1 point in non-draw mode -> null
+  assert.equal(
+    computeCurveRulerBounds({
+      anchorPoints: [{ x: 100, y: 0 }],
+      densePoints: [],
+      cursorWorld: { x: 123.4, y: -37.2 },
+      minorStepMm: 5,
+      includeCursor: false,
+    }),
+    null
+  );
+
+  // 1 point in draw mode -> snaps cursor (123.4, -37.2) to nearest 5mm grid node (125, -35)
+  const onePt = computeCurveRulerBounds({
+    anchorPoints: [{ x: 100, y: 0 }],
+    densePoints: [],
+    cursorWorld: { x: 123.4, y: -37.2 },
+    minorStepMm: 5,
+    includeCursor: true,
+  });
+  assert.ok(onePt);
+  assert.deepEqual(onePt.snappedCursor, { x: 125, y: -35 });
+  assert.equal(onePt.minX, 100);
+  assert.equal(onePt.maxX, 125);
+  assert.equal(onePt.minY, 0);
+  assert.equal(onePt.maxY, 35);
+  assert.equal(formatRulerSpanLabel(onePt.maxX - onePt.minX, 'parts', 10, 12), '2,5p');
+  assert.equal(formatRulerSpanLabel(onePt.maxY - onePt.minY, 'parts', 10, 12), '3,5p');
+
+  // 2 points + cursor extending further -> expands curve bounds to grid-snapped cursor
+  const twoPts = computeCurveRulerBounds({
+    anchorPoints: [
+      { x: 100, y: 0 },
+      { x: 120, y: -30 },
+    ],
+    densePoints: [
+      { x: 100, y: 0 },
+      { x: 112, y: -18 },
+      { x: 120, y: -30 },
+    ],
+    cursorWorld: { x: 148.1, y: -58.9 },
+    minorStepMm: 5,
+    includeCursor: true,
+  });
+  assert.ok(twoPts);
+  assert.deepEqual(twoPts.snappedCursor, { x: 150, y: -60 });
+  assert.equal(twoPts.maxX - twoPts.minX, 50);
+  assert.equal(twoPts.maxY - twoPts.minY, 60);
+});

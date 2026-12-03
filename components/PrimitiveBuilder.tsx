@@ -86,8 +86,10 @@ import {
   type GridUnit,
 } from '@/lib/grid';
 import {
+  PRINTED_EDITION_FIELDS,
   sanitizeDatasetKey,
   sanitizeSourceInfo,
+  type ElementSourceInfo,
   type LibraryNode,
   type PrintedEditionInfo,
   type SourceUrlEntry,
@@ -96,6 +98,9 @@ import {
   BUILT_IN_CONSTRUCTION_METHODS,
   evaluateConstructionMethod,
   evaluateMethodForEndpoints,
+  mergeConstructionMethods,
+  normalizeImportedMethodsPayload,
+  sanitizeMethodSourceOverrides,
   type ConstructionMethodSpec,
   type EvaluatedConstruction,
 } from '@/lib/primitive-methods';
@@ -145,32 +150,6 @@ type DragAction =
   | { kind: 'anchor'; nodeIndex: number; baseNodes: SplineNode[] }
   | { kind: 'handle'; nodeIndex: number; side: 'in' | 'out'; baseNodes: SplineNode[] }
   | { kind: 'all'; startWorld: Point2D; baseNodes: SplineNode[] };
-
-const PRINTED_FIELDS: Array<{
-  key: keyof PrintedEditionInfo;
-  label: string;
-  placeholder: string;
-}> = [
-  { key: 'title', label: 'Основное заглавие', placeholder: 'Название книги / альбома' },
-  {
-    key: 'subtitle',
-    label: 'Сведения, относящиеся к заглавию',
-    placeholder: 'Подзаголовок, тип издания',
-  },
-  {
-    key: 'responsibility',
-    label: 'Сведения об ответственности',
-    placeholder: 'Автор, редактор, составитель',
-  },
-  { key: 'edition', label: 'Издание', placeholder: 'Если не первое издание' },
-  {
-    key: 'publication',
-    label: 'Выходные данные',
-    placeholder: 'Место, издательство, год',
-  },
-  { key: 'extent', label: 'Объём', placeholder: 'Общее количество страниц' },
-  { key: 'pages', label: 'Страница', placeholder: 'Диапазон страниц / номер рисунка' },
-];
 
 function roundDisplay(n: number, decimals = 2): string {
   const f = 10 ** decimals;
@@ -386,6 +365,8 @@ export default function PrimitiveBuilder() {
     setShowRulers,
     customConstructionMethods,
     setCustomConstructionMethods,
+    methodSourceOverrides,
+    setMethodSourceOverrides,
     primitiveSplineNodes,
     setPrimitiveSplineNodes,
     primitiveUnderlay,
@@ -503,12 +484,33 @@ export default function PrimitiveBuilder() {
   const [promptCopied, setPromptCopied] = useState<boolean>(false);
   const [showPromptHistory, setShowPromptHistory] = useState<boolean>(false);
 
+  // Method source editing modal
+  const [methodSourceModalTarget, setMethodSourceModalTarget] = useState<{
+    methodId: string;
+    methodName: string;
+  } | null>(null);
+  const [methodSourceDraftUrls, setMethodSourceDraftUrls] = useState<SourceUrlEntry[]>(
+    []
+  );
+  const [methodSourceDraftPrinted, setMethodSourceDraftPrinted] = useState<
+    Record<keyof PrintedEditionInfo, string>
+  >({
+    title: '',
+    subtitle: '',
+    responsibility: '',
+    edition: '',
+    publication: '',
+    extent: '',
+    pages: '',
+  });
+
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const canvasSettingsRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragAction | null>(null);
   const analysisAbortRef = useRef<AbortController | null>(null);
   const underlayInputRef = useRef<HTMLInputElement | null>(null);
   const projectImportRef = useRef<HTMLInputElement | null>(null);
+  const methodImportFileRef = useRef<HTMLInputElement | null>(null);
   const promptCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -520,8 +522,28 @@ export default function PrimitiveBuilder() {
   }, []);
 
   const allMethods = useMemo(
-    () => [...BUILT_IN_CONSTRUCTION_METHODS, ...customConstructionMethods],
+    () =>
+      mergeConstructionMethods(
+        BUILT_IN_CONSTRUCTION_METHODS,
+        customConstructionMethods,
+        methodSourceOverrides
+      ),
+    [customConstructionMethods, methodSourceOverrides]
+  );
+
+  const customMethodIdSet = useMemo(
+    () => new Set(customConstructionMethods.map((m) => m.id)),
     [customConstructionMethods]
+  );
+
+  const resolvedCustomMethods = useMemo(
+    () =>
+      mergeConstructionMethods(
+        [],
+        customConstructionMethods,
+        methodSourceOverrides
+      ),
+    [customConstructionMethods, methodSourceOverrides]
   );
 
   // Measure canvas wrapper cleanly with ResizeObserver
@@ -768,6 +790,10 @@ export default function PrimitiveBuilder() {
         e.preventDefault();
         handleRedo();
       } else if (e.key === 'Escape') {
+        if (methodSourceModalTarget) {
+          setMethodSourceModalTarget(null);
+          return;
+        }
         if (canvasSettingsOpen) {
           setCanvasSettingsOpen(false);
           return;
@@ -833,6 +859,7 @@ export default function PrimitiveBuilder() {
     handleRedo,
     handleUndo,
     isCanvasFullscreen,
+    methodSourceModalTarget,
     nodes,
     pivotSelected,
     placingUnderlayPivot,
@@ -1141,11 +1168,14 @@ export default function PrimitiveBuilder() {
     metrics: CurveComparisonMetrics | null;
   } | null = useMemo(() => {
     if (!activeResultEntry || nodes.length < 2) return null;
+    const resolvedMethod =
+      allMethods.find((m) => m.id === activeResultEntry.method.id) ??
+      activeResultEntry.method;
     const params = manualParams ?? activeResultEntry.params;
     const start = nodes[0].anchor;
     const end = nodes[nodes.length - 1].anchor;
     const evaluation = evaluateConstructionMethod(
-      activeResultEntry.method,
+      resolvedMethod,
       start,
       end,
       params
@@ -1162,13 +1192,14 @@ export default function PrimitiveBuilder() {
           )
         : null;
     return {
-      method: activeResultEntry.method,
+      method: resolvedMethod,
       params,
       evaluation,
       metrics,
     };
   }, [
     activeResultEntry,
+    allMethods,
     manualParams,
     nodes,
     partMm,
@@ -1658,6 +1689,9 @@ export default function PrimitiveBuilder() {
           }
         : undefined,
       customMethods: customConstructionMethods,
+      ...(Object.keys(methodSourceOverrides).length > 0
+        ? { methodSourceOverrides }
+        : {}),
       source: sanitizeSourceInfo({ urls: saveUrls, printed: savePrinted }),
       exportedAt: new Date().toISOString(),
     };
@@ -1685,7 +1719,18 @@ export default function PrimitiveBuilder() {
       if (typeof parsed.partMm === 'number' && parsed.partMm > 0) setPartMm(parsed.partMm);
       if (parsed.moduleParts === 12 || parsed.moduleParts === 18) setModuleParts(parsed.moduleParts);
       if (Array.isArray(parsed.customMethods)) {
-        setCustomConstructionMethods(parsed.customMethods);
+        setCustomConstructionMethods(
+          parsed.customMethods.map((cm) => {
+            const cleanSrc = sanitizeSourceInfo(cm.source);
+            const { source: _ignored, ...rest } = cm;
+            return cleanSrc ? { ...rest, source: cleanSrc } : rest;
+          })
+        );
+      }
+      if (parsed.methodSourceOverrides !== undefined) {
+        setMethodSourceOverrides(
+          sanitizeMethodSourceOverrides(parsed.methodSourceOverrides)
+        );
       }
       commitSplineChange(() => parsed.spline as SplineNode[]);
       setPrimitiveReport(null);
@@ -1696,41 +1741,189 @@ export default function PrimitiveBuilder() {
     }
   };
 
+  const openMethodSourceModal = (method: ConstructionMethodSpec) => {
+    const existing = method.source;
+    setMethodSourceDraftUrls(
+      existing?.urls && existing.urls.length > 0
+        ? existing.urls.map((item) => ({
+            url: item.url ?? '',
+            description: item.description ?? '',
+          }))
+        : [{ url: '', description: '' }]
+    );
+    setMethodSourceDraftPrinted({
+      title: existing?.printed?.title ?? '',
+      subtitle: existing?.printed?.subtitle ?? '',
+      responsibility: existing?.printed?.responsibility ?? '',
+      edition: existing?.printed?.edition ?? '',
+      publication: existing?.printed?.publication ?? '',
+      extent: existing?.printed?.extent ?? '',
+      pages: existing?.printed?.pages ?? '',
+    });
+    setMethodSourceModalTarget({
+      methodId: method.id,
+      methodName: method.name,
+    });
+  };
+
+  const handleSaveMethodSourceModal = () => {
+    if (!methodSourceModalTarget) return;
+    const { methodId, methodName } = methodSourceModalTarget;
+    const sanitized = sanitizeSourceInfo({
+      urls: methodSourceDraftUrls,
+      printed: methodSourceDraftPrinted,
+    });
+
+    const isCustom = customConstructionMethods.some((cm) => cm.id === methodId);
+    if (isCustom) {
+      setCustomConstructionMethods((prev) =>
+        prev.map((cm) => {
+          if (cm.id !== methodId) return cm;
+          const { source: _removed, ...rest } = cm;
+          return sanitized ? { ...rest, source: sanitized } : rest;
+        })
+      );
+      setMethodSourceOverrides((prev) => {
+        if (!(methodId in prev)) return prev;
+        const next = { ...prev };
+        delete next[methodId];
+        return next;
+      });
+    } else {
+      const builtInOrig = BUILT_IN_CONSTRUCTION_METHODS.find(
+        (bm) => bm.id === methodId
+      );
+      setMethodSourceOverrides((prev) => {
+        const next = { ...prev };
+        if (sanitized) {
+          next[methodId] = sanitized;
+        } else if (builtInOrig?.source) {
+          next[methodId] = null;
+        } else {
+          delete next[methodId];
+        }
+        return next;
+      });
+    }
+
+    setPrimitiveReport((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        results: prev.results.map((entry) => {
+          if (entry.method.id !== methodId) return entry;
+          const { source: _removed, ...rest } = entry.method;
+          return {
+            ...entry,
+            method: sanitized ? { ...rest, source: sanitized } : rest,
+          };
+        }),
+      };
+    });
+
+    setMethodSourceModalTarget(null);
+    setStatusMessage({
+      kind: 'success',
+      text: sanitized
+        ? `Источник информации для метода «${methodName}» сохранён.`
+        : `Источник информации для метода «${methodName}» очищен.`,
+    });
+  };
+
+  const handleDownloadMethodFile = (method: ConstructionMethodSpec) => {
+    const fileKey = sanitizeDatasetKey(method.id, 'custom_method');
+    const blob = new Blob([JSON.stringify(method, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${fileKey}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setStatusMessage({
+      kind: 'success',
+      text: `Метод «${method.name}» сохранён в файл ${fileKey}.json.`,
+    });
+  };
+
+  const handleExportCustomMethodsFile = () => {
+    if (resolvedCustomMethods.length === 0) return;
+    if (resolvedCustomMethods.length === 1) {
+      handleDownloadMethodFile(resolvedCustomMethods[0]);
+      return;
+    }
+    const blob = new Blob([JSON.stringify(resolvedCustomMethods, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'ordolab_custom_methods.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setStatusMessage({
+      kind: 'success',
+      text: `Сохранено ${resolvedCustomMethods.length} польз. методов в файл ordolab_custom_methods.json.`,
+    });
+  };
+
   const handleImportCustomMethod = () => {
     try {
-      const parsed = JSON.parse(methodImportText) as ConstructionMethodSpec;
-      if (!parsed.id || !parsed.name || !parsed.differentiatingFeature) {
-        setMethodImportErr('Требуются поля id, name и differentiatingFeature.');
+      const rawParsed = JSON.parse(methodImportText) as unknown;
+      const normalizedRes = normalizeImportedMethodsPayload(rawParsed);
+      if (!normalizedRes.ok) {
+        setMethodImportErr(normalizedRes.error);
         return;
       }
-      const normalized: ConstructionMethodSpec = {
-        ...parsed,
-        version: parsed.version || '1.0.0',
-        inputParams: Array.isArray(parsed.inputParams) ? parsed.inputParams : [],
-        dependentQuantities: Array.isArray(parsed.dependentQuantities)
-          ? parsed.dependentQuantities
-          : [],
-        declarativeOps: Array.isArray(parsed.declarativeOps)
-          ? parsed.declarativeOps
-          : [],
-        admissibilityRules: Array.isArray(parsed.admissibilityRules)
-          ? parsed.admissibilityRules
-          : [],
-        status: parsed.status === 'incomplete_source' ? 'incomplete_source' : 'ready',
-      };
+      const imported = normalizedRes.methods;
+      const importedIds = new Set(imported.map((m) => m.id));
       setCustomConstructionMethods((prev) => [
-        ...prev.filter((m) => m.id !== normalized.id),
-        normalized,
+        ...prev.filter((m) => !importedIds.has(m.id)),
+        ...imported,
       ]);
+      setMethodSourceOverrides((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const id of importedIds) {
+          if (id in next) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
       setMethodImportErr(null);
       setMethodImportOpen(false);
       setMethodImportText('');
       setStatusMessage({
         kind: 'success',
-        text: `Метод «${normalized.name}» добавлен в библиотеку методов.`,
+        text:
+          imported.length === 1
+            ? `Метод «${imported[0].name}» добавлен в библиотеку методов.`
+            : `Добавлено методов в библиотеку: ${imported.length}.`,
       });
     } catch {
       setMethodImportErr('Невалидный JSON метода построения.');
+    }
+  };
+
+  const handleImportMethodFile = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setMethodImportText(text);
+      setMethodImportErr(null);
+    } catch {
+      setMethodImportErr('Не удалось прочитать JSON-файл метода.');
     }
   };
 
@@ -5385,7 +5578,7 @@ export default function PrimitiveBuilder() {
                   <h3 className="text-xs font-semibold text-slate-900 dark:text-neutral-100 leading-tight">
                     Библиотека методов построения
                   </h3>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => setPromptModalOpen(true)}
@@ -5406,93 +5599,228 @@ export default function PrimitiveBuilder() {
                       <Plus className="w-3 h-3" />
                       <span>JSON-метод</span>
                     </button>
+                    <button
+                      type="button"
+                      disabled={resolvedCustomMethods.length === 0}
+                      onClick={handleExportCustomMethodsFile}
+                      title={
+                        resolvedCustomMethods.length > 0
+                          ? `Сохранить созданные пользователем методы в файл (${resolvedCustomMethods.length})`
+                          : 'Пока нет созданных пользователем методов для сохранения'
+                      }
+                      className={`px-2 py-1 text-[11px] font-medium rounded border flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors ${
+                        resolvedCustomMethods.length > 0
+                          ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/35 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800/70'
+                          : 'bg-slate-100 dark:bg-neutral-800 border-slate-200 dark:border-neutral-700 text-slate-600 dark:text-neutral-400'
+                      }`}
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>
+                        Экспорт
+                        {resolvedCustomMethods.length > 0
+                          ? ` (${resolvedCustomMethods.length})`
+                          : ''}
+                      </span>
+                    </button>
                   </div>
                 </div>
 
-                {allMethods.map((m) => (
-                  <article
-                    key={m.id}
-                    className="p-3 rounded-md border border-slate-200 dark:border-neutral-800 space-y-2 text-xs"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-semibold text-slate-900 dark:text-neutral-100">
-                          {m.name}
+                {allMethods.map((m) => {
+                  const isCustom = customMethodIdSet.has(m.id);
+                  const hasSource = Boolean(m.source);
+                  const printedParts = m.source?.printed
+                    ? [
+                        m.source.printed.responsibility,
+                        m.source.printed.title,
+                        m.source.printed.subtitle,
+                        m.source.printed.edition,
+                        m.source.printed.publication,
+                        m.source.printed.extent,
+                        m.source.printed.pages,
+                      ].filter((v): v is string => Boolean(v && v.trim()))
+                    : [];
+                  return (
+                    <article
+                      key={m.id}
+                      className="p-3 rounded-md border border-slate-200 dark:border-neutral-800 space-y-2 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 dark:text-neutral-100 flex items-center gap-1.5 flex-wrap">
+                            <span>{m.name}</span>
+                            {isCustom && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-emerald-100/80 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70 leading-none">
+                                мой
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                            {m.differentiatingFeature}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                          {m.differentiatingFeature}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isCustom && (
+                            <button
+                              type="button"
+                              title="Сохранить метод в файл (.json)"
+                              aria-label="Сохранить метод в файл"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDownloadMethodFile(m);
+                              }}
+                              className="p-1 rounded transition-colors cursor-pointer text-emerald-700 dark:text-emerald-400 bg-emerald-50/80 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            title={
+                              hasSource
+                                ? 'Источник информации (привязан — нажмите для редактирования)'
+                                : 'Привязать источник информации'
+                            }
+                            aria-label="Источник информации"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openMethodSourceModal(m);
+                            }}
+                            className={`p-1 rounded transition-colors cursor-pointer ${
+                              hasSource
+                                ? 'text-amber-700 dark:text-amber-400 bg-amber-100/80 dark:bg-amber-950/60 hover:bg-amber-200/80 dark:hover:bg-amber-900/70'
+                                : 'text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                            }`}
+                          >
+                            <BookOpen className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="font-mono text-[10px] text-slate-500 dark:text-neutral-400">
+                            v{m.version}
+                          </span>
                         </div>
                       </div>
-                      <span className="font-mono text-[10px] text-slate-500 dark:text-neutral-400 shrink-0">
-                        v{m.version}
-                      </span>
-                    </div>
 
-                    <p className="text-[11px] text-slate-600 dark:text-neutral-300 leading-relaxed">
-                      {m.geometricPrinciple}
-                    </p>
+                      <p className="text-[11px] text-slate-600 dark:text-neutral-300 leading-relaxed">
+                        {m.geometricPrinciple}
+                      </p>
 
-                    {m.documentedDimensions && m.documentedDimensions.length > 0 && (
-                      <div className="p-2 rounded bg-slate-50 dark:bg-neutral-800/60 text-[11px] font-mono tabular-nums space-y-0.5">
-                        <div className="font-sans font-medium text-slate-600 dark:text-neutral-300">
-                          Зафиксированные размеры трактата:
+                      {m.documentedDimensions && m.documentedDimensions.length > 0 && (
+                        <div className="p-2 rounded bg-slate-50 dark:bg-neutral-800/60 text-[11px] font-mono tabular-nums space-y-0.5">
+                          <div className="font-sans font-medium text-slate-600 dark:text-neutral-300">
+                            Зафиксированные размеры трактата:
+                          </div>
+                          <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+                            {m.documentedDimensions.map((d) => (
+                              <span key={d.label}>
+                                {d.label} = {d.value}
+                              </span>
+                            ))}
+                          </div>
                         </div>
-                        <div className="flex flex-wrap gap-x-3 gap-y-0.5">
-                          {m.documentedDimensions.map((d) => (
-                            <span key={d.label}>
-                              {d.label} = {d.value}
+                      )}
+
+                      {hasSource && m.source && (
+                        <div className="p-2 rounded bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/50 text-[11px] space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-amber-900 dark:text-amber-200 flex items-center gap-1">
+                              <BookOpen className="w-3 h-3 shrink-0 text-amber-700 dark:text-amber-400" />
+                              <span>Источник информации</span>
                             </span>
-                          ))}
+                            <button
+                              type="button"
+                              onClick={() => openMethodSourceModal(m)}
+                              className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer shrink-0"
+                            >
+                              Изменить
+                            </button>
+                          </div>
+                          {printedParts.length > 0 && (
+                            <p className="text-slate-700 dark:text-neutral-300 leading-snug">
+                              {printedParts.join(' · ')}
+                            </p>
+                          )}
+                          {m.source.urls && m.source.urls.length > 0 && (
+                            <ul className="space-y-0.5">
+                              {m.source.urls.map((u, idx) => {
+                                const isHttpUrl = /^https?:\/\//i.test(u.url);
+                                return (
+                                  <li key={idx} className="min-w-0 truncate">
+                                    {u.url ? (
+                                      isHttpUrl ? (
+                                        <a
+                                          href={u.url}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          title={u.url}
+                                          className="font-mono text-[10.5px] text-amber-800 dark:text-amber-300 hover:underline"
+                                        >
+                                          {u.url}
+                                        </a>
+                                      ) : (
+                                        <span className="font-mono text-[10.5px] text-slate-700 dark:text-neutral-300">
+                                          {u.url}
+                                        </span>
+                                      )
+                                    ) : null}
+                                    {u.description && (
+                                      <span className="text-slate-600 dark:text-neutral-400">
+                                        {u.url ? ` — ${u.description}` : u.description}
+                                      </span>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
                         </div>
-                      </div>
-                    )}
+                      )}
 
-                    {m.status === 'incomplete_source' && m.missingConditions && (
-                      <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
-                        <div className="font-semibold flex items-center gap-1">
-                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                          <span>Недостающие геометрические условия (не додумываются):</span>
+                      {m.status === 'incomplete_source' && m.missingConditions && (
+                        <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                          <div className="font-semibold flex items-center gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>Недостающие геометрические условия (не додумываются):</span>
+                          </div>
+                          <ul className="list-disc pl-4 space-y-0.5">
+                            {m.missingConditions.map((mc, i) => (
+                              <li key={i}>{mc}</li>
+                            ))}
+                          </ul>
                         </div>
-                        <ul className="list-disc pl-4 space-y-0.5">
-                          {m.missingConditions.map((mc, i) => (
-                            <li key={i}>{mc}</li>
-                          ))}
-                        </ul>
+                      )}
+
+                      <div className="text-[11px] text-slate-500 dark:text-neutral-400 space-y-0.5">
+                        <div>Операции: {m.declarativeOps.join(' ')}</div>
+                        <div>Допустимость: {m.admissibilityRules.join('; ')}</div>
                       </div>
-                    )}
 
-                    <div className="text-[11px] text-slate-500 dark:text-neutral-400 space-y-0.5">
-                      <div>Операции: {m.declarativeOps.join(' ')}</div>
-                      <div>Допустимость: {m.admissibilityRules.join('; ')}</div>
-                    </div>
-
-                    <div className="pt-2 border-t border-slate-100 dark:border-neutral-800/80 flex items-center justify-between gap-2">
-                      <span className="text-[10.5px] text-slate-500 dark:text-neutral-400 leading-tight">
-                        {nodes.length < 2
-                          ? 'Постройте кривую (мин. 2 точки)'
-                          : m.status === 'incomplete_source'
-                            ? 'Недостаёт условий в источнике'
-                            : 'Перестроить по 1-й и последней точкам'}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={nodes.length < 2 || m.status === 'incomplete_source'}
-                        onClick={() => handleBuildCurveByMethod(m)}
-                        title={
-                          nodes.length < 2
-                            ? 'Постройте кривую минимум из 2 точек, чтобы активировать кнопку'
+                      <div className="pt-2 border-t border-slate-100 dark:border-neutral-800/80 flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] text-slate-500 dark:text-neutral-400 leading-tight">
+                          {nodes.length < 2
+                            ? 'Постройте кривую (мин. 2 точки)'
                             : m.status === 'incomplete_source'
-                              ? 'Недостаточно геометрических условий в источнике'
-                              : `Перестроить кривую по методу «${m.name}» по первой и последней точкам (промежуточные точки будут удалены)`
-                        }
-                        className="px-2.5 py-1 text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded flex items-center gap-1 whitespace-nowrap cursor-pointer shrink-0 transition-colors"
-                      >
-                        <Play className="w-3 h-3" />
-                        <span>Построить</span>
-                      </button>
-                    </div>
-                  </article>
-                ))}
+                              ? 'Недостаёт условий в источнике'
+                              : 'Перестроить по 1-й и последней точкам'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={nodes.length < 2 || m.status === 'incomplete_source'}
+                          onClick={() => handleBuildCurveByMethod(m)}
+                          title={
+                            nodes.length < 2
+                              ? 'Постройте кривую минимум из 2 точек, чтобы активировать кнопку'
+                              : m.status === 'incomplete_source'
+                                ? 'Недостаточно геометрических условий в источнике'
+                                : `Перестроить кривую по методу «${m.name}» по первой и последней точкам (промежуточные точки будут удалены)`
+                          }
+                          className="px-2.5 py-1 text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded flex items-center gap-1 whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+                        >
+                          <Play className="w-3 h-3" />
+                          <span>Построить</span>
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -5677,7 +6005,7 @@ export default function PrimitiveBuilder() {
                 ))}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {PRINTED_FIELDS.map((f) => (
+                  {PRINTED_EDITION_FIELDS.map((f) => (
                     <label key={f.key} className="space-y-0.5">
                       <span className="text-[11px] text-slate-500 dark:text-neutral-400">
                         {f.label} (до 150 симв.)
@@ -5737,7 +6065,7 @@ export default function PrimitiveBuilder() {
             className="w-full max-w-lg bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 rounded-lg p-5 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">
                 Добавить декларативный JSON-метод построения
               </h3>
@@ -5748,6 +6076,26 @@ export default function PrimitiveBuilder() {
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                Вставьте JSON одного метода или массива методов, либо загрузите файл:
+              </span>
+              <button
+                type="button"
+                onClick={() => methodImportFileRef.current?.click()}
+                className="px-2.5 py-1 text-[11px] font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Upload className="w-3 h-3" />
+                <span>Из .json</span>
+              </button>
+              <input
+                ref={methodImportFileRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportMethodFile}
+                className="hidden"
+              />
             </div>
             <textarea
               rows={10}
@@ -5987,23 +6335,229 @@ export default function PrimitiveBuilder() {
               </p>
             </div>
 
-            <div className="px-5 py-3 border-t border-slate-200 dark:border-neutral-800 flex items-center justify-end gap-2">
+              <div className="px-5 py-3 border-t border-slate-200 dark:border-neutral-800 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQuickExportModalOpen(false)}
+                  className="px-3.5 py-1.5 text-xs bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded-md cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md cursor-pointer flex items-center gap-1.5 transition-colors"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>Экспортировать</span>
+                </button>
+              </div>
+          </form>
+        </div>
+      )}
+
+      {/* METHOD SOURCE INFO MODAL */}
+      {methodSourceModalTarget && (
+        <div
+          onClick={() => setMethodSourceModalTarget(null)}
+          className="fixed inset-0 z-50 bg-neutral-950/80 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-800 rounded-lg w-full max-w-2xl max-h-[90vh] flex flex-col shadow-lg"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-neutral-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-50 flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span>Источник информации</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-neutral-400 truncate mt-0.5">
+                  Метод: «{methodSourceModalTarget.methodName}»
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setQuickExportModalOpen(false)}
-                className="px-3.5 py-1.5 text-xs bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded-md cursor-pointer"
+                onClick={() => setMethodSourceModalTarget(null)}
+                aria-label="Закрыть"
+                className="p-1 text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 cursor-pointer"
               >
-                Отмена
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md cursor-pointer flex items-center gap-1.5 transition-colors"
-              >
-                <FolderPlus className="w-3.5 h-3.5" />
-                <span>Экспортировать</span>
+                <X className="w-4 h-4" />
               </button>
             </div>
-          </form>
+
+            <div className="p-5 overflow-y-auto space-y-5 flex-1 min-h-0">
+              {/* URLs Section */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                    Веб-источники (URL)
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMethodSourceDraftUrls((prev) => [
+                        ...prev,
+                        { url: '', description: '' },
+                      ])
+                    }
+                    className="px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 border border-amber-200 dark:border-amber-800/60 rounded-md flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Добавить URL</span>
+                  </button>
+                </div>
+
+                {methodSourceDraftUrls.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 dark:text-neutral-400">
+                    Нет добавленных ссылок. Нажмите «Добавить URL», чтобы указать адрес источника.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {methodSourceDraftUrls.map((entry, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3 rounded-md border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/50 space-y-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-mono text-slate-400 dark:text-neutral-500 shrink-0">
+                            #{idx + 1}
+                          </span>
+                          <input
+                            type="url"
+                            value={entry.url}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setMethodSourceDraftUrls((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, url: val } : item
+                                )
+                              );
+                            }}
+                            placeholder="https://..."
+                            className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-neutral-900 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
+                          />
+                          <button
+                            type="button"
+                            title="Удалить URL"
+                            aria-label="Удалить URL"
+                            onClick={() =>
+                              setMethodSourceDraftUrls((prev) =>
+                                prev.filter((_, i) => i !== idx)
+                              )
+                            }
+                            className="p-1.5 text-slate-400 dark:text-neutral-500 hover:text-red-600 dark:hover:text-red-400 rounded cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-[11px] text-slate-600 dark:text-neutral-400">
+                              Пояснение к ссылке
+                            </label>
+                            <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-neutral-500">
+                              {(entry.description ?? '').length}/500
+                            </span>
+                          </div>
+                          <textarea
+                            rows={2}
+                            maxLength={500}
+                            value={entry.description ?? ''}
+                            onChange={(e) => {
+                              const val = e.target.value.slice(0, 500);
+                              setMethodSourceDraftUrls((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, description: val } : item
+                                )
+                              );
+                            }}
+                            placeholder="Пояснение к URL (до 500 символов)..."
+                            className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-neutral-900 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500 resize-y"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Printed Edition Section */}
+              <div className="pt-4 border-t border-slate-200 dark:border-neutral-800 space-y-3">
+                <h4 className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                  Печатное издание (библиографические сведения)
+                </h4>
+                <div className="space-y-2.5">
+                  {PRINTED_EDITION_FIELDS.map((field) => {
+                    const val = methodSourceDraftPrinted[field.key];
+                    return (
+                      <div key={field.key}>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label className="text-[11px] font-medium text-slate-700 dark:text-neutral-300">
+                            {field.label}
+                          </label>
+                          <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-neutral-500 shrink-0">
+                            {val.length}/150
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          maxLength={150}
+                          value={val}
+                          onChange={(e) => {
+                            const nextVal = e.target.value.slice(0, 150);
+                            setMethodSourceDraftPrinted((prev) => ({
+                              ...prev,
+                              [field.key]: nextVal,
+                            }));
+                          }}
+                          placeholder={field.placeholder}
+                          className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 placeholder:text-slate-400 dark:placeholder:text-neutral-500 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-neutral-800 flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setMethodSourceDraftUrls([{ url: '', description: '' }]);
+                  setMethodSourceDraftPrinted({
+                    title: '',
+                    subtitle: '',
+                    responsibility: '',
+                    edition: '',
+                    publication: '',
+                    extent: '',
+                    pages: '',
+                  });
+                }}
+                className="px-3 py-1.5 text-xs font-medium text-slate-500 dark:text-neutral-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-neutral-800 rounded-md cursor-pointer transition-colors"
+              >
+                Очистить поля
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMethodSourceModalTarget(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800 rounded-md cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveMethodSourceModal}
+                  className="px-4 py-2 text-xs font-semibold text-white dark:text-neutral-950 bg-slate-900 dark:bg-neutral-50 hover:bg-slate-800 dark:hover:bg-neutral-200 rounded-md cursor-pointer"
+                >
+                  Сохранить источник
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

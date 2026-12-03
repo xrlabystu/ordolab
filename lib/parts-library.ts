@@ -26,6 +26,7 @@ export interface ElementSourceInfo {
 export interface PartCall {
   name: string;
   args: Record<string, ParamExpr | boolean>;
+  tag?: string;
   source?: ElementSourceInfo;
 }
 
@@ -39,6 +40,7 @@ export interface PrimitiveLibraryMeta {
 export interface LibraryNode {
   level: number;
   label?: string;
+  tag?: string;
   description?: string;
   section?: string;
   differentiatingFeature?: string;
@@ -49,6 +51,12 @@ export interface LibraryNode {
   source?: ElementSourceInfo;
   args: string[];
   parts: PartCall[];
+}
+
+export function sanitizeTag(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().slice(0, 48);
+  return trimmed || undefined;
 }
 
 export type PartsDataset = Record<string, LibraryNode>;
@@ -62,6 +70,48 @@ const PRINTED_FIELD_KEYS = [
   'extent',
   'pages',
 ] as const;
+
+export const PRINTED_EDITION_FIELDS: Array<{
+  key: keyof PrintedEditionInfo;
+  label: string;
+  placeholder: string;
+}> = [
+  {
+    key: 'title',
+    label: 'Основное заглавие',
+    placeholder: 'Название книги / альбома',
+  },
+  {
+    key: 'subtitle',
+    label: 'Сведения, относящиеся к заглавию',
+    placeholder: 'Подзаголовок, тип издания в квадратных скобках, если нужно',
+  },
+  {
+    key: 'responsibility',
+    label: 'Сведения об ответственности',
+    placeholder: 'Автор, редактор, составитель; для сборника — под редакцией',
+  },
+  {
+    key: 'edition',
+    label: 'Издание',
+    placeholder: 'Если это не первое издание',
+  },
+  {
+    key: 'publication',
+    label: 'Выходные данные',
+    placeholder: 'Место издания, издательство, год',
+  },
+  {
+    key: 'extent',
+    label: 'Объём',
+    placeholder: 'Общее количество страниц',
+  },
+  {
+    key: 'pages',
+    label: 'Страница',
+    placeholder: 'Диапазон страниц / номер рисунка',
+  },
+];
 
 export function sanitizeSourceInfo(raw: unknown): ElementSourceInfo | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -187,6 +237,7 @@ export function validatePartsDatasetInput(
           : undefined;
 
     const sanitizedSource = sanitizeSourceInfo(candidate.source);
+    const sanitizedNodeTag = sanitizeTag(candidate.tag);
     const differentiatingFeature =
       typeof candidate.differentiatingFeature === 'string' &&
       candidate.differentiatingFeature.trim()
@@ -216,6 +267,7 @@ export function validatePartsDatasetInput(
     validated[key] = {
       level: candidate.level,
       label: typeof candidate.label === 'string' ? candidate.label : key,
+      ...(sanitizedNodeTag ? { tag: sanitizedNodeTag } : {}),
       description:
         typeof candidate.description === 'string' ? candidate.description : undefined,
       ...(customSection ? { section: customSection } : {}),
@@ -229,12 +281,14 @@ export function validatePartsDatasetInput(
       parts: candidate.parts.map((p) => {
         const item = p as Record<string, unknown>;
         const partSource = sanitizeSourceInfo(item.source);
+        const partTag = sanitizeTag(item.tag);
         return {
           name: String(item.name ?? ''),
           args:
             item.args && typeof item.args === 'object'
               ? (item.args as Record<string, ParamExpr | boolean>)
               : {},
+          ...(partTag ? { tag: partTag } : {}),
           ...(partSource ? { source: partSource } : {}),
         };
       }),

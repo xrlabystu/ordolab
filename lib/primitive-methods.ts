@@ -3,7 +3,12 @@ import {
   type GeometryPrimitive,
   type Point2D,
 } from './cad-engine';
-import type { ElementSourceInfo, ParamExpr, PartCall } from './parts-library';
+import {
+  sanitizeSourceInfo,
+  type ElementSourceInfo,
+  type ParamExpr,
+  type PartCall,
+} from './parts-library';
 
 export type MethodStatus = 'ready' | 'incomplete_source';
 
@@ -3019,3 +3024,114 @@ export const BUILT_IN_CONSTRUCTION_METHODS: ConstructionMethodSpec[] = [
     ],
   },
 ];
+
+export function sanitizeMethodSourceOverrides(
+  raw: unknown
+): Record<string, ElementSourceInfo | null> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, ElementSourceInfo | null> = {};
+  for (const [id, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!id.trim()) continue;
+    if (val === null) {
+      result[id] = null;
+    } else {
+      const cleaned = sanitizeSourceInfo(val);
+      if (cleaned) {
+        result[id] = cleaned;
+      }
+    }
+  }
+  return result;
+}
+
+export function mergeConstructionMethods(
+  builtIn: readonly ConstructionMethodSpec[],
+  customMethods: readonly ConstructionMethodSpec[],
+  sourceOverrides: Readonly<Record<string, ElementSourceInfo | null>> = {}
+): ConstructionMethodSpec[] {
+  return [...builtIn, ...customMethods].map((method) => {
+    if (Object.prototype.hasOwnProperty.call(sourceOverrides, method.id)) {
+      const override = sourceOverrides[method.id];
+      if (override === null) {
+        const { source: _removed, ...rest } = method;
+        return rest;
+      }
+      const sanitized = sanitizeSourceInfo(override);
+      if (sanitized) {
+        return { ...method, source: sanitized };
+      }
+      const { source: _removed, ...rest } = method;
+      return rest;
+    }
+    if (method.source) {
+      const sanitized = sanitizeSourceInfo(method.source);
+      if (sanitized) {
+        return { ...method, source: sanitized };
+      }
+      const { source: _removed, ...rest } = method;
+      return rest;
+    }
+    return method;
+  });
+}
+
+export function normalizeImportedMethodsPayload(
+  raw: unknown
+):
+  | { ok: true; methods: ConstructionMethodSpec[] }
+  | { ok: false; error: string } {
+  let candidates: unknown[];
+  if (Array.isArray(raw)) {
+    candidates = raw;
+  } else if (
+    raw &&
+    typeof raw === 'object' &&
+    Array.isArray((raw as { methods?: unknown }).methods)
+  ) {
+    candidates = (raw as { methods: unknown[] }).methods;
+  } else if (raw && typeof raw === 'object') {
+    candidates = [raw];
+  } else {
+    return { ok: false, error: 'Невалидный JSON метода построения.' };
+  }
+
+  if (candidates.length === 0) {
+    return { ok: false, error: 'Список методов в JSON пуст.' };
+  }
+
+  const normalizedList: ConstructionMethodSpec[] = [];
+  for (const item of candidates) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, error: 'Каждый метод должен быть JSON-объектом.' };
+    }
+    const parsed = item as ConstructionMethodSpec;
+    if (!parsed.id || !parsed.name || !parsed.differentiatingFeature) {
+      return {
+        ok: false,
+        error: 'Требуются поля id, name и differentiatingFeature.',
+      };
+    }
+    const cleanSource = sanitizeSourceInfo(parsed.source);
+    const { source: _rawSource, ...restParsed } = parsed;
+    normalizedList.push({
+      ...restParsed,
+      version: parsed.version || '1.0.0',
+      inputParams: Array.isArray(parsed.inputParams) ? parsed.inputParams : [],
+      dependentQuantities: Array.isArray(parsed.dependentQuantities)
+        ? parsed.dependentQuantities
+        : [],
+      declarativeOps: Array.isArray(parsed.declarativeOps)
+        ? parsed.declarativeOps
+        : [],
+      admissibilityRules: Array.isArray(parsed.admissibilityRules)
+        ? parsed.admissibilityRules
+        : [],
+      ...(cleanSource ? { source: cleanSource } : {}),
+      status:
+        parsed.status === 'incomplete_source' ? 'incomplete_source' : 'ready',
+    });
+  }
+
+  return { ok: true, methods: normalizedList };
+}
+

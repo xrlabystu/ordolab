@@ -26,6 +26,9 @@ import {
   evaluateConstructionMethod,
   evaluateDeclarativeMethod,
   evaluateMethodForEndpoints,
+  mergeConstructionMethods,
+  normalizeImportedMethodsPayload,
+  sanitizeMethodSourceOverrides,
   type ConstructionMethodSpec,
 } from '../lib/primitive-methods';
 import {
@@ -906,4 +909,81 @@ test('Ruler bounds in Draw mode: calculates grid-snapped dimensions from first p
   assert.deepEqual(twoPts.snappedCursor, { x: 150, y: -60 });
   assert.equal(twoPts.maxX - twoPts.minX, 50);
   assert.equal(twoPts.maxY - twoPts.minY, 60);
+});
+
+test('Method library sources: mergeConstructionMethods & sanitizeMethodSourceOverrides handle attach, edit, and clear', () => {
+  const customWithRawSource: ConstructionMethodSpec = {
+    ...getMethod('line_segment'),
+    id: 'custom_with_source',
+    name: 'Пользовательский метод',
+    source: {
+      urls: [
+        { url: 'https://example.org/treatise', description: '   Описание источника   ' },
+        { url: '   ', description: '' },
+      ],
+      printed: {
+        title: '  Архитектурные ордера  ',
+        pages: 'стр. 42',
+      },
+    },
+  };
+
+  const sanitizedOverrides = sanitizeMethodSourceOverrides({
+    circle_arc_one_center: {
+      urls: [{ url: 'https://vignola.example/arc', description: 'Чертёж вала' }],
+      printed: { title: 'Правило пяти ордеров', responsibility: 'Виньола' },
+    },
+    val_treatise_fig9_v1: null,
+    ignored_empty: { urls: [], printed: {} },
+  });
+
+  assert.equal('ignored_empty' in sanitizedOverrides, false);
+  assert.equal(sanitizedOverrides.val_treatise_fig9_v1, null);
+
+  const merged = mergeConstructionMethods(
+    BUILT_IN_CONSTRUCTION_METHODS,
+    [customWithRawSource],
+    sanitizedOverrides
+  );
+
+  const builtInWithBoundSource = merged.find((m) => m.id === 'circle_arc_one_center');
+  assert.ok(builtInWithBoundSource?.source);
+  assert.equal(builtInWithBoundSource.source.urls?.[0]?.url, 'https://vignola.example/arc');
+  assert.equal(builtInWithBoundSource.source.printed?.responsibility, 'Виньола');
+
+  const clearedDefault = merged.find((m) => m.id === 'val_treatise_fig9_v1');
+  assert.equal(clearedDefault?.source, undefined);
+
+  const mergedCustom = merged.find((m) => m.id === 'custom_with_source');
+  assert.ok(mergedCustom?.source);
+  assert.equal(mergedCustom.source.urls?.length, 1);
+  assert.equal(mergedCustom.source.urls?.[0]?.description, 'Описание источника');
+  assert.equal(mergedCustom.source.printed?.title, 'Архитектурные ордера');
+
+  // Round-trip import of both single method object and exported array bundle
+  const singleRes = normalizeImportedMethodsPayload(mergedCustom);
+  assert.equal(singleRes.ok, true);
+  if (singleRes.ok) {
+    assert.equal(singleRes.methods.length, 1);
+    assert.equal(singleRes.methods[0].id, 'custom_with_source');
+  }
+
+  const arrayRes = normalizeImportedMethodsPayload([
+    mergedCustom,
+    {
+      id: 'second_custom_method',
+      name: 'Второй метод',
+      differentiatingFeature: 'Признак 2',
+      geometricPrinciple: 'Принцип 2',
+      declarativeSteps: [{ op: 'point_start', id: 'A' }],
+    },
+  ]);
+  assert.equal(arrayRes.ok, true);
+  if (arrayRes.ok) {
+    assert.equal(arrayRes.methods.length, 2);
+    assert.equal(arrayRes.methods[1].version, '1.0.0');
+  }
+
+  const invalidRes = normalizeImportedMethodsPayload([{ id: 'no_name' }]);
+  assert.equal(invalidRes.ok, false);
 });

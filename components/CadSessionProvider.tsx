@@ -4,7 +4,11 @@ import React, { createContext, useContext, useMemo, useState } from 'react';
 import type { ConstructorElement } from '@/lib/cad-engine';
 import type { InsertPositionMode } from '@/lib/element-tree';
 import type { GridStepMode, GridUnit } from '@/lib/grid';
-import { DEFAULT_PARTS_DATASET, type PartsDataset } from '@/lib/parts-library';
+import {
+  DEFAULT_PARTS_DATASET,
+  type ElementSourceInfo,
+  type PartsDataset,
+} from '@/lib/parts-library';
 import type { SplineNode } from '@/lib/bezier-spline';
 import type { ConstructionMethodSpec } from '@/lib/primitive-methods';
 import type { AnalysisReport } from '@/lib/primitive-analyzer';
@@ -104,6 +108,10 @@ interface CadSessionContextValue {
   setCustomConstructionMethods: React.Dispatch<
     React.SetStateAction<ConstructionMethodSpec[]>
   >;
+  methodSourceOverrides: Record<string, ElementSourceInfo | null>;
+  setMethodSourceOverrides: React.Dispatch<
+    React.SetStateAction<Record<string, ElementSourceInfo | null>>
+  >;
   primitiveSplineNodes: SplineNode[];
   setPrimitiveSplineNodes: React.Dispatch<React.SetStateAction<SplineNode[]>>;
   primitiveUnderlay: UnderlayState | null;
@@ -156,6 +164,9 @@ export default function CadSessionProvider({
   const [customConstructionMethods, setCustomConstructionMethods] = useState<
     ConstructionMethodSpec[]
   >([]);
+  const [methodSourceOverrides, setMethodSourceOverrides] = useState<
+    Record<string, ElementSourceInfo | null>
+  >({});
   const [primitiveSplineNodes, setPrimitiveSplineNodes] = useState<SplineNode[]>([]);
   const [primitiveUnderlay, setPrimitiveUnderlay] =
     useState<UnderlayState | null>(null);
@@ -211,6 +222,8 @@ export default function CadSessionProvider({
       setCenterColWidth,
       customConstructionMethods,
       setCustomConstructionMethods,
+      methodSourceOverrides,
+      setMethodSourceOverrides,
       primitiveSplineNodes,
       setPrimitiveSplineNodes,
       primitiveUnderlay,
@@ -242,6 +255,7 @@ export default function CadSessionProvider({
       leftColWidth,
       centerColWidth,
       customConstructionMethods,
+      methodSourceOverrides,
       primitiveSplineNodes,
       primitiveUnderlay,
       primitiveReport,

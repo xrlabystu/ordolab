@@ -6,6 +6,7 @@ import type {
 import {
   sanitizeDatasetKey,
   sanitizeSourceInfo,
+  sanitizeTag,
   type LibraryNode,
   type PartCall,
   type PartsDataset,
@@ -251,6 +252,32 @@ export function setAllGroupsCollapsed(
   );
 }
 
+export function collectUsedTags(list: ConstructorElement[]): string[] {
+  const seen = new Set<string>();
+  const walk = (items: ConstructorElement[]) => {
+    for (const el of items) {
+      const cleaned = sanitizeTag(el.tag);
+      if (cleaned) seen.add(cleaned);
+      if (el.isGroup && el.children) {
+        walk(el.children);
+      }
+    }
+  };
+  walk(list);
+  return Array.from(seen);
+}
+
+export function elementOrDescendantMatchesTag(
+  el: ConstructorElement,
+  tag: string
+): boolean {
+  if (sanitizeTag(el.tag) === tag) return true;
+  if (el.isGroup && el.children) {
+    return el.children.some((child) => elementOrDescendantMatchesTag(child, tag));
+  }
+  return false;
+}
+
 export function updateElementInTree(
   list: ConstructorElement[],
   id: string,
@@ -370,11 +397,13 @@ export function deepCloneElement(
   el: ConstructorElement,
   makeId: () => string
 ): ConstructorElement {
+  const cleanedTag = sanitizeTag(el.tag);
   return {
     ...el,
     id: makeId(),
     libraryKey: undefined,
     args: { ...el.args },
+    ...(cleanedTag ? { tag: cleanedTag } : {}),
     ...(el.source ? { source: sanitizeSourceInfo(el.source) } : {}),
     children: el.children
       ? el.children.map((child) => deepCloneElement(child, makeId))
@@ -614,9 +643,11 @@ export function serializeElementsToPartsJson(
 
         const childParts = serializeList(el.children);
         const cleanedSource = sanitizeSourceInfo(el.source);
+        const cleanedGroupTag = sanitizeTag(el.tag);
         const nodeDef: LibraryNode = {
           level: el.groupLevel ?? 1,
           label: el.label || el.name,
+          ...(cleanedGroupTag ? { tag: cleanedGroupTag } : {}),
           ...(cleanedSource ? { source: cleanedSource } : {}),
           args: ['part'],
           parts: childParts,
@@ -625,9 +656,11 @@ export function serializeElementsToPartsJson(
         calls.push({ name: key, args: { part: 'part' } });
       } else {
         const cleanedLeafSource = sanitizeSourceInfo(el.source);
+        const cleanedLeafTag = sanitizeTag(el.tag);
         calls.push({
           name: el.name,
           args: el.args,
+          ...(cleanedLeafTag ? { tag: cleanedLeafTag } : {}),
           ...(cleanedLeafSource ? { source: cleanedLeafSource } : {}),
         });
       }
@@ -694,10 +727,12 @@ export function serializeGroupForLibrary(
     }
   );
   const cleanedGroupSource = sanitizeSourceInfo(group.source);
+  const cleanedGroupTag = sanitizeTag(group.tag);
   entries[rootKey] = {
     ...entries[rootKey],
     level: group.groupLevel ?? 1,
     label: group.label || group.name,
+    ...(cleanedGroupTag ? { tag: cleanedGroupTag } : {}),
     ...(cleanedGroupSource ? { source: cleanedGroupSource } : {}),
   };
   return { rootKey, entries };

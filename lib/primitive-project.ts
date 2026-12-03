@@ -41,6 +41,7 @@ export interface PrimitiveLabProjectFile {
     params: Record<string, number | boolean>;
   };
   customMethods?: ConstructionMethodSpec[];
+  methodSourceOverrides?: Record<string, ElementSourceInfo | null>;
   savedPrimitive?: {
     key: string;
     node: LibraryNode;

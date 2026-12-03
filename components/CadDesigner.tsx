@@ -28,6 +28,7 @@ import {
   Settings,
   Shrink,
   Sun,
+  Tag,
   Trash2,
   Undo2,
   UnfoldVertical,
@@ -49,7 +50,9 @@ import {
   BASE_PRIMITIVES,
   DEFAULT_PARTS_DATASET,
   normalizeSingleOrDatasetJson,
+  PRINTED_EDITION_FIELDS,
   sanitizeSourceInfo,
+  sanitizeTag,
   validatePartsDatasetInput,
   type ElementSourceInfo,
   type ParamExpr,
@@ -65,8 +68,10 @@ import {
 } from '@/lib/cad-engine';
 import {
   areAllGroupsCollapsed,
+  collectUsedTags,
   countLeafElements,
   duplicateElementInList,
+  elementOrDescendantMatchesTag,
   findElementById,
   findParentId,
   flattenCompiledLeaves,
@@ -97,6 +102,7 @@ import {
   findGlossaryTermForElement,
   type ArchitecturalTerm,
 } from '@/lib/terms-glossary';
+import { mergeConstructionMethods } from '@/lib/primitive-methods';
 import UiThemeToggle from '@/components/UiThemeToggle';
 
 const MAX_HISTORY_STEPS = 100;
@@ -104,48 +110,6 @@ const COALESCE_WINDOW_MS = 800;
 
 const DIMENSIONLESS_KEYS = new Set(['quarter', 'd', 'left']);
 const IS_STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true';
-
-const PRINTED_EDITION_FIELDS: Array<{
-  key: keyof PrintedEditionInfo;
-  label: string;
-  placeholder: string;
-}> = [
-  {
-    key: 'title',
-    label: 'Основное заглавие',
-    placeholder: 'Название книги / альбома',
-  },
-  {
-    key: 'subtitle',
-    label: 'Сведения, относящиеся к заглавию',
-    placeholder: 'Подзаголовок, тип издания в квадратных скобках, если нужно',
-  },
-  {
-    key: 'responsibility',
-    label: 'Сведения об ответственности',
-    placeholder: 'Автор, редактор, составитель; для сборника — под редакцией',
-  },
-  {
-    key: 'edition',
-    label: 'Издание',
-    placeholder: 'Если это не первое издание',
-  },
-  {
-    key: 'publication',
-    label: 'Выходные данные',
-    placeholder: 'Место издания, издательство, год',
-  },
-  {
-    key: 'extent',
-    label: 'Объём',
-    placeholder: 'Общее количество страниц',
-  },
-  {
-    key: 'pages',
-    label: 'Страница',
-    placeholder: 'Диапазон страниц',
-  },
-];
 
 function makeId(): string {
   return `el-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -540,6 +504,8 @@ export default function CadDesigner() {
     setLeftColWidth,
     centerColWidth,
     setCenterColWidth,
+    customConstructionMethods,
+    methodSourceOverrides,
   } = useCadSession();
 
   const { elements, profileName, partMm, moduleParts, startXParts, closeContour } =
@@ -648,6 +614,16 @@ export default function CadDesigner() {
     top: number;
     placeAbove: boolean;
   } | null>(null);
+  const [editingTagId, setEditingTagId] = useState<string | null>(null);
+  const [tagDraft, setTagDraft] = useState<string>('');
+  const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
+  const [batchTagDraft, setBatchTagDraft] = useState<string>('');
+
+  const usedTagsInDrawing = useMemo(() => collectUsedTags(elements), [elements]);
+  const resolvedTagFilter =
+    activeTagFilter && usedTagsInDrawing.includes(activeTagFilter)
+      ? activeTagFilter
+      : null;
 
   // Modals & notices
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
@@ -664,7 +640,9 @@ export default function CadDesigner() {
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [exportJsonModalOpen, setExportJsonModalOpen] = useState<boolean>(false);
-  const [exportModalTab, setExportModalTab] = useState<'profile' | 'custom'>('profile');
+  const [exportModalTab, setExportModalTab] = useState<
+    'profile' | 'custom' | 'methods'
+  >('profile');
   const [copiedJson, setCopiedJson] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
 
@@ -849,6 +827,7 @@ export default function CadDesigner() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         e.key === 'Escape' &&
+        !editingTagId &&
         !sourceModalTarget &&
         !canvasSettingsOpen &&
         !importModalOpen &&
@@ -862,6 +841,7 @@ export default function CadDesigner() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     canvasSettingsOpen,
+    editingTagId,
     exportJsonModalOpen,
     fitToScreen,
     importModalOpen,
@@ -1077,10 +1057,12 @@ export default function CadDesigner() {
         args[argName] = makePartExpr(1);
       }
     }
+    const nextTag = sanitizeTag(node.tag);
     const next: ConstructorElement = {
       id: makeId(),
       name,
       args,
+      ...(nextTag ? { tag: nextTag } : {}),
       ...(node.source ? { source: sanitizeSourceInfo(node.source) } : {}),
     };
     setHasInitialFit(true);
@@ -1579,10 +1561,12 @@ export default function CadDesigner() {
           typeof evalScope.part === 'number' ? evalScope.part : 1
         );
       }
+      const subTag = sanitizeTag(sub.tag ?? subDef?.tag);
       return {
         id: makeId(),
         name: sub.name,
         args: scaledArgs,
+        ...(subTag ? { tag: subTag } : {}),
       };
     });
 
@@ -1593,17 +1577,93 @@ export default function CadDesigner() {
       ...curr,
       elements: updateElementInTree(curr.elements, el.id, (target) => {
         const preservedSource = sanitizeSourceInfo(target.source ?? node.source);
+        const preservedTag = sanitizeTag(target.tag ?? node.tag);
         return {
           ...target,
           isGroup: true,
           groupLevel: targetGroupLevel,
           label: target.label || node.label || target.name,
+          ...(preservedTag ? { tag: preservedTag } : {}),
           collapsed: false,
           ...(preservedSource ? { source: preservedSource } : {}),
           children: expandedChildren,
         };
       }),
     }));
+  };
+
+  const openTagEditor = (el: ConstructorElement) => {
+    if (editingTagId === el.id) {
+      setEditingTagId(null);
+      return;
+    }
+    setEditingTagId(el.id);
+    setTagDraft(el.tag ?? '');
+  };
+
+  const commitElementTag = (elementId: string, rawTag: string) => {
+    const cleaned = sanitizeTag(rawTag);
+    const targetEl = findElementById(elements, elementId);
+    if (
+      targetEl?.isGroup &&
+      targetEl.libraryKey &&
+      !(targetEl.libraryKey in DEFAULT_PARTS_DATASET)
+    ) {
+      const libKey = targetEl.libraryKey;
+      setDataset((prev) => {
+        if (!prev[libKey]) return prev;
+        const nextNode = { ...prev[libKey] };
+        if (cleaned) {
+          nextNode.tag = cleaned;
+        } else {
+          delete nextNode.tag;
+        }
+        return { ...prev, [libKey]: nextNode };
+      });
+    }
+
+    commitDrawingChange((curr) => ({
+      ...curr,
+      elements: updateElementInTree(curr.elements, elementId, (item) => {
+        const next = { ...item };
+        if (cleaned) {
+          next.tag = cleaned;
+        } else {
+          delete next.tag;
+        }
+        return next;
+      }),
+    }));
+    setEditingTagId(null);
+  };
+
+  const applyBatchTagToSelected = (rawTag: string) => {
+    if (activeSelectionIds.length === 0) return;
+    const cleaned = sanitizeTag(rawTag);
+    const targetSet = new Set(activeSelectionIds);
+    commitDrawingChange((curr) => {
+      const patch = (list: ConstructorElement[]): ConstructorElement[] =>
+        list.map((item) => {
+          let updated = item;
+          if (targetSet.has(item.id)) {
+            const copy = { ...item };
+            if (cleaned) {
+              copy.tag = cleaned;
+            } else {
+              delete copy.tag;
+            }
+            updated = copy;
+          }
+          if (updated.isGroup && updated.children) {
+            return { ...updated, children: patch(updated.children) };
+          }
+          return updated;
+        });
+      return { ...curr, elements: patch(curr.elements) };
+    });
+    if (!cleaned) {
+      setBatchTagDraft('');
+    }
   };
 
   const resolveElementSource = (
@@ -1948,6 +2008,22 @@ export default function CadDesigner() {
     [userCreatedDataset]
   );
 
+  const userCreatedMethods = useMemo(
+    () =>
+      mergeConstructionMethods(
+        [],
+        customConstructionMethods,
+        methodSourceOverrides
+      ),
+    [customConstructionMethods, methodSourceOverrides]
+  );
+  const userCreatedMethodsCount = userCreatedMethods.length;
+  const userCreatedMethodsJson = useMemo(
+    () => JSON.stringify(userCreatedMethods, null, 2),
+    [userCreatedMethods]
+  );
+  const totalCustomExportCount = userCreatedCount + userCreatedMethodsCount;
+
   const closeImportModal = () => {
     setImportModalOpen(false);
     setImportError(null);
@@ -2240,16 +2316,34 @@ export default function CadDesigner() {
   };
 
   const handleDownloadJsonFile = () => {
-    const isCustom = exportModalTab === 'custom';
-    const content = isCustom ? userCreatedPartsJson : generatedPartsJson;
-    const filename = isCustom
-      ? 'ordolab_custom_parts.json'
-      : `${profileName || 'profile'}.json`;
+    const content =
+      exportModalTab === 'custom'
+        ? userCreatedPartsJson
+        : exportModalTab === 'methods'
+          ? userCreatedMethodsJson
+          : generatedPartsJson;
+    const filename =
+      exportModalTab === 'custom'
+        ? 'ordolab_custom_parts.json'
+        : exportModalTab === 'methods'
+          ? 'ordolab_custom_methods.json'
+          : `${profileName || 'profile'}.json`;
     const blob = new Blob([content], { type: 'application/json' });
     downloadBlob(blob, filename);
   };
 
   const handleDownloadCustomZipFile = async () => {
+    if (exportModalTab === 'methods') {
+      if (userCreatedMethodsCount === 0) return;
+      const zip = new JSZip();
+      for (const method of userCreatedMethods) {
+        const fileKey = sanitizeDatasetKey(method.id, 'custom_method');
+        zip.file(`${fileKey}.json`, JSON.stringify(method, null, 2));
+      }
+      const blob = await zip.generateAsync({ type: 'blob' });
+      downloadBlob(blob, 'ordolab_custom_methods.zip');
+      return;
+    }
     if (userCreatedCount === 0) return;
     const zip = new JSZip();
     for (const [key, node] of Object.entries(userCreatedDataset)) {
@@ -2505,6 +2599,91 @@ export default function CadDesigner() {
     );
   };
 
+  const renderInlineTagEditor = (el: ConstructorElement) => {
+    const suggestions = usedTagsInDrawing.filter(
+      (t) => t !== sanitizeTag(tagDraft)
+    );
+    return (
+      <div
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        className="mb-2 p-2 rounded border border-sky-200 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/35 space-y-1.5"
+      >
+        <div className="flex items-center gap-1.5">
+          <Tag className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+          <input
+            type="text"
+            autoFocus
+            maxLength={48}
+            value={tagDraft}
+            onChange={(e) => setTagDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                e.stopPropagation();
+                commitElementTag(el.id, tagDraft);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setEditingTagId(null);
+              }
+            }}
+            placeholder="Тег элемента (например: база, плинт, фриз)..."
+            className="flex-1 min-w-0 px-2 py-1 text-xs bg-white dark:bg-neutral-900 text-slate-900 dark:text-neutral-100 placeholder:text-slate-400 dark:placeholder:text-neutral-500 border border-sky-200 dark:border-neutral-700 rounded focus:outline-none focus:border-sky-400 dark:focus:border-sky-500"
+          />
+          <button
+            type="button"
+            onClick={() => commitElementTag(el.id, tagDraft)}
+            title="Сохранить тег"
+            aria-label="Сохранить тег"
+            className="px-2 py-1 text-[11px] font-semibold bg-sky-600 hover:bg-sky-700 text-white rounded transition-colors cursor-pointer shrink-0 flex items-center gap-1"
+          >
+            <Check className="w-3 h-3" />
+            <span>Ок</span>
+          </button>
+          {(el.tag || tagDraft.trim()) && (
+            <button
+              type="button"
+              onClick={() => commitElementTag(el.id, '')}
+              title="Удалить тег"
+              aria-label="Удалить тег"
+              className="px-2 py-1 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 rounded transition-colors cursor-pointer shrink-0"
+            >
+              Снять
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setEditingTagId(null)}
+            title="Закрыть"
+            aria-label="Закрыть редактор тега"
+            className="p-1 text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 rounded cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {suggestions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="text-[10px] text-slate-500 dark:text-neutral-400 mr-0.5">
+              Теги чертежа:
+            </span>
+            {suggestions.map((tagName) => (
+              <button
+                key={tagName}
+                type="button"
+                onClick={() => commitElementTag(el.id, tagName)}
+                className="px-1.5 py-0.5 text-[10px] font-medium rounded border border-sky-200 dark:border-sky-800 bg-white dark:bg-neutral-900 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors cursor-pointer"
+              >
+                {tagName}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderElementNode = (
     el: ConstructorElement,
     index: number,
@@ -2669,6 +2848,27 @@ export default function CadDesigner() {
               >
                 <BookOpen className="w-3.5 h-3.5" />
               </button>
+              <button
+                type="button"
+                title={
+                  el.tag
+                    ? `Тег: ${el.tag} (нажмите, чтобы изменить)`
+                    : 'Присвоить тег группе'
+                }
+                aria-label={el.tag ? `Тег: ${el.tag}` : 'Присвоить тег группе'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openTagEditor(el);
+                }}
+                className={`inline-flex items-center gap-1 rounded transition-colors shrink-0 cursor-pointer ${
+                  el.tag
+                    ? 'px-1.5 py-0.5 text-[10px] font-medium bg-sky-100/90 dark:bg-sky-950/70 text-sky-800 dark:text-sky-300 border border-sky-300 dark:border-sky-700/80 hover:bg-sky-200/80 dark:hover:bg-sky-900/80 max-w-[110px]'
+                    : 'p-1 text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-white/80 dark:hover:bg-neutral-800'
+                }`}
+              >
+                <Tag className="w-3.5 h-3.5 shrink-0" />
+                {el.tag && <span className="truncate">{el.tag}</span>}
+              </button>
               <select
                 value={gLevel}
                 onClick={(e) => e.stopPropagation()}
@@ -2777,6 +2977,8 @@ export default function CadDesigner() {
             </div>
           </div>
 
+          {editingTagId === el.id && renderInlineTagEditor(el)}
+
           {/* Group Summary */}
           <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 dark:text-neutral-400 px-1">
             <span>
@@ -2793,16 +2995,23 @@ export default function CadDesigner() {
             <div
               className={`mt-2.5 pl-2.5 ml-1.5 border-l-2 ${levelStyles.indent} space-y-2`}
             >
-              {children.map((child, childIdx) =>
-                renderElementNode(
+              {children.map((child, childIdx) => {
+                if (
+                  resolvedTagFilter &&
+                  sanitizeTag(el.tag) !== resolvedTagFilter &&
+                  !elementOrDescendantMatchesTag(child, resolvedTagFilter)
+                ) {
+                  return null;
+                }
+                return renderElementNode(
                   child,
                   childIdx,
                   el.id,
                   children.length,
                   compiledItem?.children?.[childIdx],
                   depth + 1
-                )
-              )}
+                );
+              })}
             </div>
           )}
         </div>
@@ -2897,6 +3106,27 @@ export default function CadDesigner() {
             >
               <BookOpen className="w-3.5 h-3.5" />
             </button>
+            <button
+              type="button"
+              title={
+                el.tag
+                  ? `Тег: ${el.tag} (нажмите, чтобы изменить)`
+                  : 'Присвоить тег элементу'
+              }
+              aria-label={el.tag ? `Тег: ${el.tag}` : 'Присвоить тег элементу'}
+              onClick={(e) => {
+                e.stopPropagation();
+                openTagEditor(el);
+              }}
+              className={`inline-flex items-center gap-1 rounded transition-colors shrink-0 cursor-pointer ${
+                el.tag
+                  ? 'px-1.5 py-0.5 text-[10px] font-medium bg-sky-100/90 dark:bg-sky-950/70 text-sky-800 dark:text-sky-300 border border-sky-300 dark:border-sky-700/80 hover:bg-sky-200/80 dark:hover:bg-sky-900/80 max-w-[110px]'
+                  : 'p-1 text-slate-400 dark:text-neutral-500 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <Tag className="w-3.5 h-3.5 shrink-0" />
+              {el.tag && <span className="truncate">{el.tag}</span>}
+            </button>
             {compiledItem?.isHorizontalStep && (
               <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400 shrink-0">
                 · уступ
@@ -2966,6 +3196,8 @@ export default function CadDesigner() {
             </button>
           </div>
         </div>
+
+        {editingTagId === el.id && renderInlineTagEditor(el)}
 
         {/* Parameter Inputs */}
         <div className="grid grid-cols-2 gap-2">
@@ -3196,23 +3428,30 @@ export default function CadDesigner() {
               <button
                 type="button"
                 onClick={() => {
-                  setExportModalTab('custom');
+                  setExportModalTab(
+                    userCreatedCount === 0 && userCreatedMethodsCount > 0
+                      ? 'methods'
+                      : 'custom'
+                  );
                   setExportJsonModalOpen(true);
                 }}
                 title={
-                  userCreatedCount > 0
-                    ? `Экспортировать все созданные пользователем элементы и объединения (${userCreatedCount})`
-                    : 'Экспорт созданных пользователем элементов (пока пусто)'
+                  totalCustomExportCount > 0
+                    ? `Экспортировать созданные пользователем элементы (${userCreatedCount}) и методы построения (${userCreatedMethodsCount})`
+                    : 'Экспорт созданных пользователем элементов и методов (пока пусто)'
                 }
                 className={`px-2 py-1.5 text-xs font-medium rounded-md border flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-                  userCreatedCount > 0
+                  totalCustomExportCount > 0
                     ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/35 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800/70'
                     : 'text-slate-500 dark:text-neutral-400 bg-slate-50 dark:bg-neutral-800/60 hover:bg-slate-100 dark:hover:bg-neutral-800 border-slate-200 dark:border-neutral-700'
                 }`}
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
                 <span>
-                  Экспорт{userCreatedCount > 0 ? ` (${userCreatedCount})` : ''}
+                  Экспорт
+                  {totalCustomExportCount > 0
+                    ? ` (${totalCustomExportCount})`
+                    : ''}
                 </span>
               </button>
             </div>
@@ -4040,6 +4279,40 @@ export default function CadDesigner() {
                       placeholder="Название объединения (необязательно)"
                       className="w-full px-2.5 py-1 text-xs bg-white dark:bg-neutral-900 text-slate-900 dark:text-neutral-100 placeholder:text-slate-400 dark:placeholder:text-neutral-500 border border-amber-200 dark:border-neutral-700 rounded focus:outline-none focus:border-amber-400 dark:focus:border-neutral-500"
                     />
+                    <div className="flex items-center gap-1.5">
+                      <div className="flex-1 flex items-center gap-1.5 px-2 py-1 bg-white dark:bg-neutral-900 border border-sky-200 dark:border-neutral-700 rounded focus-within:border-sky-400 dark:focus-within:border-sky-500">
+                        <Tag className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                        <input
+                          type="text"
+                          maxLength={48}
+                          value={batchTagDraft}
+                          onChange={(e) => setBatchTagDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              applyBatchTagToSelected(batchTagDraft);
+                            }
+                          }}
+                          placeholder="Тег для выбранных элементов..."
+                          className="w-full text-xs bg-transparent text-slate-900 dark:text-neutral-100 placeholder:text-slate-400 dark:placeholder:text-neutral-500 focus:outline-none"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => applyBatchTagToSelected(batchTagDraft)}
+                        className="px-2.5 py-1 text-[11px] font-semibold bg-sky-600 hover:bg-sky-700 text-white rounded transition-colors cursor-pointer shrink-0"
+                      >
+                        Присвоить тег
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyBatchTagToSelected('')}
+                        title="Снять теги с выбранных"
+                        className="px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-neutral-300 hover:bg-slate-200/70 dark:hover:bg-neutral-700 rounded transition-colors cursor-pointer shrink-0"
+                      >
+                        Снять
+                      </button>
+                    </div>
                     {!canGroupSelected && (
                       <p className="text-[11px] text-amber-800 dark:text-amber-300">
                         Для объединения выберите элементы одного уровня вложенности.
@@ -4088,6 +4361,47 @@ export default function CadDesigner() {
                 </div>
               </div>
             )}
+
+            {elements.length > 0 && usedTagsInDrawing.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 dark:border-neutral-800 flex flex-wrap items-center gap-1">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-neutral-400 mr-1">
+                  <Tag className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                  <span>Теги:</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTagFilter(null)}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                    resolvedTagFilter === null
+                      ? 'bg-slate-900 dark:bg-neutral-100 text-white dark:text-neutral-900 border-slate-900 dark:border-neutral-100'
+                      : 'bg-slate-50 dark:bg-neutral-800 text-slate-600 dark:text-neutral-300 border-slate-200 dark:border-neutral-700 hover:border-slate-300 dark:hover:border-neutral-600'
+                  }`}
+                >
+                  Все
+                </button>
+                {usedTagsInDrawing.map((tagName) => {
+                  const isSelectedTag = resolvedTagFilter === tagName;
+                  return (
+                    <button
+                      key={tagName}
+                      type="button"
+                      onClick={() =>
+                        setActiveTagFilter((curr) =>
+                          curr === tagName ? null : tagName
+                        )
+                      }
+                      className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                        isSelectedTag
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-sky-50/70 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/60'
+                      }`}
+                    >
+                      {tagName}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Element Stack */}
@@ -4119,16 +4433,22 @@ export default function CadDesigner() {
                 </button>
               </div>
             ) : (
-              elements.map((el, index) =>
-                renderElementNode(
+              elements.map((el, index) => {
+                if (
+                  resolvedTagFilter &&
+                  !elementOrDescendantMatchesTag(el, resolvedTagFilter)
+                ) {
+                  return null;
+                }
+                return renderElementNode(
                   el,
                   index,
                   null,
                   elements.length,
                   compiled.items[index],
                   0
-                )
-              )
+                );
+              })
             )}
           </div>
         </section>
@@ -4237,7 +4557,7 @@ export default function CadDesigner() {
                   setExportModalTab('profile');
                   setExportJsonModalOpen(true);
                 }}
-                disabled={elements.length === 0 && userCreatedCount === 0}
+                disabled={elements.length === 0 && totalCustomExportCount === 0}
                 className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-neutral-200 border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 hover:bg-slate-50 dark:hover:bg-neutral-700 disabled:opacity-40 rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <Braces className="w-3.5 h-3.5" />
@@ -4843,6 +5163,16 @@ export default function CadDesigner() {
                               gid === selectedId ||
                               selectedGroupIds.includes(gid)
                           );
+                        const isTagHighlighted = Boolean(
+                          resolvedTagFilter &&
+                            [leaf.instanceId, ...ancestorIds].some((id) => {
+                              const found = findElementById(elements, id);
+                              return (
+                                found &&
+                                sanitizeTag(found.tag) === resolvedTagFilter
+                              );
+                            })
+                        );
                         return (
                           <path
                             key={leaf.instanceId}
@@ -4851,11 +5181,16 @@ export default function CadDesigner() {
                             stroke={
                               isHighlighted
                                 ? '#F59E0B'
-                                : isDarkCanvas
-                                  ? '#F5F5F5'
-                                  : '#0F172A'
+                                : isTagHighlighted
+                                  ? '#0EA5E9'
+                                  : isDarkCanvas
+                                    ? '#F5F5F5'
+                                    : '#0F172A'
                             }
-                            strokeWidth={(isHighlighted ? 3.5 : 2) / zoom}
+                            strokeWidth={
+                              (isHighlighted ? 3.5 : isTagHighlighted ? 3 : 2) /
+                              zoom
+                            }
                             strokeLinecap="round"
                             strokeLinejoin="round"
                             className="cursor-pointer"
@@ -5577,11 +5912,11 @@ export default function CadDesigner() {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-1 bg-slate-100 dark:bg-neutral-800 p-1 rounded-md">
+            <div className="grid grid-cols-3 gap-1 bg-slate-100 dark:bg-neutral-800 p-1 rounded-md">
               <button
                 type="button"
                 onClick={() => setExportModalTab('profile')}
-                className={`py-1.5 px-2.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                className={`py-1.5 px-2 text-xs font-medium rounded transition-colors cursor-pointer truncate ${
                   exportModalTab === 'profile'
                     ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
                     : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
@@ -5592,13 +5927,24 @@ export default function CadDesigner() {
               <button
                 type="button"
                 onClick={() => setExportModalTab('custom')}
-                className={`py-1.5 px-2.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                className={`py-1.5 px-2 text-xs font-medium rounded transition-colors cursor-pointer truncate ${
                   exportModalTab === 'custom'
                     ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
                     : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
                 }`}
               >
-                Мои элементы и объединения ({userCreatedCount})
+                Мои элементы ({userCreatedCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setExportModalTab('methods')}
+                className={`py-1.5 px-2 text-xs font-medium rounded transition-colors cursor-pointer truncate ${
+                  exportModalTab === 'methods'
+                    ? 'bg-white dark:bg-neutral-700 text-slate-900 dark:text-neutral-50 shadow-xs'
+                    : 'text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-neutral-100'
+                }`}
+              >
+                Мои методы ({userCreatedMethodsCount})
               </button>
             </div>
 
@@ -5611,9 +5957,22 @@ export default function CadDesigner() {
                   Выберите элементы в центре и нажмите «+Базовый элемент», «+Облом» или «+Конструкция», либо импортируйте свои JSON-файлы — они сразу появятся в библиотеке и станут доступны для пакетного экспорта.
                 </p>
               </div>
+            ) : exportModalTab === 'methods' && userCreatedMethodsCount === 0 ? (
+              <div className="p-5 text-center rounded-md border border-dashed border-slate-200 dark:border-neutral-700 bg-slate-50/70 dark:bg-neutral-950/60 space-y-1.5">
+                <p className="text-xs font-medium text-slate-800 dark:text-neutral-200">
+                  Пока нет созданных пользователем методов построения
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-neutral-400">
+                  Перейдите на страницу «Построение примитива» → «Методы» и добавьте свой метод через «+ JSON-метод», чтобы сохранить его в файл.
+                </p>
+              </div>
             ) : (
               <pre className="max-h-96 overflow-auto p-3 text-xs font-mono bg-slate-950 dark:bg-neutral-950 text-slate-100 dark:text-neutral-100 border border-slate-800 dark:border-neutral-800 rounded-md">
-                {exportModalTab === 'custom' ? userCreatedPartsJson : generatedPartsJson}
+                {exportModalTab === 'custom'
+                  ? userCreatedPartsJson
+                  : exportModalTab === 'methods'
+                    ? userCreatedMethodsJson
+                    : generatedPartsJson}
               </pre>
             )}
 
@@ -5623,13 +5982,17 @@ export default function CadDesigner() {
                 disabled={
                   exportModalTab === 'custom'
                     ? userCreatedCount === 0
-                    : elements.length === 0
+                    : exportModalTab === 'methods'
+                      ? userCreatedMethodsCount === 0
+                      : elements.length === 0
                 }
                 onClick={() => {
                   const text =
                     exportModalTab === 'custom'
                       ? userCreatedPartsJson
-                      : generatedPartsJson;
+                      : exportModalTab === 'methods'
+                        ? userCreatedMethodsJson
+                        : generatedPartsJson;
                   navigator.clipboard.writeText(text);
                   setCopiedJson(true);
                   setTimeout(() => setCopiedJson(false), 1800);
@@ -5649,15 +6012,25 @@ export default function CadDesigner() {
                 )}
               </button>
 
-              {exportModalTab === 'custom' && (
+              {(exportModalTab === 'custom' || exportModalTab === 'methods') && (
                 <button
                   type="button"
-                  disabled={userCreatedCount === 0}
+                  disabled={
+                    exportModalTab === 'methods'
+                      ? userCreatedMethodsCount === 0
+                      : userCreatedCount === 0
+                  }
                   onClick={handleDownloadCustomZipFile}
                   className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-neutral-200 border border-slate-200 dark:border-neutral-700 hover:bg-slate-50 dark:hover:bg-neutral-800 rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <FileArchive className="w-3.5 h-3.5" />
-                  <span>Скачать .ZIP ({userCreatedCount})</span>
+                  <span>
+                    Скачать .ZIP (
+                    {exportModalTab === 'methods'
+                      ? userCreatedMethodsCount
+                      : userCreatedCount}
+                    )
+                  </span>
                 </button>
               )}
 
@@ -5666,7 +6039,9 @@ export default function CadDesigner() {
                 disabled={
                   exportModalTab === 'custom'
                     ? userCreatedCount === 0
-                    : elements.length === 0
+                    : exportModalTab === 'methods'
+                      ? userCreatedMethodsCount === 0
+                      : elements.length === 0
                 }
                 onClick={handleDownloadJsonFile}
                 className="px-4 py-2 text-xs font-semibold text-white dark:text-neutral-950 bg-slate-900 dark:bg-neutral-50 hover:bg-slate-800 dark:hover:bg-neutral-200 rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"

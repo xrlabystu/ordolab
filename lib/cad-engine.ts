@@ -59,6 +59,7 @@ export interface ConstructorElement {
   isGroup?: boolean;
   groupLevel?: GroupLevel;
   label?: string;
+  tag?: string;
   collapsed?: boolean;
   libraryKey?: string;
   source?: ElementSourceInfo;

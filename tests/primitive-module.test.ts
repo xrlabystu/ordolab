@@ -13,6 +13,7 @@ import {
   mergeSegmentsAtNode,
   moveSplineNodeAnchor,
   moveSplineNodeHandle,
+  primitivesToSplineNodes,
   removeSplineNodeAt,
   reverseSplineNodes,
   sampleSplineByArcLength,
@@ -24,6 +25,7 @@ import {
   BUILT_IN_CONSTRUCTION_METHODS,
   evaluateConstructionMethod,
   evaluateDeclarativeMethod,
+  evaluateMethodForEndpoints,
   type ConstructionMethodSpec,
 } from '../lib/primitive-methods';
 import {
@@ -781,5 +783,55 @@ test('Declarative compass-and-straightedge engine: circle/line intersections, pr
   assert.equal(lcEv.valid, true);
   assert.equal(lcEv.primitives.length, 2);
   assert.ok(Math.hypot(lcEv.primitives[0].end.x - 15, lcEv.primitives[0].end.y - -20) < 1e-4);
+});
+
+test('Method rebuild: primitivesToSplineNodes & evaluateMethodForEndpoints rebuild curve using only start and end points', () => {
+  const userStart: Point2D = { x: 100, y: 0 };
+  const userEnd: Point2D = { x: 170, y: -90 };
+
+  for (const methodId of [
+    'line_segment',
+    'circle_arc_one_center',
+    'quart_ellipse_arc',
+    'val_two_quarters',
+    'ogee_two_tangent_arcs',
+    'skocia_french_treatise',
+  ]) {
+    const method = getMethod(methodId);
+    const { evaluation } = evaluateMethodForEndpoints(method, userStart, userEnd);
+    assert.equal(evaluation.valid, true, `Method ${methodId} failed: ${evaluation.reason ?? ''}`);
+
+    const rebuilt = primitivesToSplineNodes(evaluation.primitives, userStart, userEnd);
+    assert.ok(rebuilt.length >= 2);
+    assert.ok(Math.hypot(rebuilt[0].anchor.x - userStart.x, rebuilt[0].anchor.y - userStart.y) < 1e-6);
+    const last = rebuilt[rebuilt.length - 1];
+    assert.ok(Math.hypot(last.anchor.x - userEnd.x, last.anchor.y - userEnd.y) < 1e-6);
+
+    const sampled = sampleSplineByArcLength(rebuilt, 64, 140);
+    const metrics = compareCurveAgainstPrimitives(
+      sampled.samples,
+      sampled.densePoints,
+      sampled.totalLength,
+      evaluation.primitives,
+      10,
+      DEFAULT_ANALYSIS_WEIGHTS
+    );
+    assert.ok(
+      metrics.rmseMm < 0.05 && metrics.maxDeviationMm < 0.1,
+      `Expected cubic Bezier spline to closely match ${methodId} primitives (rmse=${metrics.rmseMm}, max=${metrics.maxDeviationMm})`
+    );
+  }
+
+  // Narrow box where French scotia default khArcFrac=0.5 fails, fallback picks admissible 1/3
+  const scotia = getMethod('skocia_french_treatise');
+  const narrow = evaluateMethodForEndpoints(scotia, { x: 100, y: 0 }, { x: 155, y: -90 });
+  assert.equal(narrow.evaluation.valid, true);
+  const narrowSpline = primitivesToSplineNodes(narrow.evaluation.primitives, { x: 100, y: 0 }, { x: 155, y: -90 });
+  assert.equal(narrowSpline.length, 5);
+
+  // Incomplete method stays invalid
+  const fig9 = getMethod('val_treatise_fig9_v1');
+  const inc = evaluateMethodForEndpoints(fig9, userStart, userEnd);
+  assert.equal(inc.evaluation.valid, false);
 });
 

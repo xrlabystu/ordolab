@@ -14,6 +14,7 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ClipboardPaste,
   Copy,
   Crosshair,
   Download,
@@ -59,6 +60,7 @@ import {
   mergeSegmentsAtNode,
   moveSplineNodeAnchor,
   moveSplineNodeHandle,
+  primitivesToSplineNodes,
   removeSplineNodeAt,
   reverseSplineNodes,
   sampleSplineByArcLength,
@@ -86,6 +88,7 @@ import {
 import {
   BUILT_IN_CONSTRUCTION_METHODS,
   evaluateConstructionMethod,
+  evaluateMethodForEndpoints,
   type ConstructionMethodSpec,
   type EvaluatedConstruction,
 } from '@/lib/primitive-methods';
@@ -616,6 +619,52 @@ export default function PrimitiveBuilder() {
     });
   }, [commitSplineChange, nodes.length, setPrimitiveReport]);
 
+  const handleBuildCurveByMethod = useCallback(
+    (method: ConstructionMethodSpec) => {
+      if (nodes.length < 2) return;
+      const start = { ...nodes[0].anchor };
+      const end = { ...nodes[nodes.length - 1].anchor };
+
+      const { evaluation } = evaluateMethodForEndpoints(method, start, end);
+      if (!evaluation.valid || evaluation.primitives.length === 0) {
+        setStatusMessage({
+          kind: 'error',
+          text:
+            evaluation.reason ||
+            `Не удалось построить кривую по методу «${method.name}» между заданными первой и последней точками.`,
+        });
+        return;
+      }
+
+      const rebuiltNodes = primitivesToSplineNodes(
+        evaluation.primitives,
+        start,
+        end
+      );
+      if (rebuiltNodes.length < 2) {
+        setStatusMessage({
+          kind: 'error',
+          text: `Метод «${method.name}» не вернул корректной геометрии.`,
+        });
+        return;
+      }
+
+      commitSplineChange(() => rebuiltNodes);
+      setSelectedNodeIdx(null);
+      setSelectedSegIdx(null);
+      setWholeCurveSelected(false);
+      setPivotSelected(false);
+      setPrimitiveReport(null);
+      setSelectedMethodId(null);
+      setManualParams(null);
+      setStatusMessage({
+        kind: 'success',
+        text: `Кривая перестроена по методу «${method.name}» (использованы только первая и последняя точки, промежуточные удалены).`,
+      });
+    },
+    [commitSplineChange, nodes, setPrimitiveReport]
+  );
+
   // Keyboard shortcuts & Ctrl modifier tracking for grid-node magnet
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -702,7 +751,86 @@ export default function PrimitiveBuilder() {
     toolMode,
   ]);
 
-  // Underlay file upload
+  // Underlay loader (shared by file input and clipboard paste)
+  const loadUnderlayFromBlob = useCallback(
+    (blob: Blob, explicitName?: string) => {
+      const mime = (blob.type || '').toLowerCase();
+      if (mime && !mime.startsWith('image/')) {
+        setStatusMessage({
+          kind: 'error',
+          text: 'Поддерживаются только изображения (PNG, JPG/JPEG, WEBP и др.).',
+        });
+        return;
+      }
+
+      const fallbackExt =
+        mime.includes('jpeg') || mime.includes('jpg')
+          ? 'jpg'
+          : mime.includes('webp')
+            ? 'webp'
+            : 'png';
+      const displayName =
+        explicitName && explicitName.trim().length > 0
+          ? explicitName.trim()
+          : `Буфер_обмена.${fallbackExt}`;
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUrl) return;
+        const img = new window.Image();
+        img.onload = () => {
+          // Fit image nicely in current world coordinates (~12 parts tall)
+          const targetHeightMm = 12 * partMm;
+          const mmPerPixel = targetHeightMm / Math.max(1, img.naturalHeight);
+          const centerWorld = screenToWorld(
+            (canvasWrapRef.current?.getBoundingClientRect().left ?? 0) +
+              viewportSize.w / 2,
+            (canvasWrapRef.current?.getBoundingClientRect().top ?? 0) +
+              viewportSize.h / 2
+          );
+          setPrimitiveUnderlay({
+            dataUrl,
+            fileName: displayName,
+            naturalWidth: img.naturalWidth,
+            naturalHeight: img.naturalHeight,
+            xMm:
+              nodes.length >= 2
+                ? (nodes[0].anchor.x + nodes[nodes.length - 1].anchor.x) / 2
+                : centerWorld.x,
+            yMm:
+              nodes.length >= 2
+                ? (nodes[0].anchor.y + nodes[nodes.length - 1].anchor.y) / 2
+                : centerWorld.y,
+            mmPerPixel,
+            scaleFactor: 1,
+            rotationDeg: 0,
+            opacity: 0.55,
+            visible: true,
+            locked: false,
+            pivotPoint: null,
+            pivotLocked: false,
+          });
+          setPlacingUnderlayPivot(false);
+          setPivotSelected(false);
+          setStatusMessage({
+            kind: 'success',
+            text: `Подложка «${displayName}» загружена (${img.naturalWidth}×${img.naturalHeight} пикс.).`,
+          });
+        };
+        img.onerror = () => {
+          setStatusMessage({
+            kind: 'error',
+            text: 'Не удалось декодировать изображение для подложки.',
+          });
+        };
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(blob);
+    },
+    [nodes, partMm, screenToWorld, setPrimitiveUnderlay, viewportSize.h, viewportSize.w]
+  );
+
   const handleUnderlayUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -714,48 +842,113 @@ export default function PrimitiveBuilder() {
       });
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!dataUrl) return;
-      const img = new window.Image();
-      img.onload = () => {
-        // Fit image nicely in current world coordinates (~12 parts tall)
-        const targetHeightMm = 12 * partMm;
-        const mmPerPixel = targetHeightMm / Math.max(1, img.naturalHeight);
-        const centerWorld = screenToWorld(
-          (canvasWrapRef.current?.getBoundingClientRect().left ?? 0) +
-            viewportSize.w / 2,
-          (canvasWrapRef.current?.getBoundingClientRect().top ?? 0) +
-            viewportSize.h / 2
-        );
-        setPrimitiveUnderlay({
-          dataUrl,
-          fileName: file.name,
-          naturalWidth: img.naturalWidth,
-          naturalHeight: img.naturalHeight,
-          xMm: nodes.length >= 2 ? (nodes[0].anchor.x + nodes[nodes.length - 1].anchor.x) / 2 : centerWorld.x,
-          yMm: nodes.length >= 2 ? (nodes[0].anchor.y + nodes[nodes.length - 1].anchor.y) / 2 : centerWorld.y,
-          mmPerPixel,
-          scaleFactor: 1,
-          rotationDeg: 0,
-          opacity: 0.55,
-          visible: true,
-          locked: false,
-          pivotPoint: null,
-          pivotLocked: false,
-        });
-        setPlacingUnderlayPivot(false);
-        setPivotSelected(false);
-        setStatusMessage({
-          kind: 'info',
-          text: `Подложка «${file.name}» загружена (${img.naturalWidth}×${img.naturalHeight} пикс.).`,
-        });
-      };
-      img.src = dataUrl;
-    };
-    reader.readAsDataURL(file);
+    loadUnderlayFromBlob(file, file.name);
   };
+
+  const handlePasteUnderlayFromClipboard = useCallback(async () => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.clipboard ||
+      typeof navigator.clipboard.read !== 'function'
+    ) {
+      setStatusMessage({
+        kind: 'info',
+        text: 'Прямое чтение буфера не поддерживается — просто нажмите Ctrl+V (или Cmd+V) на странице, чтобы вставить изображение.',
+      });
+      return;
+    }
+
+    try {
+      const clipboardItems = await navigator.clipboard.read();
+      const preferredOrder = ['image/png', 'image/webp', 'image/jpeg', 'image/gif', 'image/bmp'];
+      for (const item of clipboardItems) {
+        const imgType =
+          preferredOrder.find((t) => item.types.includes(t)) ??
+          item.types.find((t) => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const ext = imgType.split('/')[1]?.replace('+xml', '') || 'png';
+          loadUnderlayFromBlob(blob, `Изображение из буфера.${ext}`);
+          return;
+        }
+      }
+      setStatusMessage({
+        kind: 'error',
+        text: 'В буфере обмена не найдено изображение. Скопируйте картинку или скриншот и попробуйте снова.',
+      });
+    } catch {
+      setStatusMessage({
+        kind: 'info',
+        text: 'Доступ к буферу через кнопку ограничен браузером — нажмите Ctrl+V (или Cmd+V) на странице, чтобы вставить подложку.',
+      });
+    }
+  }, [loadUnderlayFromBlob]);
+
+  // Global Ctrl+V / Cmd+V paste listener for underlay image
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        saveModalOpen ||
+        quickExportModalOpen ||
+        methodImportOpen ||
+        promptModalOpen
+      ) {
+        return;
+      }
+
+      const dt = e.clipboardData;
+      if (!dt) return;
+
+      let imageBlob: File | null = null;
+      if (dt.items && dt.items.length > 0) {
+        for (let i = 0; i < dt.items.length; i++) {
+          const item = dt.items[i];
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            imageBlob = item.getAsFile();
+            if (imageBlob) break;
+          }
+        }
+      }
+      if (!imageBlob && dt.files && dt.files.length > 0) {
+        for (let i = 0; i < dt.files.length; i++) {
+          const f = dt.files[i];
+          if (f.type.startsWith('image/')) {
+            imageBlob = f;
+            break;
+          }
+        }
+      }
+
+      if (imageBlob) {
+        e.preventDefault();
+        const ext = imageBlob.type.split('/')[1]?.replace('+xml', '') || 'png';
+        const name =
+          imageBlob.name && imageBlob.name !== 'image.png'
+            ? imageBlob.name
+            : `Изображение из буфера.${ext}`;
+        loadUnderlayFromBlob(imageBlob, name);
+      }
+    };
+
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [
+    loadUnderlayFromBlob,
+    methodImportOpen,
+    promptModalOpen,
+    quickExportModalOpen,
+    saveModalOpen,
+  ]);
 
   // Run / Cancel analysis
   const runAnalysis = async () => {
@@ -1524,6 +1717,15 @@ export default function PrimitiveBuilder() {
             <ImageIcon className="w-3.5 h-3.5" />
             <span>Загрузить подложку</span>
           </button>
+          <button
+            type="button"
+            title="Вставить изображение подложки из буфера обмена (Ctrl+V)"
+            onClick={handlePasteUnderlayFromClipboard}
+            className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded-md flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <ClipboardPaste className="w-3.5 h-3.5" />
+            <span>Из буфера</span>
+          </button>
           <input
             ref={underlayInputRef}
             type="file"
@@ -1986,20 +2188,31 @@ export default function PrimitiveBuilder() {
             </div>
 
             {!primitiveUnderlay ? (
-              <button
-                type="button"
-                onClick={() => underlayInputRef.current?.click()}
-                className="w-full py-2 px-3 text-xs font-medium border border-dashed border-slate-300 dark:border-neutral-700 rounded-md hover:border-amber-500 text-slate-600 dark:text-neutral-300 flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Загрузить PNG / JPG / WEBP</span>
-              </button>
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => underlayInputRef.current?.click()}
+                  className="w-full py-2 px-3 text-xs font-medium border border-dashed border-slate-300 dark:border-neutral-700 rounded-md hover:border-amber-500 text-slate-600 dark:text-neutral-300 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Загрузить PNG / JPG / WEBP</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePasteUnderlayFromClipboard}
+                  title="Вставить изображение из буфера обмена (или нажмите Ctrl+V)"
+                  className="w-full py-2 px-3 text-xs font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 border border-slate-200 dark:border-neutral-700 rounded-md text-slate-700 dark:text-neutral-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  <span>Вставить из буфера (Ctrl+V)</span>
+                </button>
+              </div>
             ) : (
               <div className="space-y-2.5">
                 <div className="text-[11px] text-slate-500 dark:text-neutral-400 truncate">
                   {primitiveUnderlay.fileName}
                 </div>
-                <div className="grid grid-cols-4 gap-1">
+                <div className="grid grid-cols-5 gap-1">
                   <button
                     type="button"
                     title={primitiveUnderlay.visible ? 'Скрыть подложку' : 'Показать подложку'}
@@ -2035,6 +2248,14 @@ export default function PrimitiveBuilder() {
                     ) : (
                       <Unlock className="w-3.5 h-3.5" />
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    title="Заменить подложку из буфера обмена (Ctrl+V)"
+                    onClick={handlePasteUnderlayFromClipboard}
+                    className="py-1.5 text-[11px] bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded flex items-center justify-center cursor-pointer"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
@@ -3541,7 +3762,7 @@ export default function PrimitiveBuilder() {
                         Кликните по холсту, чтобы задать начальную и узловые точки
                       </p>
                       <p className="text-xs text-neutral-300 leading-relaxed">
-                        Или загрузите исторический чертёж-подложку / выберите тестовый профиль на верхней панели.
+                        Или загрузите чертёж-подложку (можно вставить картинку через Ctrl+V), либо выберите тестовый профиль на верхней панели.
                       </p>
                     </div>
                     <button
@@ -4373,6 +4594,32 @@ export default function PrimitiveBuilder() {
                     <div className="text-[11px] text-slate-500 dark:text-neutral-400 space-y-0.5">
                       <div>Операции: {m.declarativeOps.join(' ')}</div>
                       <div>Допустимость: {m.admissibilityRules.join('; ')}</div>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 dark:border-neutral-800/80 flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] text-slate-500 dark:text-neutral-400 leading-tight">
+                        {nodes.length < 2
+                          ? 'Постройте кривую (мин. 2 точки)'
+                          : m.status === 'incomplete_source'
+                            ? 'Недостаёт условий в источнике'
+                            : 'Перестроить по 1-й и последней точкам'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={nodes.length < 2 || m.status === 'incomplete_source'}
+                        onClick={() => handleBuildCurveByMethod(m)}
+                        title={
+                          nodes.length < 2
+                            ? 'Постройте кривую минимум из 2 точек, чтобы активировать кнопку'
+                            : m.status === 'incomplete_source'
+                              ? 'Недостаточно геометрических условий в источнике'
+                              : `Перестроить кривую по методу «${m.name}» по первой и последней точкам (промежуточные точки будут удалены)`
+                        }
+                        className="px-2.5 py-1 text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded flex items-center gap-1 whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>Построить</span>
+                      </button>
                     </div>
                   </article>
                 ))}

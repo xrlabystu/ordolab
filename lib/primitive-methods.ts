@@ -2261,6 +2261,83 @@ export function getDefaultMethodParams(
   return out;
 }
 
+/**
+ * Evaluates a construction method between `start` and `end` using default parameters,
+ * and if the defaults violate a geometric admissibility guard for that bounding box,
+ * tries deterministic admissible parameter fallbacks before failing.
+ */
+export function evaluateMethodForEndpoints(
+  method: ConstructionMethodSpec,
+  start: Point2D,
+  end: Point2D
+): {
+  evaluation: EvaluatedConstruction;
+  params: Record<string, number | boolean>;
+} {
+  const defaultParams = getDefaultMethodParams(method);
+  const baseEval = evaluateConstructionMethod(method, start, end, defaultParams);
+  if (
+    (baseEval.valid && baseEval.primitives.length > 0) ||
+    method.status === 'incomplete_source'
+  ) {
+    return { evaluation: baseEval, params: defaultParams };
+  }
+
+  // Try flipping boolean flags first
+  const boolParams = method.inputParams.filter((p) => p.type === 'boolean');
+  const numParams = method.inputParams.filter((p) => p.type === 'number');
+
+  const boolCombos: Array<Record<string, boolean>> = [{}];
+  for (const bp of boolParams) {
+    const next: Array<Record<string, boolean>> = [];
+    const defBool = Boolean(bp.defaultValue);
+    for (const c of boolCombos) {
+      next.push({ ...c, [bp.key]: defBool });
+      next.push({ ...c, [bp.key]: !defBool });
+    }
+    boolCombos.splice(0, boolCombos.length, ...next);
+  }
+
+  for (const bCombo of boolCombos) {
+    const candidate = { ...defaultParams, ...bCombo };
+    const ev = evaluateConstructionMethod(method, start, end, candidate);
+    if (ev.valid && ev.primitives.length > 0) {
+      return { evaluation: ev, params: candidate };
+    }
+  }
+
+  // Try sweeping individual numeric parameters across admissible values
+  for (const np of numParams) {
+    const span = np.max - np.min;
+    const rawValues = [
+      1 / 3,
+      0.25,
+      0.4,
+      0.6,
+      0.75,
+      np.min + span * 0.2,
+      np.min + span * 0.35,
+      np.min + span * 0.5,
+      np.min + span * 0.65,
+      np.min + span * 0.8,
+      np.min,
+      np.max,
+    ];
+    for (const raw of rawValues) {
+      const clamped = Math.min(np.max, Math.max(np.min, raw));
+      for (const bCombo of boolCombos) {
+        const candidate = { ...defaultParams, ...bCombo, [np.key]: clamped };
+        const ev = evaluateConstructionMethod(method, start, end, candidate);
+        if (ev.valid && ev.primitives.length > 0) {
+          return { evaluation: ev, params: candidate };
+        }
+      }
+    }
+  }
+
+  return { evaluation: baseEval, params: defaultParams };
+}
+
 export const BUILT_IN_CONSTRUCTION_METHODS: ConstructionMethodSpec[] = [
   {
     id: 'line_segment',

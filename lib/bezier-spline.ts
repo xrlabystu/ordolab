@@ -1,4 +1,4 @@
-import type { Point2D } from './cad-engine';
+import type { GeometryPrimitive, Point2D } from './cad-engine';
 
 export type SplineContinuity = 'corner' | 'smooth' | 'symmetric';
 
@@ -658,4 +658,218 @@ export function splineSegmentToSvgPath(
   if (!cp) return '';
   const [p0, p1, p2, p3] = cp;
   return `M ${p0.x.toFixed(4)} ${(-p0.y).toFixed(4)} C ${p1.x.toFixed(4)} ${(-p1.y).toFixed(4)}, ${p2.x.toFixed(4)} ${(-p2.y).toFixed(4)}, ${p3.x.toFixed(4)} ${(-p3.y).toFixed(4)}`;
+}
+
+interface CubicSeg {
+  p0: Point2D;
+  p1: Point2D;
+  p2: Point2D;
+  p3: Point2D;
+}
+
+function appendArcOrEllipseCubicSegs(
+  out: CubicSeg[],
+  start: Point2D,
+  end: Point2D,
+  center: Point2D,
+  rx: number,
+  ry: number,
+  startAngleDeg: number,
+  endAngleDeg: number
+) {
+  const DEG_TO_RAD = Math.PI / 180;
+  let spanDeg = (endAngleDeg - startAngleDeg + 360) % 360;
+  if (spanDeg < 1e-5) spanDeg = 360;
+
+  const pAtA1: Point2D = {
+    x: center.x + rx * Math.cos(startAngleDeg * DEG_TO_RAD),
+    y: center.y + ry * Math.sin(startAngleDeg * DEG_TO_RAD),
+  };
+  const pAtA2: Point2D = {
+    x: center.x + rx * Math.cos(endAngleDeg * DEG_TO_RAD),
+    y: center.y + ry * Math.sin(endAngleDeg * DEG_TO_RAD),
+  };
+  const isForwardCcw =
+    dist2D(pAtA1, start) <= dist2D(pAtA2, start);
+
+  const startRad = (isForwardCcw ? startAngleDeg : endAngleDeg) * DEG_TO_RAD;
+  const signedSpanRad = (isForwardCcw ? 1 : -1) * spanDeg * DEG_TO_RAD;
+  const subCount = Math.max(1, Math.ceil(spanDeg / 90));
+
+  for (let k = 0; k < subCount; k++) {
+    const th0 = startRad + (signedSpanRad * k) / subCount;
+    const th1 = startRad + (signedSpanRad * (k + 1)) / subCount;
+    const dTh = th1 - th0;
+    const sign = dTh >= 0 ? 1 : -1;
+    const kappa = (4 / 3) * Math.tan(Math.abs(dTh) / 4);
+
+    const p0: Point2D =
+      k === 0
+        ? { ...start }
+        : {
+            x: center.x + rx * Math.cos(th0),
+            y: center.y + ry * Math.sin(th0),
+          };
+    const p3: Point2D =
+      k === subCount - 1
+        ? { ...end }
+        : {
+            x: center.x + rx * Math.cos(th1),
+            y: center.y + ry * Math.sin(th1),
+          };
+
+    const t0x = -sign * rx * Math.sin(th0);
+    const t0y = sign * ry * Math.cos(th0);
+    const t1x = -sign * rx * Math.sin(th1);
+    const t1y = sign * ry * Math.cos(th1);
+
+    out.push({
+      p0,
+      p1: { x: p0.x + kappa * t0x, y: p0.y + kappa * t0y },
+      p2: { x: p3.x - kappa * t1x, y: p3.y - kappa * t1y },
+      p3,
+    });
+  }
+}
+
+/**
+ * Converts a sequence of evaluated CAD GeometryPrimitives (lines, circular arcs,
+ * elliptical arcs, splines, polylines) into an editable cubic Bezier SplineNode[]
+ * matching the exact endpoints and C1 tangent continuity at junctions.
+ */
+export function primitivesToSplineNodes(
+  primitives: GeometryPrimitive[],
+  startOverride?: Point2D,
+  endOverride?: Point2D
+): SplineNode[] {
+  if (primitives.length === 0) return [];
+
+  const segs: CubicSeg[] = [];
+  for (const prim of primitives) {
+    if (
+      prim.kind === 'arc' &&
+      prim.center &&
+      prim.radius !== undefined &&
+      prim.radius > 1e-6
+    ) {
+      appendArcOrEllipseCubicSegs(
+        segs,
+        prim.start,
+        prim.end,
+        prim.center,
+        prim.radius,
+        prim.radius,
+        prim.startAngleDeg ?? 0,
+        prim.endAngleDeg ?? 90
+      );
+    } else if (
+      prim.kind === 'ellipse' &&
+      prim.center &&
+      prim.rx !== undefined &&
+      prim.ry !== undefined &&
+      prim.rx > 1e-6 &&
+      prim.ry > 1e-6
+    ) {
+      appendArcOrEllipseCubicSegs(
+        segs,
+        prim.start,
+        prim.end,
+        prim.center,
+        prim.rx,
+        prim.ry,
+        prim.startAngleDeg ?? 0,
+        prim.endAngleDeg ?? 90
+      );
+    } else if (prim.kind === 'spline' && prim.controlPoints) {
+      const [p0, p1, p2, p3] = prim.controlPoints;
+      segs.push({ p0: { ...p0 }, p1: { ...p1 }, p2: { ...p2 }, p3: { ...p3 } });
+    } else if (prim.kind === 'polyline' && prim.points && prim.points.length >= 2) {
+      for (let i = 0; i < prim.points.length - 1; i++) {
+        const a = prim.points[i];
+        const b = prim.points[i + 1];
+        segs.push({
+          p0: { ...a },
+          p1: { x: a.x + (b.x - a.x) / 3, y: a.y + (b.y - a.y) / 3 },
+          p2: { x: a.x + ((b.x - a.x) * 2) / 3, y: a.y + ((b.y - a.y) * 2) / 3 },
+          p3: { ...b },
+        });
+      }
+    } else {
+      const a = prim.start;
+      const b = prim.end;
+      segs.push({
+        p0: { ...a },
+        p1: { x: a.x + (b.x - a.x) / 3, y: a.y + (b.y - a.y) / 3 },
+        p2: { x: a.x + ((b.x - a.x) * 2) / 3, y: a.y + ((b.y - a.y) * 2) / 3 },
+        p3: { ...b },
+      });
+    }
+  }
+
+  if (segs.length === 0) return [];
+
+  if (startOverride) {
+    const dx = startOverride.x - segs[0].p0.x;
+    const dy = startOverride.y - segs[0].p0.y;
+    segs[0].p0 = { ...startOverride };
+    segs[0].p1 = { x: segs[0].p1.x + dx, y: segs[0].p1.y + dy };
+  }
+  const lastIdx = segs.length - 1;
+  if (endOverride) {
+    const dx = endOverride.x - segs[lastIdx].p3.x;
+    const dy = endOverride.y - segs[lastIdx].p3.y;
+    segs[lastIdx].p3 = { ...endOverride };
+    segs[lastIdx].p2 = { x: segs[lastIdx].p2.x + dx, y: segs[lastIdx].p2.y + dy };
+  }
+
+  const out: SplineNode[] = [];
+  out.push({
+    id: makeSplineId('m'),
+    anchor: { ...segs[0].p0 },
+    handleIn: null,
+    handleOut: { ...segs[0].p1 },
+    continuity: 'smooth',
+  });
+
+  for (let i = 1; i < segs.length; i++) {
+    const prev = segs[i - 1];
+    const curr = segs[i];
+    const anchor: Point2D = {
+      x: (prev.p3.x + curr.p0.x) / 2,
+      y: (prev.p3.y + curr.p0.y) / 2,
+    };
+    const vIn = { x: anchor.x - prev.p2.x, y: anchor.y - prev.p2.y };
+    const vOut = { x: curr.p1.x - anchor.x, y: curr.p1.y - anchor.y };
+    const lIn = Math.hypot(vIn.x, vIn.y);
+    const lOut = Math.hypot(vOut.x, vOut.y);
+
+    let continuity: SplineContinuity = 'corner';
+    if (lIn > 1e-6 && lOut > 1e-6) {
+      const dot = (vIn.x * vOut.x + vIn.y * vOut.y) / (lIn * lOut);
+      if (dot > 0.9985) {
+        continuity =
+          Math.abs(lIn - lOut) / Math.max(lIn, lOut) < 1e-3
+            ? 'symmetric'
+            : 'smooth';
+      }
+    }
+
+    out.push({
+      id: makeSplineId('m'),
+      anchor,
+      handleIn: { ...prev.p2 },
+      handleOut: { ...curr.p1 },
+      continuity,
+    });
+  }
+
+  out.push({
+    id: makeSplineId('m'),
+    anchor: { ...segs[lastIdx].p3 },
+    handleIn: { ...segs[lastIdx].p2 },
+    handleOut: null,
+    continuity: 'smooth',
+  });
+
+  return out;
 }

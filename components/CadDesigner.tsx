@@ -47,6 +47,16 @@ import {
   type GridUnit,
 } from '@/lib/grid';
 import {
+  LOUPE_PADDING_PX,
+  LOUPE_SIZE_PX,
+  type CanvasLoupeState,
+  computeLoupeTransform,
+  createCanvasLoupeState,
+  isLoupeToggleHotkey,
+  sampleLoupeGridLines,
+  stepLoupeScaleMultiplier,
+} from '@/lib/canvas-loupe';
+import {
   BASE_PRIMITIVES,
   DEFAULT_PARTS_DATASET,
   normalizeSingleOrDatasetJson,
@@ -603,6 +613,8 @@ export default function CadDesigner() {
     panY: 0,
   });
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const lastCanvasMouseRef = useRef<{ x: number; y: number } | null>(null);
+  const [loupeState, setLoupeState] = useState<CanvasLoupeState | null>(null);
   const [hoveredJunction, setHoveredJunction] = useState<{
     x: number;
     y: number;
@@ -827,6 +839,7 @@ export default function CadDesigner() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         e.key === 'Escape' &&
+        !loupeState &&
         !editingTagId &&
         !sourceModalTarget &&
         !canvasSettingsOpen &&
@@ -846,6 +859,7 @@ export default function CadDesigner() {
     fitToScreen,
     importModalOpen,
     isCanvasFullscreen,
+    loupeState,
     sourceModalTarget,
   ]);
 
@@ -928,6 +942,7 @@ export default function CadDesigner() {
         rememberSelectedId(activeId);
       }
     }
+    setLoupeState(null);
     setIsCanvasFullscreen((prev) => !prev);
     setTimeout(() => fitToScreen(), 50);
   };
@@ -964,6 +979,14 @@ export default function CadDesigner() {
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const svgEl = svgRef.current;
+    if (svgEl) {
+      const rect = svgEl.getBoundingClientRect();
+      lastCanvasMouseRef.current = {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+      };
+    }
     if (!isPanning) return;
     const dx = e.clientX - panStartRef.current.x;
     const dy = e.clientY - panStartRef.current.y;
@@ -1328,12 +1351,33 @@ export default function CadDesigner() {
       if (importModalOpen || exportJsonModalOpen) return;
       const target = e.target as HTMLElement | null;
       if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
+        editingTagId ||
+        (target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable))
       ) {
+        return;
+      }
+
+      if (e.key === 'Escape' && loupeState) {
+        e.preventDefault();
+        setLoupeState(null);
+        return;
+      }
+
+      if (isLoupeToggleHotkey(e)) {
+        e.preventDefault();
+        setLoupeState((prev) => {
+          if (prev) return null;
+          return createCanvasLoupeState({
+            cursorScreen: lastCanvasMouseRef.current,
+            pan,
+            zoom,
+            viewportSize,
+          });
+        });
         return;
       }
 
@@ -1374,14 +1418,19 @@ export default function CadDesigner() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     activeSelectionIds,
+    editingTagId,
     exportJsonModalOpen,
     handleRedo,
     handleUndo,
     importModalOpen,
+    loupeState,
     navigateSelectedElement,
+    pan,
     removeSelectedElements,
     selectedId,
     sourceModalTarget,
+    viewportSize,
+    zoom,
   ]);
 
   useEffect(() => {
@@ -4929,6 +4978,18 @@ export default function CadDesigner() {
 
             {/* SVG Drawing Canvas */}
             <div
+              onPointerMove={(e) => {
+                const svgEl = svgRef.current;
+                if (!svgEl) return;
+                const rect = svgEl.getBoundingClientRect();
+                lastCanvasMouseRef.current = {
+                  x: e.clientX - rect.left,
+                  y: e.clientY - rect.top,
+                };
+              }}
+              onPointerLeave={() => {
+                lastCanvasMouseRef.current = null;
+              }}
               className={`relative flex-1 min-w-0 min-h-0 overflow-hidden ${
                 isDarkCanvas ? 'bg-neutral-950' : 'bg-slate-50'
               }`}
@@ -5258,6 +5319,480 @@ export default function CadDesigner() {
                 })()}
               </g>
             </svg>
+
+            {/* Interactive Magnifier Loupe ("L" / "Д") */}
+            {loupeState && (() => {
+              const maxLeft = Math.max(
+                LOUPE_PADDING_PX,
+                viewportSize.w - LOUPE_SIZE_PX - LOUPE_PADDING_PX
+              );
+              const maxTop = Math.max(
+                LOUPE_PADDING_PX,
+                viewportSize.h - LOUPE_SIZE_PX - LOUPE_PADDING_PX
+              );
+              const safeLeft = Math.min(
+                maxLeft,
+                Math.max(LOUPE_PADDING_PX, loupeState.boxLeft)
+              );
+              const safeTop = Math.min(
+                maxTop,
+                Math.max(LOUPE_PADDING_PX, loupeState.boxTop)
+              );
+              const tf = computeLoupeTransform({ loupe: loupeState, zoom });
+              const loupeGridConfig = computeGridConfig({
+                zoom: tf.loupeZoom,
+                partMm,
+                moduleParts,
+                gridUnit,
+                gridStepMode,
+                manualStep: gridCustomStep,
+              });
+              const minorXs = sampleLoupeGridLines(
+                loupeGridConfig.minorStepMm,
+                tf.worldLeft,
+                tf.worldRight,
+                60
+              );
+              const minorYs = sampleLoupeGridLines(
+                loupeGridConfig.minorStepMm,
+                tf.worldTop,
+                tf.worldBottom,
+                60
+              );
+              const majorXs = sampleLoupeGridLines(
+                loupeGridConfig.majorStepMm,
+                tf.worldLeft,
+                tf.worldRight,
+                30
+              );
+              const majorYs = sampleLoupeGridLines(
+                loupeGridConfig.majorStepMm,
+                tf.worldTop,
+                tf.worldBottom,
+                30
+              );
+              const superMajorXs = loupeGridConfig.superMajorStepMm
+                ? sampleLoupeGridLines(
+                    loupeGridConfig.superMajorStepMm,
+                    tf.worldLeft,
+                    tf.worldRight,
+                    20
+                  )
+                : [];
+              const superMajorYs = loupeGridConfig.superMajorStepMm
+                ? sampleLoupeGridLines(
+                    loupeGridConfig.superMajorStepMm,
+                    tf.worldTop,
+                    tf.worldBottom,
+                    20
+                  )
+                : [];
+              const leaves = flattenCompiledLeaves(compiled.items);
+              const hoveredEl = hoveredId
+                ? findElementById(elements, hoveredId)
+                : null;
+              const hoveredElLabel = hoveredEl
+                ? dataset[hoveredEl.name]?.label ||
+                  BASE_PRIMITIVES.find((p) => p.name === hoveredEl.name)
+                    ?.label ||
+                  hoveredEl.name
+                : null;
+
+              return (
+                <div
+                  style={{
+                    left: `${safeLeft}px`,
+                    top: `${safeTop}px`,
+                    width: `${LOUPE_SIZE_PX}px`,
+                    height: `${LOUPE_SIZE_PX}px`,
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
+                  onWheel={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setLoupeState((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            scaleMultiplier: stepLoupeScaleMultiplier(
+                              prev.scaleMultiplier,
+                              e.deltaY
+                            ),
+                          }
+                        : prev
+                    );
+                  }}
+                  className={`absolute z-30 rounded-lg overflow-hidden border-2 shadow-2xl ${
+                    isDarkCanvas
+                      ? 'bg-neutral-950 border-amber-400/90 shadow-black/70'
+                      : 'bg-white border-amber-500 shadow-slate-900/20'
+                  }`}
+                >
+                  <svg
+                    width={LOUPE_SIZE_PX}
+                    height={LOUPE_SIZE_PX}
+                    className="block w-full h-full select-none cursor-crosshair"
+                  >
+                    <g
+                      transform={`translate(${tf.translateX}, ${tf.translateY}) scale(${tf.loupeZoom})`}
+                    >
+                      {gridPalette.opacity > 0 &&
+                        minorXs.map((gx) =>
+                          Math.abs(gx) < 1e-5 ? null : (
+                            <line
+                              key={`l-min-x-${gx}`}
+                              x1={gx}
+                              y1={tf.worldTop}
+                              x2={gx}
+                              y2={tf.worldBottom}
+                              stroke={gridPalette.minor}
+                              strokeOpacity={gridPalette.opacity}
+                              strokeWidth={0.8 / tf.loupeZoom}
+                            />
+                          )
+                        )}
+                      {gridPalette.opacity > 0 &&
+                        minorYs.map((gy) =>
+                          Math.abs(gy) < 1e-5 ? null : (
+                            <line
+                              key={`l-min-y-${gy}`}
+                              x1={tf.worldLeft}
+                              y1={gy}
+                              x2={tf.worldRight}
+                              y2={gy}
+                              stroke={gridPalette.minor}
+                              strokeOpacity={gridPalette.opacity}
+                              strokeWidth={0.8 / tf.loupeZoom}
+                            />
+                          )
+                        )}
+                      {gridPalette.opacity > 0 &&
+                        majorXs.map((gx) =>
+                          Math.abs(gx) < 1e-5 ? null : (
+                            <line
+                              key={`l-maj-x-${gx}`}
+                              x1={gx}
+                              y1={tf.worldTop}
+                              x2={gx}
+                              y2={tf.worldBottom}
+                              stroke={gridPalette.major}
+                              strokeOpacity={gridPalette.opacity}
+                              strokeWidth={1.1 / tf.loupeZoom}
+                            />
+                          )
+                        )}
+                      {gridPalette.opacity > 0 &&
+                        majorYs.map((gy) =>
+                          Math.abs(gy) < 1e-5 ? null : (
+                            <line
+                              key={`l-maj-y-${gy}`}
+                              x1={tf.worldLeft}
+                              y1={gy}
+                              x2={tf.worldRight}
+                              y2={gy}
+                              stroke={gridPalette.major}
+                              strokeOpacity={gridPalette.opacity}
+                              strokeWidth={1.1 / tf.loupeZoom}
+                            />
+                          )
+                        )}
+                      {gridPalette.opacity > 0 &&
+                        superMajorXs.map((gx) =>
+                          Math.abs(gx) < 1e-5 ? null : (
+                            <line
+                              key={`l-sup-x-${gx}`}
+                              x1={gx}
+                              y1={tf.worldTop}
+                              x2={gx}
+                              y2={tf.worldBottom}
+                              stroke={gridPalette.superMajor}
+                              strokeOpacity={gridPalette.opacity}
+                              strokeWidth={1.35 / tf.loupeZoom}
+                            />
+                          )
+                        )}
+                      {gridPalette.opacity > 0 &&
+                        superMajorYs.map((gy) =>
+                          Math.abs(gy) < 1e-5 ? null : (
+                            <line
+                              key={`l-sup-y-${gy}`}
+                              x1={tf.worldLeft}
+                              y1={gy}
+                              x2={tf.worldRight}
+                              y2={gy}
+                              stroke={gridPalette.superMajor}
+                              strokeOpacity={gridPalette.opacity}
+                              strokeWidth={1.35 / tf.loupeZoom}
+                            />
+                          )
+                        )}
+
+                      {/* Baseline Y = 0 */}
+                      <line
+                        x1={tf.worldLeft}
+                        y1={0}
+                        x2={tf.worldRight}
+                        y2={0}
+                        stroke={gridPalette.baseline}
+                        strokeOpacity={Math.max(0.35, gridPalette.opacity)}
+                        strokeWidth={1.25 / tf.loupeZoom}
+                      />
+                      {/* Column Axis X = 0 */}
+                      <line
+                        x1={0}
+                        y1={tf.worldTop}
+                        x2={0}
+                        y2={tf.worldBottom}
+                        stroke={isDarkCanvas ? '#EF4444' : '#DC2626'}
+                        strokeWidth={1.4 / tf.loupeZoom}
+                        strokeDasharray={`${8 / tf.loupeZoom} ${4 / tf.loupeZoom}`}
+                      />
+
+                      {closeContour && compiled.closedSegmentsSvgPath && (
+                        <path
+                          d={compiled.closedSegmentsSvgPath}
+                          fill="none"
+                          stroke={isDarkCanvas ? '#737373' : '#94A3B8'}
+                          strokeWidth={1.4 / tf.loupeZoom}
+                          strokeDasharray={`${5 / tf.loupeZoom} ${3 / tf.loupeZoom}`}
+                        />
+                      )}
+
+                      {leaves.map(({ leaf, ancestorIds }) => {
+                        const isHighlighted =
+                          hoveredId === leaf.instanceId ||
+                          selectedId === leaf.instanceId ||
+                          selectedGroupIds.includes(leaf.instanceId) ||
+                          ancestorIds.some(
+                            (gid) =>
+                              gid === hoveredId ||
+                              gid === selectedId ||
+                              selectedGroupIds.includes(gid)
+                          );
+                        const isTagHighlighted = Boolean(
+                          resolvedTagFilter &&
+                            [leaf.instanceId, ...ancestorIds].some((id) => {
+                              const found = findElementById(elements, id);
+                              return (
+                                found &&
+                                sanitizeTag(found.tag) === resolvedTagFilter
+                              );
+                            })
+                        );
+                        return (
+                          <g key={`loupe-seg-${leaf.instanceId}`}>
+                            <path
+                              d={leaf.svgPath}
+                              fill="none"
+                              stroke={
+                                isHighlighted
+                                  ? '#F59E0B'
+                                  : isTagHighlighted
+                                    ? '#0EA5E9'
+                                    : isDarkCanvas
+                                      ? '#F5F5F5'
+                                      : '#0F172A'
+                              }
+                              strokeWidth={
+                                (isHighlighted
+                                  ? 3.5
+                                  : isTagHighlighted
+                                    ? 3
+                                    : 2.1) / tf.loupeZoom
+                              }
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="pointer-events-none"
+                            />
+                            <path
+                              d={leaf.svgPath}
+                              fill="none"
+                              stroke="transparent"
+                              strokeWidth={14 / tf.loupeZoom}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="cursor-pointer"
+                              onMouseEnter={() =>
+                                setHoveredId(leaf.instanceId)
+                              }
+                              onMouseLeave={() => setHoveredId(null)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleElementClick(leaf.instanceId, {
+                                  ctrlOrMeta: e.ctrlKey || e.metaKey,
+                                  shiftKey: e.shiftKey,
+                                  fromCanvas: true,
+                                });
+                              }}
+                            />
+                          </g>
+                        );
+                      })}
+
+                      {leaves.map(({ leaf }, idx) => {
+                        const ptX = leaf.end.x;
+                        const ptY = -leaf.end.y;
+                        const isStep = leaf.isHorizontalStep;
+                        const isLast = idx === leaves.length - 1;
+                        return (
+                          <g
+                            key={`loupe-node-${leaf.instanceId}`}
+                            className="pointer-events-none"
+                          >
+                            {idx === 0 && (
+                              <circle
+                                cx={leaf.start.x}
+                                cy={-leaf.start.y}
+                                r={3.8 / tf.loupeZoom}
+                                fill="#EF4444"
+                                stroke={isDarkCanvas ? '#0A0A0A' : '#F8FAFC'}
+                                strokeWidth={1.3 / tf.loupeZoom}
+                              />
+                            )}
+                            <circle
+                              cx={ptX}
+                              cy={ptY}
+                              r={(isLast ? 3.8 : 3) / tf.loupeZoom}
+                              fill={
+                                isLast
+                                  ? '#EF4444'
+                                  : isStep
+                                    ? '#F59E0B'
+                                    : '#22C55E'
+                              }
+                              stroke={isDarkCanvas ? '#0A0A0A' : '#F8FAFC'}
+                              strokeWidth={1.1 / tf.loupeZoom}
+                            />
+                          </g>
+                        );
+                      })}
+                    </g>
+
+                    {/* Center target crosshair */}
+                    <g className="pointer-events-none opacity-45">
+                      <line
+                        x1={LOUPE_SIZE_PX / 2 - 8}
+                        y1={LOUPE_SIZE_PX / 2}
+                        x2={LOUPE_SIZE_PX / 2 - 2}
+                        y2={LOUPE_SIZE_PX / 2}
+                        stroke="#F59E0B"
+                        strokeWidth={1}
+                      />
+                      <line
+                        x1={LOUPE_SIZE_PX / 2 + 2}
+                        y1={LOUPE_SIZE_PX / 2}
+                        x2={LOUPE_SIZE_PX / 2 + 8}
+                        y2={LOUPE_SIZE_PX / 2}
+                        stroke="#F59E0B"
+                        strokeWidth={1}
+                      />
+                      <line
+                        x1={LOUPE_SIZE_PX / 2}
+                        y1={LOUPE_SIZE_PX / 2 - 8}
+                        x2={LOUPE_SIZE_PX / 2}
+                        y2={LOUPE_SIZE_PX / 2 - 2}
+                        stroke="#F59E0B"
+                        strokeWidth={1}
+                      />
+                      <line
+                        x1={LOUPE_SIZE_PX / 2}
+                        y1={LOUPE_SIZE_PX / 2 + 2}
+                        x2={LOUPE_SIZE_PX / 2}
+                        y2={LOUPE_SIZE_PX / 2 + 8}
+                        stroke="#F59E0B"
+                        strokeWidth={1}
+                      />
+                    </g>
+                  </svg>
+
+                  {/* Top control bar */}
+                  <div
+                    className={`absolute top-1.5 left-1.5 right-1.5 flex items-center justify-between gap-1 px-2 py-1 rounded border text-[10px] font-mono backdrop-blur-xs ${
+                      isDarkCanvas
+                        ? 'bg-neutral-900/90 border-neutral-700 text-neutral-200'
+                        : 'bg-white/90 border-slate-200 text-slate-700 shadow-xs'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1 min-w-0">
+                      <Search className="w-3 h-3 text-amber-500 shrink-0" />
+                      <span className="font-semibold tabular-nums">
+                        ×{loupeState.scaleMultiplier}
+                      </span>
+                      <span className="opacity-60 truncate">· L/Д</span>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        title="Уменьшить увеличение лупы"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLoupeState((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  scaleMultiplier: stepLoupeScaleMultiplier(
+                                    prev.scaleMultiplier,
+                                    100
+                                  ),
+                                }
+                              : prev
+                          );
+                        }}
+                        className="p-0.5 rounded hover:bg-amber-500/20 cursor-pointer"
+                      >
+                        <ZoomOut className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Увеличить масштаб лупы"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLoupeState((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  scaleMultiplier: stepLoupeScaleMultiplier(
+                                    prev.scaleMultiplier,
+                                    -100
+                                  ),
+                                }
+                              : prev
+                          );
+                        }}
+                        className="p-0.5 rounded hover:bg-amber-500/20 cursor-pointer"
+                      >
+                        <ZoomIn className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Закрыть лупу (L / Д)"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLoupeState(null);
+                        }}
+                        className="p-0.5 rounded hover:bg-red-500/20 text-slate-400 hover:text-red-500 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Bottom hovered element pill */}
+                  {hoveredElLabel && (
+                    <div
+                      className={`pointer-events-none absolute bottom-1.5 left-1.5 right-1.5 px-2 py-0.5 rounded border text-[10px] font-medium truncate text-center ${
+                        isDarkCanvas
+                          ? 'bg-neutral-900/95 border-amber-500/50 text-amber-300'
+                          : 'bg-white/95 border-amber-400 text-amber-900 shadow-xs'
+                      }`}
+                    >
+                      {hoveredElLabel}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Axis Legend & Junction Tooltip */}
             <div className="absolute top-3 left-3 flex flex-col gap-1.5 pointer-events-none">

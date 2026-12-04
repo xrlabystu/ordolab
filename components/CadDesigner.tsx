@@ -57,6 +57,10 @@ import {
   stepLoupeScaleMultiplier,
 } from '@/lib/canvas-loupe';
 import {
+  buildTagColorMap,
+  buildTagSurfaceRegions,
+} from '@/lib/tag-surfaces';
+import {
   BASE_PRIMITIVES,
   DEFAULT_PARTS_DATASET,
   normalizeSingleOrDatasetJson,
@@ -629,6 +633,8 @@ export default function CadDesigner() {
   const [editingTagId, setEditingTagId] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState<string>('');
   const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
+  const [activeCanvasTag, setActiveCanvasTag] = useState<string | null>(null);
+  const [hoveredSurfaceTag, setHoveredSurfaceTag] = useState<string | null>(null);
   const [batchTagDraft, setBatchTagDraft] = useState<string>('');
 
   const usedTagsInDrawing = useMemo(() => collectUsedTags(elements), [elements]);
@@ -636,6 +642,15 @@ export default function CadDesigner() {
     activeTagFilter && usedTagsInDrawing.includes(activeTagFilter)
       ? activeTagFilter
       : null;
+  const resolvedCanvasTag =
+    activeCanvasTag && usedTagsInDrawing.includes(activeCanvasTag)
+      ? activeCanvasTag
+      : null;
+  const activeStatusTag = resolvedCanvasTag ?? resolvedTagFilter;
+  const tagColorMap = useMemo(
+    () => buildTagColorMap(usedTagsInDrawing),
+    [usedTagsInDrawing]
+  );
 
   // Modals & notices
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
@@ -686,6 +701,11 @@ export default function CadDesigner() {
       close: closeContour,
     });
   }, [dataset, elements, partMm, startXParts, closeContour]);
+
+  const tagSurfaceRegions = useMemo(
+    () => buildTagSurfaceRegions(compiled.items, elements, usedTagsInDrawing),
+    [compiled.items, elements, usedTagsInDrawing]
+  );
 
   const pendingCenterElementIdRef = useRef<string | null>(null);
 
@@ -4430,6 +4450,7 @@ export default function CadDesigner() {
                 </button>
                 {usedTagsInDrawing.map((tagName) => {
                   const isSelectedTag = resolvedTagFilter === tagName;
+                  const tagColor = tagColorMap.get(tagName);
                   return (
                     <button
                       key={tagName}
@@ -4439,13 +4460,21 @@ export default function CadDesigner() {
                           curr === tagName ? null : tagName
                         )
                       }
-                      className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
                         isSelectedTag
                           ? 'bg-sky-600 text-white border-sky-600'
                           : 'bg-sky-50/70 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 border-sky-200 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/60'
                       }`}
                     >
-                      {tagName}
+                      {tagColor && (
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{
+                            backgroundColor: isSelectedTag ? '#FFFFFF' : tagColor,
+                          }}
+                        />
+                      )}
+                      <span>{tagName}</span>
                     </button>
                   );
                 })}
@@ -5015,6 +5044,7 @@ export default function CadDesigner() {
                   setSelectionAnchorId(null);
                   setSelectedGroupIds([]);
                   setSelectionMode('simple');
+                  setActiveCanvasTag(null);
                 }
               }}
               className={`w-full h-full ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}
@@ -5207,6 +5237,56 @@ export default function CadDesigner() {
                     strokeDasharray={`${5 / zoom} ${3 / zoom}`}
                   />
                 )}
+
+                {/* Colored Tag Surfaces (bounded on left by X = 0, on right by tagged elements) */}
+                {tagSurfaceRegions.map((region) => {
+                  const isActive =
+                    resolvedCanvasTag === region.tag ||
+                    resolvedTagFilter === region.tag;
+                  const isHovered = hoveredSurfaceTag === region.tag;
+                  const fillOpacity = isActive
+                    ? isDarkCanvas
+                      ? 0.5
+                      : 0.44
+                    : isHovered
+                      ? isDarkCanvas
+                        ? 0.3
+                        : 0.28
+                      : isDarkCanvas
+                        ? 0.16
+                        : 0.14;
+                  const strokeOpacity = isActive
+                    ? 0.95
+                    : isHovered
+                      ? 0.65
+                      : 0.3;
+                  return (
+                    <path
+                      key={region.id}
+                      d={region.svgPath}
+                      fill={region.color}
+                      fillOpacity={fillOpacity}
+                      fillRule="evenodd"
+                      stroke={region.color}
+                      strokeWidth={(isActive ? 1.8 : isHovered ? 1.2 : 0.75) / zoom}
+                      strokeOpacity={strokeOpacity}
+                      className="cursor-pointer transition-[fill-opacity,stroke-opacity] duration-100"
+                      onMouseEnter={() => setHoveredSurfaceTag(region.tag)}
+                      onMouseLeave={() =>
+                        setHoveredSurfaceTag((curr) =>
+                          curr === region.tag ? null : curr
+                        )
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (didPanDragRef.current) return;
+                        setActiveCanvasTag((curr) =>
+                          curr === region.tag ? null : region.tag
+                        );
+                      }}
+                    />
+                  );
+                })}
 
                 {/* Profile Segments per Leaf Element (highlights parent group too) */}
                 {(() => {
@@ -5558,6 +5638,33 @@ export default function CadDesigner() {
                           strokeDasharray={`${5 / tf.loupeZoom} ${3 / tf.loupeZoom}`}
                         />
                       )}
+
+                      {tagSurfaceRegions.map((region) => {
+                        const isActive =
+                          resolvedCanvasTag === region.tag ||
+                          resolvedTagFilter === region.tag;
+                        return (
+                          <path
+                            key={`loupe-${region.id}`}
+                            d={region.svgPath}
+                            fill={region.color}
+                            fillOpacity={
+                              isActive
+                                ? isDarkCanvas
+                                  ? 0.5
+                                  : 0.44
+                                : isDarkCanvas
+                                  ? 0.16
+                                  : 0.14
+                            }
+                            fillRule="evenodd"
+                            stroke={region.color}
+                            strokeWidth={(isActive ? 1.6 : 0.75) / tf.loupeZoom}
+                            strokeOpacity={isActive ? 0.95 : 0.3}
+                            className="pointer-events-none"
+                          />
+                        );
+                      })}
 
                       {leaves.map(({ leaf, ancestorIds }) => {
                         const isHighlighted =
@@ -6283,6 +6390,85 @@ export default function CadDesigner() {
                 )}
               </button>
             </div>
+            </div>
+          </div>
+
+          {/* Drawing Status Bar ("Строка состояния") */}
+          <div
+            role="status"
+            aria-label="Строка состояния чертежа"
+            className="shrink-0 px-3 py-1.5 bg-white dark:bg-neutral-900 border-t border-slate-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {activeStatusTag ? (() => {
+                const matchingRegions = tagSurfaceRegions.filter(
+                  (r) => r.tag === activeStatusTag
+                );
+                const tagColor =
+                  matchingRegions[0]?.color ??
+                  tagColorMap.get(activeStatusTag) ??
+                  '#0284C7';
+                const tagLeafCount = matchingRegions.reduce(
+                  (sum, r) => sum + r.leafCount,
+                  0
+                );
+                const tagHeightMm = matchingRegions.reduce(
+                  (sum, r) => sum + r.heightMm,
+                  0
+                );
+                const tagHeightParts = partMm > 0 ? tagHeightMm / partMm : 0;
+                return (
+                  <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-100 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 text-slate-800 dark:text-neutral-100 min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-xs shrink-0"
+                      style={{ backgroundColor: tagColor }}
+                    />
+                    <span className="text-slate-500 dark:text-neutral-400">
+                      Тег:
+                    </span>
+                    <span className="font-semibold truncate max-w-[220px]">
+                      {activeStatusTag}
+                    </span>
+                    {tagLeafCount > 0 && (
+                      <span className="font-mono tabular-nums text-[10px] text-slate-500 dark:text-neutral-400">
+                        · {tagLeafCount} эл. · ΔY {formatNum(tagHeightParts)} п. (
+                        {formatNum(tagHeightMm)} мм)
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      title="Сбросить выделение тега"
+                      aria-label="Сбросить выделение тега"
+                      onClick={() => {
+                        setActiveCanvasTag(null);
+                        if (activeTagFilter === activeStatusTag) {
+                          setActiveTagFilter(null);
+                        }
+                      }}
+                      className="ml-0.5 p-0.5 rounded hover:bg-slate-200 dark:hover:bg-neutral-700 text-slate-400 hover:text-slate-700 dark:hover:text-neutral-200 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })() : (
+                <div className="inline-flex items-center gap-1.5 text-slate-500 dark:text-neutral-400">
+                  <Tag className="w-3 h-3 text-slate-400 dark:text-neutral-500 shrink-0" />
+                  <span>
+                    {tagSurfaceRegions.length > 0
+                      ? 'Тег не выбран — нажмите на окрашенную поверхность на чертеже'
+                      : 'Тег не выбран'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 font-mono tabular-nums text-[10px] text-slate-500 dark:text-neutral-400 shrink-0">
+              <span>Элементов: {countLeafElements(elements)}</span>
+              <span>
+                ∑ΔY: {formatNum(totalHeightParts)} п. ({formatNum(compiled.totalHeight)} мм)
+              </span>
+              <span>Масштаб: {Math.round(zoom * 100)}%</span>
             </div>
           </div>
         </main>

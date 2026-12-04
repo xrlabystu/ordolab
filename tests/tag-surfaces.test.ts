@@ -1,0 +1,100 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { DXFBuilder, type ConstructorElement } from '../lib/cad-engine';
+import { DEFAULT_PARTS_DATASET } from '../lib/parts-library';
+import {
+  buildTagColorMap,
+  buildTagSurfaceRegions,
+  stripLeadingMoveTo,
+} from '../lib/tag-surfaces';
+
+describe('tag surfaces geometry', () => {
+  it('strips leading M command without breaking subsequent path segments', () => {
+    assert.equal(
+      stripLeadingMoveTo('M 12.0000 -4.5000 A 3.0 3.0 0 0 1 15.0000 -1.5000'),
+      'A 3.0 3.0 0 0 1 15.0000 -1.5000'
+    );
+    assert.equal(
+      stripLeadingMoveTo('M 10 -20 C 12 -22, 14 -24, 15 -30 L 15 -40'),
+      'C 12 -22, 14 -24, 15 -30 L 15 -40'
+    );
+  });
+
+  it('merges contiguous elements and tagged groups into closed regions bounded by X=0 on the left', () => {
+    const elements: ConstructorElement[] = [
+      {
+        id: 'el-1',
+        name: 'polochka',
+        args: { length: ['part', '*', 2] },
+        tag: 'Карниз',
+      },
+      {
+        id: 'el-2',
+        name: 'quarter_val_top',
+        args: { height: ['part', '*', 2] },
+        tag: 'Карниз',
+      },
+      {
+        id: 'el-3',
+        name: 'polochka',
+        args: { length: ['part', '*', 4] },
+      },
+      {
+        id: 'grp-1',
+        name: 'frieze_group',
+        label: 'Фриз',
+        args: { part: 'part' },
+        isGroup: true,
+        groupLevel: 1,
+        tag: 'Фриз',
+        children: [
+          {
+            id: 'el-4',
+            name: 'polochka',
+            args: { length: ['part', '*', 3] },
+          },
+          {
+            id: 'el-5',
+            name: 'vikruzhka_bottom',
+            args: { height: ['part', '*', 2] },
+          },
+        ],
+      },
+    ];
+
+    const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+    const compiled = builder.compileProfile(elements, {
+      partMm: 10,
+      startXParts: 10,
+      close: false,
+    });
+
+    const regions = buildTagSurfaceRegions(compiled.items, elements, [
+      'Карниз',
+      'Фриз',
+    ]);
+
+    assert.equal(regions.length, 2);
+
+    assert.equal(regions[0].tag, 'Карниз');
+    assert.deepEqual(regions[0].elementIds, ['el-1', 'el-2']);
+    assert.equal(regions[0].heightMm, 40);
+    assert.ok(regions[0].svgPath.startsWith('M 0 0.0000 L 100.0000 0.0000'));
+    assert.ok(regions[0].svgPath.endsWith('L 0 40.0000 Z'));
+    assert.equal(regions[0].svgPath.match(/\bM\b/g)?.length, 1);
+
+    assert.equal(regions[1].tag, 'Фриз');
+    assert.deepEqual(regions[1].elementIds, ['el-4', 'el-5']);
+    assert.equal(regions[1].heightMm, 50);
+    assert.ok(regions[1].svgPath.startsWith('M 0 80.0000'));
+    assert.ok(regions[1].svgPath.endsWith('L 0 130.0000 Z'));
+    assert.notEqual(regions[0].color, regions[1].color);
+  });
+
+  it('assigns distinct colors to distinct tags without collision up to palette size', () => {
+    const tags = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+    const map = buildTagColorMap(tags);
+    const uniqueColors = new Set(Array.from(map.values()));
+    assert.equal(uniqueColors.size, tags.length);
+  });
+});

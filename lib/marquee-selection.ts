@@ -154,6 +154,64 @@ export function getCompiledLeafBoundsSvg(
   }
 
   if (!Number.isFinite(minX)) return null;
+  const normZero = (v: number) => (Object.is(v, -0) ? 0 : v);
+  return {
+    minX: normZero(minX),
+    maxX: normZero(maxX),
+    minY: normZero(minY),
+    maxY: normZero(maxY),
+  };
+}
+
+export function getCompiledTreeBoundsSvg(
+  item: CompiledItemResult
+): MarqueeRectSvg | null {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  const mergeBounds = (b: MarqueeRectSvg | null) => {
+    if (!b) return;
+    if (b.minX < minX) minX = b.minX;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.minY < minY) minY = b.minY;
+    if (b.maxY > maxY) maxY = b.maxY;
+  };
+
+  const visit = (node: CompiledItemResult) => {
+    if (node.isGroup && node.children && node.children.length > 0) {
+      for (const child of node.children) {
+        visit(child);
+      }
+      return;
+    }
+    mergeBounds(getCompiledLeafBoundsSvg(node));
+  };
+
+  visit(item);
+  if (!Number.isFinite(minX)) return null;
+  return { minX, maxX, minY, maxY };
+}
+
+export function getCompiledItemsBoundsSvg(
+  items: readonly CompiledItemResult[]
+): MarqueeRectSvg | null {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (const item of items) {
+    const b = getCompiledTreeBoundsSvg(item);
+    if (!b) continue;
+    if (b.minX < minX) minX = b.minX;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.minY < minY) minY = b.minY;
+    if (b.maxY > maxY) maxY = b.maxY;
+  }
+
+  if (!Number.isFinite(minX)) return null;
   return { minX, maxX, minY, maxY };
 }
 

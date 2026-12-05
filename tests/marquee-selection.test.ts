@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { DXFBuilder, type ConstructorElement } from '../lib/cad-engine';
 import { DEFAULT_PARTS_DATASET } from '../lib/parts-library';
 import {
+  getCompiledItemsBoundsSvg,
+  getCompiledTreeBoundsSvg,
   normalizeMarqueeRect,
   resolveMarqueeSelectionMode,
   selectElementsInMarquee,
@@ -182,5 +184,40 @@ test('marquee selection geometry', async (t) => {
       }),
       ['grp-collapsed']
     );
+  });
+
+  await t.test('computes combined SVG bounds for single and multiple compiled items', () => {
+    const elements: ConstructorElement[] = [
+      { id: 'p-top', name: 'polochka', args: { length: ['part', '*', 2] } },
+      { id: 'v-mid', name: 'val', args: { height: ['part', '*', 4] } },
+      { id: 'p-bot', name: 'polochka', args: { length: ['part', '*', 3] } },
+    ];
+    // startX=50: p-top svgY 0..20, v-mid x=50..70 svgY 20..60, p-bot x=50 svgY 60..90
+    const compiled = builder.compileProfile(elements, {
+      partMm: 10,
+      startXParts: 5,
+      close: false,
+    });
+
+    const singleBounds = getCompiledTreeBoundsSvg(compiled.items[1]);
+    assert.ok(singleBounds);
+    assert.ok(Math.abs(singleBounds.minX - 50) < 1e-6);
+    assert.ok(Math.abs(singleBounds.maxX - 70) < 0.15);
+    assert.ok(Math.abs(singleBounds.minY - 20) < 1e-6);
+    assert.ok(Math.abs(singleBounds.maxY - 60) < 1e-6);
+
+    const multiBounds = getCompiledItemsBoundsSvg([
+      compiled.items[0],
+      compiled.items[2],
+    ]);
+    assert.ok(multiBounds);
+    assert.deepEqual(multiBounds, { minX: 50, maxX: 50, minY: 0, maxY: 90 });
+
+    const allBounds = getCompiledItemsBoundsSvg(compiled.items);
+    assert.ok(allBounds);
+    assert.ok(Math.abs(allBounds.minX - 50) < 1e-6);
+    assert.ok(Math.abs(allBounds.maxX - 70) < 0.15);
+    assert.ok(Math.abs(allBounds.minY - 0) < 1e-6);
+    assert.ok(Math.abs(allBounds.maxY - 90) < 1e-6);
   });
 });

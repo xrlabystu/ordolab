@@ -62,6 +62,8 @@ import {
 import {
   buildTagColorMap,
   buildTagSurfaceRegions,
+  findTagSurfacesAtPoint,
+  type TagSurfaceRegion,
 } from '@/lib/tag-surfaces';
 import {
   combineModulesAndParts,
@@ -120,6 +122,8 @@ import {
   updateElementInTree,
 } from '@/lib/element-tree';
 import {
+  getCompiledItemsBoundsSvg,
+  getCompiledTreeBoundsSvg,
   normalizeMarqueeRect,
   resolveMarqueeSelectionMode,
   selectElementsInMarquee,
@@ -324,46 +328,7 @@ function getCompiledItemBoundsSvg(item: CompiledItemResult): {
   minY: number;
   maxY: number;
 } | null {
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-
-  const pushPoint = (x: number, cadY: number) => {
-    const svgY = -cadY;
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (svgY < minY) minY = svgY;
-    if (svgY > maxY) maxY = svgY;
-  };
-
-  const visit = (node: CompiledItemResult) => {
-    pushPoint(node.start.x, node.start.y);
-    pushPoint(node.end.x, node.end.y);
-    for (const prim of node.primitives) {
-      pushPoint(prim.start.x, prim.start.y);
-      pushPoint(prim.end.x, prim.end.y);
-      if (prim.points) {
-        for (const pt of prim.points) {
-          pushPoint(pt.x, pt.y);
-        }
-      }
-      if (prim.controlPoints) {
-        for (const pt of prim.controlPoints) {
-          pushPoint(pt.x, pt.y);
-        }
-      }
-    }
-    if (node.children) {
-      for (const child of node.children) {
-        visit(child);
-      }
-    }
-  };
-
-  visit(item);
-  if (!Number.isFinite(minX)) return null;
-  return { minX, maxX, minY, maxY };
+  return getCompiledTreeBoundsSvg(item);
 }
 
 function expandAncestorsInTree(
@@ -688,6 +653,12 @@ export default function CadDesigner() {
   const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
   const [activeCanvasTag, setActiveCanvasTag] = useState<string | null>(null);
   const [hoveredSurfaceTag, setHoveredSurfaceTag] = useState<string | null>(null);
+  const [tagPickerMenu, setTagPickerMenu] = useState<{
+    left: number;
+    top: number;
+    regions: TagSurfaceRegion[];
+  } | null>(null);
+  const tagPickerRef = useRef<HTMLDivElement | null>(null);
   const [batchTagDraft, setBatchTagDraft] = useState<string>('');
 
   const usedTagsInDrawing = useMemo(() => collectUsedTags(elements), [elements]);
@@ -840,11 +811,11 @@ export default function CadDesigner() {
     [fullscreenCardCollapsed, isCanvasFullscreen]
   );
 
-  const fitItemToScreen = useCallback(
-    (item: CompiledItemResult) => {
-      const bounds = getCompiledItemBoundsSvg(item);
-      if (!bounds) return;
-
+  const fitBoundsToScreen = useCallback(
+    (
+      bounds: { minX: number; maxX: number; minY: number; maxY: number },
+      predictFullscreenCard = true
+    ) => {
       const svgRect = svgRef.current?.getBoundingClientRect();
       const viewW = Math.max(300, svgRect?.width || viewportSize.w);
       const viewH = Math.max(300, svgRect?.height || viewportSize.h);
@@ -856,7 +827,7 @@ export default function CadDesigner() {
       const contentH = Math.max(rawH, rawW * 0.2, minSpan);
 
       const padding = 0.68;
-      const obstacles = measureHudObstacles(true);
+      const obstacles = measureHudObstacles(predictFullscreenCard);
       const safeRect = computeSafeFitRect({
         viewportSize: { w: viewW, h: viewH },
         obstacles,
@@ -892,6 +863,15 @@ export default function CadDesigner() {
       viewportSize.h,
       viewportSize.w,
     ]
+  );
+
+  const fitItemToScreen = useCallback(
+    (item: CompiledItemResult) => {
+      const bounds = getCompiledItemBoundsSvg(item);
+      if (!bounds) return;
+      fitBoundsToScreen(bounds, true);
+    },
+    [fitBoundsToScreen]
   );
 
   const ensureItemInViewAtCurrentZoom = useCallback(
@@ -932,10 +912,19 @@ export default function CadDesigner() {
     const viewW = Math.max(300, rect.width);
     const viewH = Math.max(300, rect.height);
 
-    const minX = Math.min(0, compiled.minX);
-    const maxX = Math.max(partMm * 10, compiled.maxX);
-    const minY = 0; // SVG y = -cadY
-    const maxY = Math.max(partMm * 10, compiled.totalHeight);
+    const allBounds = getCompiledItemsBoundsSvg(compiled.items);
+    const minX = Math.min(0, compiled.minX, allBounds ? allBounds.minX : 0);
+    const maxX = Math.max(
+      partMm * 10,
+      compiled.maxX,
+      allBounds ? allBounds.maxX : 0
+    );
+    const minY = Math.min(0, allBounds ? allBounds.minY : 0); // SVG y = -cadY
+    const maxY = Math.max(
+      partMm * 10,
+      compiled.totalHeight,
+      allBounds ? allBounds.maxY : 0
+    );
 
     const contentW = Math.max(10, maxX - minX);
     const contentH = Math.max(10, maxY - minY);
@@ -966,6 +955,7 @@ export default function CadDesigner() {
       y: targetCenterY - centerY * scale,
     });
   }, [
+    compiled.items,
     compiled.maxX,
     compiled.minX,
     compiled.totalHeight,
@@ -1013,6 +1003,7 @@ export default function CadDesigner() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         e.key === 'Escape' &&
+        !tagPickerMenu &&
         !marqueeState &&
         canvasTool !== 'marquee' &&
         !loupeState &&
@@ -1039,6 +1030,7 @@ export default function CadDesigner() {
     loupeState,
     marqueeState,
     sourceModalTarget,
+    tagPickerMenu,
   ]);
 
   const startColumnResize = (which: 'left' | 'center', e: React.MouseEvent) => {
@@ -1127,6 +1119,7 @@ export default function CadDesigner() {
 
   const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
     e.preventDefault();
+    setTagPickerMenu(null);
     const svgEl = svgRef.current;
     if (!svgEl) return;
     const rect = svgEl.getBoundingClientRect();
@@ -1332,6 +1325,21 @@ export default function CadDesigner() {
     return raw.filter((id) => Boolean(findElementById(elements, id)));
   }, [elements, selectedGroupIds, selectedId]);
 
+  const fitSelectedOrAllToScreen = useCallback(() => {
+    setTagPickerMenu(null);
+    if (activeSelectionIds.length > 0) {
+      const selectedItems = activeSelectionIds
+        .map((id) => findCompiledById(compiled.items, id))
+        .filter((item): item is CompiledItemResult => Boolean(item));
+      const bounds = getCompiledItemsBoundsSvg(selectedItems);
+      if (bounds) {
+        fitBoundsToScreen(bounds, true);
+        return;
+      }
+    }
+    fitToScreen();
+  }, [activeSelectionIds, compiled.items, fitBoundsToScreen, fitToScreen]);
+
   const sanitizeSelectionForElements = useCallback(
     (nextElements: ConstructorElement[]) => {
       setSelectedId((curr) =>
@@ -1503,6 +1511,11 @@ export default function CadDesigner() {
       }
 
       if (e.key === 'Escape') {
+        if (tagPickerMenu) {
+          e.preventDefault();
+          setTagPickerMenu(null);
+          return;
+        }
         if (marqueeState) {
           e.preventDefault();
           setMarqueeState(null);
@@ -1584,6 +1597,7 @@ export default function CadDesigner() {
     removeSelectedElements,
     selectedId,
     sourceModalTarget,
+    tagPickerMenu,
     viewportSize,
     zoom,
   ]);
@@ -1845,6 +1859,9 @@ export default function CadDesigner() {
     };
     const stopPan = () => {
       setIsPanning(false);
+      setTimeout(() => {
+        didPanDragRef.current = false;
+      }, 0);
     };
     window.addEventListener('pointermove', handleWindowMove);
     window.addEventListener('pointerup', stopPan);
@@ -1857,6 +1874,19 @@ export default function CadDesigner() {
       window.removeEventListener('blur', stopPan);
     };
   }, [isPanning, setPan]);
+
+  useEffect(() => {
+    if (!tagPickerMenu) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      if (tagPickerRef.current && !tagPickerRef.current.contains(e.target as Node)) {
+        setTagPickerMenu(null);
+      }
+    };
+    window.addEventListener('pointerdown', handleOutsidePointerDown);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutsidePointerDown);
+    };
+  }, [tagPickerMenu]);
 
   useEffect(() => {
     if (!marqueeState || marqueeState.phase !== 'awaiting_second_click') return;
@@ -1876,6 +1906,7 @@ export default function CadDesigner() {
     if (e.button === 1 || e.pointerType === 'touch') {
       e.preventDefault();
       e.stopPropagation();
+      setTagPickerMenu(null);
       setIsPanning(true);
       didPanDragRef.current = false;
       panStartRef.current = {
@@ -1894,6 +1925,13 @@ export default function CadDesigner() {
     }
 
     if (e.button !== 0) return;
+
+    didPanDragRef.current = false;
+
+    if (tagPickerMenu) {
+      setTagPickerMenu(null);
+      return;
+    }
 
     const pt = clientToSvgCoords(e.clientX, e.clientY);
     if (!pt) return;
@@ -5958,75 +5996,124 @@ export default function CadDesigner() {
                 )}
 
                 {/* Colored Tag Surfaces (bounded on left by X = 0, on right by tagged elements) */}
-                {tagSurfaceRegions.map((region) => {
-                  const isActive =
-                    resolvedCanvasTag === region.tag ||
-                    resolvedTagFilter === region.tag;
-                  const isHovered = hoveredSurfaceTag === region.tag;
-                  const fillOpacity = isActive
-                    ? isDarkCanvas
-                      ? 0.5
-                      : 0.44
-                    : isHovered
+                {[...tagSurfaceRegions]
+                  .sort((a, b) => {
+                    const aActive =
+                      resolvedCanvasTag === a.tag || resolvedTagFilter === a.tag
+                        ? 1
+                        : 0;
+                    const bActive =
+                      resolvedCanvasTag === b.tag || resolvedTagFilter === b.tag
+                        ? 1
+                        : 0;
+                    return aActive - bActive;
+                  })
+                  .map((region) => {
+                    const isActive =
+                      resolvedCanvasTag === region.tag ||
+                      resolvedTagFilter === region.tag;
+                    const isHovered = hoveredSurfaceTag === region.tag;
+                    const fillOpacity = isActive
                       ? isDarkCanvas
-                        ? 0.3
-                        : 0.28
-                      : isDarkCanvas
-                        ? 0.16
-                        : 0.14;
-                  const strokeOpacity = isActive
-                    ? 0.95
-                    : isHovered
-                      ? 0.65
-                      : 0.3;
-                  return (
-                    <path
-                      key={region.id}
-                      d={region.svgPath}
-                      fill={region.color}
-                      fillOpacity={fillOpacity}
-                      fillRule="evenodd"
-                      stroke={region.color}
-                      strokeWidth={(isActive ? 1.8 : isHovered ? 1.2 : 0.75) / zoom}
-                      strokeOpacity={strokeOpacity}
-                      style={{
-                        pointerEvents:
-                          marqueeState || canvasTool === 'marquee'
-                            ? 'none'
-                            : undefined,
-                      }}
-                      className="cursor-pointer transition-[fill-opacity,stroke-opacity] duration-100"
-                      onMouseEnter={() => setHoveredSurfaceTag(region.tag)}
-                      onMouseLeave={() =>
-                        setHoveredSurfaceTag((curr) =>
-                          curr === region.tag ? null : curr
-                        )
-                      }
-                      onPointerDown={(e) => {
-                        if (
-                          e.button === 0 &&
-                          !marqueeState &&
-                          canvasTool === 'cursor'
-                        ) {
+                        ? 0.5
+                        : 0.44
+                      : isHovered
+                        ? isDarkCanvas
+                          ? 0.3
+                          : 0.28
+                        : isDarkCanvas
+                          ? 0.16
+                          : 0.14;
+                    const strokeOpacity = isActive
+                      ? 0.95
+                      : isHovered
+                        ? 0.65
+                        : 0.3;
+                    return (
+                      <path
+                        key={region.id}
+                        d={region.svgPath}
+                        fill={region.color}
+                        fillOpacity={fillOpacity}
+                        fillRule="evenodd"
+                        stroke={region.color}
+                        strokeWidth={(isActive ? 1.8 : isHovered ? 1.2 : 0.75) / zoom}
+                        strokeOpacity={strokeOpacity}
+                        style={{
+                          pointerEvents:
+                            marqueeState || canvasTool === 'marquee'
+                              ? 'none'
+                              : undefined,
+                        }}
+                        className="cursor-pointer transition-[fill-opacity,stroke-opacity] duration-100"
+                        onMouseEnter={() => setHoveredSurfaceTag(region.tag)}
+                        onMouseLeave={() =>
+                          setHoveredSurfaceTag((curr) =>
+                            curr === region.tag ? null : curr
+                          )
+                        }
+                        onPointerDown={(e) => {
+                          if (
+                            e.button === 0 &&
+                            !marqueeState &&
+                            canvasTool === 'cursor'
+                          ) {
+                            didPanDragRef.current = false;
+                            e.stopPropagation();
+                          }
+                        }}
+                        onClick={(e) => {
                           e.stopPropagation();
-                        }
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (
-                          didPanDragRef.current ||
-                          marqueeState ||
-                          canvasTool === 'marquee'
-                        ) {
-                          return;
-                        }
-                        setActiveCanvasTag((curr) =>
-                          curr === region.tag ? null : region.tag
-                        );
-                      }}
-                    />
-                  );
-                })}
+                          if (
+                            didPanDragRef.current ||
+                            marqueeState ||
+                            canvasTool === 'marquee'
+                          ) {
+                            return;
+                          }
+                          const pt = clientToSvgCoords(e.clientX, e.clientY);
+                          if (!pt) {
+                            setTagPickerMenu(null);
+                            setActiveCanvasTag((curr) =>
+                              curr === region.tag ? null : region.tag
+                            );
+                            return;
+                          }
+                          const rawHits = findTagSurfacesAtPoint(
+                            tagSurfaceRegions,
+                            { x: pt.svgX, y: pt.svgY }
+                          );
+                          const hits = rawHits.some((h) => h.tag === region.tag)
+                            ? rawHits
+                            : [region, ...rawHits];
+                          if (hits.length >= 2) {
+                            const menuW = 248;
+                            const estimatedH = Math.min(272, 40 + hits.length * 42);
+                            const left = Math.max(
+                              8,
+                              Math.min(
+                                pt.screenX + 10,
+                                Math.max(8, viewportSize.w - menuW - 8)
+                              )
+                            );
+                            const top = Math.max(
+                              8,
+                              Math.min(
+                                pt.screenY + 10,
+                                Math.max(8, viewportSize.h - estimatedH - 8)
+                              )
+                            );
+                            setTagPickerMenu({ left, top, regions: hits });
+                            return;
+                          }
+                          setTagPickerMenu(null);
+                          setActiveCanvasTag((curr) =>
+                            curr === region.tag ? null : region.tag
+                          );
+                        }}
+                      />
+                    );
+                  })}
 
                 {/* Profile Segments per Leaf Element (highlights parent group too) */}
                 {(() => {
@@ -6801,32 +6888,46 @@ export default function CadDesigner() {
                         />
                       )}
 
-                      {tagSurfaceRegions.map((region) => {
-                        const isActive =
-                          resolvedCanvasTag === region.tag ||
-                          resolvedTagFilter === region.tag;
-                        return (
-                          <path
-                            key={`loupe-${region.id}`}
-                            d={region.svgPath}
-                            fill={region.color}
-                            fillOpacity={
-                              isActive
-                                ? isDarkCanvas
-                                  ? 0.5
-                                  : 0.44
-                                : isDarkCanvas
-                                  ? 0.16
-                                  : 0.14
-                            }
-                            fillRule="evenodd"
-                            stroke={region.color}
-                            strokeWidth={(isActive ? 1.6 : 0.75) / tf.loupeZoom}
-                            strokeOpacity={isActive ? 0.95 : 0.3}
-                            className="pointer-events-none"
-                          />
-                        );
-                      })}
+                      {[...tagSurfaceRegions]
+                        .sort((a, b) => {
+                          const aActive =
+                            resolvedCanvasTag === a.tag ||
+                            resolvedTagFilter === a.tag
+                              ? 1
+                              : 0;
+                          const bActive =
+                            resolvedCanvasTag === b.tag ||
+                            resolvedTagFilter === b.tag
+                              ? 1
+                              : 0;
+                          return aActive - bActive;
+                        })
+                        .map((region) => {
+                          const isActive =
+                            resolvedCanvasTag === region.tag ||
+                            resolvedTagFilter === region.tag;
+                          return (
+                            <path
+                              key={`loupe-${region.id}`}
+                              d={region.svgPath}
+                              fill={region.color}
+                              fillOpacity={
+                                isActive
+                                  ? isDarkCanvas
+                                    ? 0.5
+                                    : 0.44
+                                  : isDarkCanvas
+                                    ? 0.16
+                                    : 0.14
+                              }
+                              fillRule="evenodd"
+                              stroke={region.color}
+                              strokeWidth={(isActive ? 1.6 : 0.75) / tf.loupeZoom}
+                              strokeOpacity={isActive ? 0.95 : 0.3}
+                              className="pointer-events-none"
+                            />
+                          );
+                        })}
 
                       {leaves.map(({ leaf, ancestorIds }) => {
                         const isHighlighted =
@@ -7187,6 +7288,93 @@ export default function CadDesigner() {
                 );
               })()}
             </div>
+
+            {/* Overlapping Tag Surfaces Picker Menu */}
+            {tagPickerMenu && (
+              <div
+                ref={tagPickerRef}
+                role="menu"
+                aria-label="Выбор окрашенной поверхности тега"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                onWheel={(e) => e.stopPropagation()}
+                style={{ left: tagPickerMenu.left, top: tagPickerMenu.top }}
+                className={`absolute z-30 w-[248px] rounded-md border shadow-lg overflow-hidden ${
+                  isDarkCanvas
+                    ? 'bg-neutral-900/95 border-neutral-700 text-neutral-100'
+                    : 'bg-white/95 border-slate-200 text-slate-800'
+                }`}
+              >
+                <div
+                  className={`px-2.5 py-1.5 border-b flex items-center justify-between text-[10px] font-medium ${
+                    isDarkCanvas
+                      ? 'border-neutral-800 bg-neutral-950/70 text-neutral-400'
+                      : 'border-slate-100 bg-slate-50 text-slate-500'
+                  }`}
+                >
+                  <span>Поверхности под курсором ({tagPickerMenu.regions.length})</span>
+                  <button
+                    type="button"
+                    aria-label="Закрыть список тегов"
+                    onClick={() => setTagPickerMenu(null)}
+                    className={`p-0.5 rounded cursor-pointer ${
+                      isDarkCanvas
+                        ? 'hover:bg-neutral-800 text-neutral-400 hover:text-neutral-200'
+                        : 'hover:bg-slate-200 text-slate-400 hover:text-slate-700'
+                    }`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+                <div className="max-h-60 overflow-y-auto p-1 space-y-0.5">
+                  {tagPickerMenu.regions.map((r) => {
+                    const isAlreadyActive =
+                      resolvedCanvasTag === r.tag || resolvedTagFilter === r.tag;
+                    const heightParts = partMm > 0 ? r.heightMm / partMm : 0;
+                    return (
+                      <button
+                        key={`picker-${r.id}`}
+                        type="button"
+                        role="menuitem"
+                        onMouseEnter={() => setHoveredSurfaceTag(r.tag)}
+                        onMouseLeave={() =>
+                          setHoveredSurfaceTag((curr) =>
+                            curr === r.tag ? null : curr
+                          )
+                        }
+                        onClick={() => {
+                          setActiveCanvasTag(r.tag);
+                          setTagPickerMenu(null);
+                        }}
+                        className={`w-full px-2 py-1.5 rounded text-left flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
+                          isAlreadyActive
+                            ? isDarkCanvas
+                              ? 'bg-neutral-800 text-neutral-50'
+                              : 'bg-slate-100 text-slate-900'
+                            : isDarkCanvas
+                              ? 'hover:bg-neutral-800/80 text-neutral-200'
+                              : 'hover:bg-slate-50 text-slate-700'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-3 h-3 rounded-xs shrink-0 border border-black/15 dark:border-white/20"
+                            style={{ backgroundColor: r.color }}
+                          />
+                          <span className="font-medium truncate">{r.tag}</span>
+                        </span>
+                        <span className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums text-[10px] text-slate-500 dark:text-neutral-400">
+                          <span>{formatNum(heightParts)}п</span>
+                          {isAlreadyActive && (
+                            <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Top-Right Canvas Tools & Grid Settings ("Курсор" / "Бегущая рамка" + "Настройки") */}
             <div className="absolute top-3 right-3 z-20 flex items-start gap-1.5">
@@ -7732,8 +7920,14 @@ export default function CadDesigner() {
               </button>
               <button
                 type="button"
-                onClick={fitToScreen}
-                title="Вписать в экран"
+                onClick={fitSelectedOrAllToScreen}
+                title={
+                  activeSelectionIds.length === 0
+                    ? 'Вписать все элементы в экран'
+                    : activeSelectionIds.length === 1
+                      ? 'Вписать выделенный элемент в экран'
+                      : 'Вписать выделенные элементы в экран'
+                }
                 className="px-2.5 py-1.5 text-xs font-medium hover:bg-slate-500/15 rounded flex items-center gap-1.5 cursor-pointer"
               >
                 <Maximize2 className="w-3.5 h-3.5" />

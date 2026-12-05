@@ -5,6 +5,7 @@ import { DEFAULT_PARTS_DATASET } from '../lib/parts-library';
 import {
   buildTagColorMap,
   buildTagSurfaceRegions,
+  findTagSurfacesAtPoint,
   stripLeadingMoveTo,
 } from '../lib/tag-surfaces';
 
@@ -89,6 +90,117 @@ describe('tag surfaces geometry', () => {
     assert.ok(regions[1].svgPath.startsWith('M 0 80.0000'));
     assert.ok(regions[1].svgPath.endsWith('L 0 130.0000 Z'));
     assert.notEqual(regions[0].color, regions[1].color);
+  });
+
+  it('builds overlapping surfaces for nested parent and child tags and resolves hits under cursor', () => {
+    const elements: ConstructorElement[] = [
+      {
+        id: 'entablature',
+        name: 'entablature_group',
+        label: 'Антаблемент',
+        args: { part: 'part' },
+        isGroup: true,
+        groupLevel: 2,
+        tag: 'Антаблемент',
+        children: [
+          {
+            id: 'cornice',
+            name: 'cornice_group',
+            label: 'Карниз',
+            args: { part: 'part' },
+            isGroup: true,
+            groupLevel: 1,
+            tag: 'Карниз',
+            children: [
+              {
+                id: 'c-1',
+                name: 'polochka',
+                args: { length: ['part', '*', 3] },
+              },
+            ],
+          },
+          {
+            id: 'frieze',
+            name: 'polochka',
+            args: { length: ['part', '*', 4] },
+            tag: 'Фриз',
+          },
+          {
+            id: 'gap-leaf',
+            name: 'polochka',
+            args: { length: ['part', '*', 2] },
+          },
+          {
+            id: 'architrave',
+            name: 'polochka',
+            args: { length: ['part', '*', 3] },
+            tag: 'Архитрав',
+          },
+        ],
+      },
+    ];
+
+    const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+    const compiled = builder.compileProfile(elements, {
+      partMm: 10,
+      startXParts: 10,
+      close: false,
+    });
+
+    const regions = buildTagSurfaceRegions(compiled.items, elements, [
+      'Антаблемент',
+      'Карниз',
+      'Фриз',
+      'Архитрав',
+    ]);
+
+    assert.equal(regions.length, 4);
+    assert.equal(regions[0].tag, 'Антаблемент');
+    assert.equal(regions[0].depth, 0);
+    assert.equal(regions[0].heightMm, 120);
+    assert.deepEqual(regions[0].elementIds, [
+      'c-1',
+      'frieze',
+      'gap-leaf',
+      'architrave',
+    ]);
+
+    assert.deepEqual(
+      regions.slice(1).map((r) => ({ tag: r.tag, depth: r.depth })),
+      [
+        { tag: 'Карниз', depth: 1 },
+        { tag: 'Фриз', depth: 1 },
+        { tag: 'Архитрав', depth: 1 },
+      ]
+    );
+
+    // Cornice area (y in [0, 30] in SVG coords, x in [0, 100])
+    assert.deepEqual(
+      findTagSurfacesAtPoint(regions, { x: 50, y: 15 }).map((r) => r.tag),
+      ['Карниз', 'Антаблемент']
+    );
+
+    // Frieze area (y in [30, 70] in SVG coords)
+    assert.deepEqual(
+      findTagSurfacesAtPoint(regions, { x: 50, y: 50 }).map((r) => r.tag),
+      ['Фриз', 'Антаблемент']
+    );
+
+    // Untagged leaf inside Антаблемент (y in [70, 90] in SVG coords)
+    assert.deepEqual(
+      findTagSurfacesAtPoint(regions, { x: 50, y: 80 }).map((r) => r.tag),
+      ['Антаблемент']
+    );
+
+    // Architrave area (y in [90, 120] in SVG coords)
+    assert.deepEqual(
+      findTagSurfacesAtPoint(regions, { x: 50, y: 105 }).map((r) => r.tag),
+      ['Архитрав', 'Антаблемент']
+    );
+
+    // Outside bounds (to the right of profile x=100 or left of axis x=0)
+    assert.deepEqual(findTagSurfacesAtPoint(regions, { x: 120, y: 15 }), []);
+    assert.deepEqual(findTagSurfacesAtPoint(regions, { x: -5, y: 15 }), []);
   });
 
   it('assigns distinct colors to distinct tags without collision up to palette size', () => {

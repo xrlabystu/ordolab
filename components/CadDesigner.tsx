@@ -125,7 +125,11 @@ import {
   findGlossaryTermForElement,
   type ArchitecturalTerm,
 } from '@/lib/terms-glossary';
-import { mergeConstructionMethods } from '@/lib/primitive-methods';
+import {
+  BUILT_IN_CONSTRUCTION_METHODS,
+  mergeConstructionMethods,
+} from '@/lib/primitive-methods';
+import { resolveElementConstructionGeometry } from '@/lib/element-construction';
 import UiThemeToggle from '@/components/UiThemeToggle';
 
 const MAX_HISTORY_STEPS = 100;
@@ -619,6 +623,7 @@ export default function CadDesigner() {
     setFullscreenCardCollapsed(false);
   }, []);
   const [canvasSettingsOpen, setCanvasSettingsOpen] = useState<boolean>(false);
+  const [showConstructionLines, setShowConstructionLines] = useState<boolean>(false);
   const canvasSettingsRef = useRef<HTMLDivElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const [activeResizer, setActiveResizer] = useState<'left' | 'center' | null>(null);
@@ -2209,6 +2214,15 @@ export default function CadDesigner() {
       ),
     [customConstructionMethods, methodSourceOverrides]
   );
+  const allConstructionMethods = useMemo(
+    () =>
+      mergeConstructionMethods(
+        BUILT_IN_CONSTRUCTION_METHODS,
+        customConstructionMethods,
+        methodSourceOverrides
+      ),
+    [customConstructionMethods, methodSourceOverrides]
+  );
   const userCreatedMethodsCount = userCreatedMethods.length;
   const userCreatedMethodsJson = useMemo(
     () => JSON.stringify(userCreatedMethods, null, 2),
@@ -2765,6 +2779,27 @@ export default function CadDesigner() {
       partMm,
     });
   }, [activeSelectionIds, compiled.items, partMm, zoom]);
+
+  const selectedConstructionGeometry = useMemo(() => {
+    if (!showConstructionLines || activeSelectionIds.length !== 1) return null;
+    const targetId = activeSelectionIds[0];
+    const element = findElementById(elements, targetId);
+    const compiledItem = findCompiledById(compiled.items, targetId);
+    if (!element || !compiledItem) return null;
+    return resolveElementConstructionGeometry({
+      element,
+      compiledItem,
+      dataset,
+      allMethods: allConstructionMethods,
+    });
+  }, [
+    activeSelectionIds,
+    allConstructionMethods,
+    compiled.items,
+    dataset,
+    elements,
+    showConstructionLines,
+  ]);
 
   const majorStepPx = gridConfig.majorStepMm * zoom;
   const hrMajorLabelStride = majorStepPx < 22 ? 5 : majorStepPx < 44 ? 2 : 1;
@@ -5686,6 +5721,79 @@ export default function CadDesigner() {
                         );
                       })}
 
+                      {/* Auxiliary Construction Geometry for Single Selected Curve */}
+                      {selectedConstructionGeometry && (
+                        <g style={{ pointerEvents: 'none' }}>
+                          {selectedConstructionGeometry.auxCircles.map((c, idx) => (
+                            <circle
+                              key={`cad-aux-c-${idx}`}
+                              cx={c.center.x}
+                              cy={-c.center.y}
+                              r={c.radius}
+                              fill="none"
+                              stroke={isDarkCanvas ? '#38BDF8' : '#0284C7'}
+                              strokeOpacity={isDarkCanvas ? 0.32 : 0.38}
+                              strokeDasharray={`${3 / zoom} ${4 / zoom}`}
+                              strokeWidth={1 / zoom}
+                            />
+                          ))}
+                          {selectedConstructionGeometry.auxLines.map((l, idx) => (
+                            <line
+                              key={`cad-aux-l-${idx}`}
+                              x1={l.from.x}
+                              y1={-l.from.y}
+                              x2={l.to.x}
+                              y2={-l.to.y}
+                              stroke={
+                                l.kind === 'radius'
+                                  ? isDarkCanvas
+                                    ? '#38BDF8'
+                                    : '#0284C7'
+                                  : l.kind === 'tangent'
+                                    ? isDarkCanvas
+                                      ? '#A78BFA'
+                                      : '#7C3AED'
+                                    : isDarkCanvas
+                                      ? '#94A3B8'
+                                      : '#64748B'
+                              }
+                              strokeOpacity={isDarkCanvas ? 0.72 : 0.78}
+                              strokeDasharray={`${3 / zoom} ${3 / zoom}`}
+                              strokeWidth={1.15 / zoom}
+                            />
+                          ))}
+                          {selectedConstructionGeometry.auxPoints.map((pt, idx) => (
+                            <g key={`cad-aux-p-${idx}`}>
+                              <circle
+                                cx={pt.point.x}
+                                cy={-pt.point.y}
+                                r={(pt.kind === 'center' ? 4 : 3) / zoom}
+                                fill={pt.kind === 'center' ? '#38BDF8' : '#10B981'}
+                                stroke={isDarkCanvas ? '#0A0A0A' : '#FFFFFF'}
+                                strokeWidth={1 / zoom}
+                              />
+                              <text
+                                x={pt.point.x + 6 / zoom}
+                                y={-pt.point.y - 5 / zoom}
+                                fill={
+                                  pt.kind === 'center'
+                                    ? isDarkCanvas
+                                      ? '#7DD3FC'
+                                      : '#0284C7'
+                                    : isDarkCanvas
+                                      ? '#6EE7B7'
+                                      : '#059669'
+                                }
+                                fontSize={11 / zoom}
+                                fontFamily="var(--font-mono), monospace"
+                              >
+                                {pt.label}
+                              </text>
+                            </g>
+                          ))}
+                        </g>
+                      )}
+
                       {/* Distance-to-Axis Dimension Lines for Single Selected Element */}
                       {singleSelectedDimensionLines && (() => {
                         const dimStroke = isDarkCanvas ? '#38BDF8' : '#0369A1';
@@ -6262,6 +6370,78 @@ export default function CadDesigner() {
                           </g>
                         );
                       })}
+
+                      {selectedConstructionGeometry && (
+                        <g className="pointer-events-none">
+                          {selectedConstructionGeometry.auxCircles.map((c, idx) => (
+                            <circle
+                              key={`loupe-aux-c-${idx}`}
+                              cx={c.center.x}
+                              cy={-c.center.y}
+                              r={c.radius}
+                              fill="none"
+                              stroke={isDarkCanvas ? '#38BDF8' : '#0284C7'}
+                              strokeOpacity={isDarkCanvas ? 0.32 : 0.38}
+                              strokeDasharray={`${3 / tf.loupeZoom} ${4 / tf.loupeZoom}`}
+                              strokeWidth={1 / tf.loupeZoom}
+                            />
+                          ))}
+                          {selectedConstructionGeometry.auxLines.map((l, idx) => (
+                            <line
+                              key={`loupe-aux-l-${idx}`}
+                              x1={l.from.x}
+                              y1={-l.from.y}
+                              x2={l.to.x}
+                              y2={-l.to.y}
+                              stroke={
+                                l.kind === 'radius'
+                                  ? isDarkCanvas
+                                    ? '#38BDF8'
+                                    : '#0284C7'
+                                  : l.kind === 'tangent'
+                                    ? isDarkCanvas
+                                      ? '#A78BFA'
+                                      : '#7C3AED'
+                                    : isDarkCanvas
+                                      ? '#94A3B8'
+                                      : '#64748B'
+                              }
+                              strokeOpacity={isDarkCanvas ? 0.72 : 0.78}
+                              strokeDasharray={`${3 / tf.loupeZoom} ${3 / tf.loupeZoom}`}
+                              strokeWidth={1.15 / tf.loupeZoom}
+                            />
+                          ))}
+                          {selectedConstructionGeometry.auxPoints.map((pt, idx) => (
+                            <g key={`loupe-aux-p-${idx}`}>
+                              <circle
+                                cx={pt.point.x}
+                                cy={-pt.point.y}
+                                r={(pt.kind === 'center' ? 4 : 3) / tf.loupeZoom}
+                                fill={pt.kind === 'center' ? '#38BDF8' : '#10B981'}
+                                stroke={isDarkCanvas ? '#0A0A0A' : '#FFFFFF'}
+                                strokeWidth={1 / tf.loupeZoom}
+                              />
+                              <text
+                                x={pt.point.x + 6 / tf.loupeZoom}
+                                y={-pt.point.y - 5 / tf.loupeZoom}
+                                fill={
+                                  pt.kind === 'center'
+                                    ? isDarkCanvas
+                                      ? '#7DD3FC'
+                                      : '#0284C7'
+                                    : isDarkCanvas
+                                      ? '#6EE7B7'
+                                      : '#059669'
+                                }
+                                fontSize={11 / tf.loupeZoom}
+                                fontFamily="var(--font-mono), monospace"
+                              >
+                                {pt.label}
+                              </text>
+                            </g>
+                          ))}
+                        </g>
+                      )}
                     </g>
 
                     {/* Center target crosshair */}
@@ -6579,6 +6759,27 @@ export default function CadDesigner() {
                       }`}
                     >
                       chessboard
+                    </button>
+                  </div>
+
+                  {/* Construction Lines Toggle ("Линии построения") */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
+                      Построение кривой
+                    </span>
+                    <button
+                      type="button"
+                      aria-pressed={showConstructionLines}
+                      onClick={() => setShowConstructionLines((prev) => !prev)}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                        showConstructionLines
+                          ? 'bg-sky-500 text-neutral-950 border-sky-500 font-semibold'
+                          : isDarkCanvas
+                            ? 'bg-neutral-800 text-neutral-300 border-neutral-700 hover:border-neutral-500'
+                            : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      Линии построения
                     </button>
                   </div>
 

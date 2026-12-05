@@ -121,6 +121,7 @@ import {
 } from '@/lib/element-tree';
 import {
   normalizeMarqueeRect,
+  resolveMarqueeSelectionMode,
   selectElementsInMarquee,
 } from '@/lib/marquee-selection';
 import {
@@ -1774,11 +1775,16 @@ export default function CadDesigner() {
         return;
       }
 
+      const mode = resolveMarqueeSelectionMode(anchorSvg, endSvg);
       const matchedIds = selectElementsInMarquee({
         compiledItems: compiled.items,
         elements,
         rectSvg,
-        toleranceMm: Math.min(0.05, 1 / Math.max(zoom, 0.01)),
+        mode,
+        toleranceMm:
+          mode === 'crossing'
+            ? Math.min(0.02, 0.5 / Math.max(zoom, 0.01))
+            : Math.min(0.05, 1 / Math.max(zoom, 0.01)),
       });
 
       const nextIds = additive
@@ -6388,6 +6394,11 @@ export default function CadDesigner() {
                     marqueeState.anchorSvg,
                     marqueeState.currentSvg
                   );
+                  const marqueeMode = resolveMarqueeSelectionMode(
+                    marqueeState.anchorSvg,
+                    marqueeState.currentSvg
+                  );
+                  const isCrossing = marqueeMode === 'crossing';
                   const w = rect.maxX - rect.minX;
                   const h = rect.maxY - rect.minY;
                   const previewCount =
@@ -6396,11 +6407,37 @@ export default function CadDesigner() {
                           compiledItems: compiled.items,
                           elements,
                           rectSvg: rect,
-                          toleranceMm: Math.min(0.05, 1 / Math.max(zoom, 0.01)),
+                          mode: marqueeMode,
+                          toleranceMm: isCrossing
+                            ? Math.min(0.02, 0.5 / Math.max(zoom, 0.01))
+                            : Math.min(0.05, 1 / Math.max(zoom, 0.01)),
                         }).length
                       : 0;
                   const dash = 6 / zoom;
                   const gap = 4 / zoom;
+                  const strokeColor = isCrossing
+                    ? isDarkCanvas
+                      ? '#34D399'
+                      : '#059669'
+                    : isDarkCanvas
+                      ? '#38BDF8'
+                      : '#0284C7';
+                  const fillColor = isCrossing
+                    ? isDarkCanvas
+                      ? 'rgba(52, 211, 153, 0.12)'
+                      : 'rgba(5, 150, 105, 0.10)'
+                    : isDarkCanvas
+                      ? 'rgba(56, 189, 248, 0.12)'
+                      : 'rgba(2, 132, 199, 0.10)';
+                  const labelTextColor = isCrossing
+                    ? isDarkCanvas
+                      ? '#6EE7B7'
+                      : '#047857'
+                    : isDarkCanvas
+                      ? '#7DD3FC'
+                      : '#0369A1';
+                  const badgeLabel = `${isCrossing ? 'частично' : 'целиком'} · ${previewCount} эл.`;
+                  const badgeWidthPx = badgeLabel.length * 6.8 + 16;
                   return (
                     <g style={{ pointerEvents: 'none' }}>
                       <rect
@@ -6408,12 +6445,12 @@ export default function CadDesigner() {
                         y={rect.minY}
                         width={w}
                         height={h}
-                        fill={
+                        fill={fillColor}
+                        stroke={
                           isDarkCanvas
-                            ? 'rgba(56, 189, 248, 0.12)'
-                            : 'rgba(2, 132, 199, 0.10)'
+                            ? 'rgba(15, 23, 42, 0.65)'
+                            : 'rgba(255, 255, 255, 0.85)'
                         }
-                        stroke={isDarkCanvas ? 'rgba(15, 23, 42, 0.65)' : 'rgba(255, 255, 255, 0.85)'}
                         strokeWidth={1.6 / zoom}
                       />
                       <rect
@@ -6422,7 +6459,7 @@ export default function CadDesigner() {
                         width={w}
                         height={h}
                         fill="none"
-                        stroke={isDarkCanvas ? '#38BDF8' : '#0284C7'}
+                        stroke={strokeColor}
                         strokeWidth={1.5 / zoom}
                         strokeDasharray={`${dash} ${gap}`}
                       >
@@ -6438,7 +6475,7 @@ export default function CadDesigner() {
                         cx={marqueeState.anchorSvg.x}
                         cy={marqueeState.anchorSvg.y}
                         r={3.5 / zoom}
-                        fill={isDarkCanvas ? '#38BDF8' : '#0284C7'}
+                        fill={strokeColor}
                         stroke={isDarkCanvas ? '#0A0A0A' : '#FFFFFF'}
                         strokeWidth={1 / zoom}
                       />
@@ -6447,23 +6484,30 @@ export default function CadDesigner() {
                           <rect
                             x={marqueeState.currentSvg.x + 8 / zoom}
                             y={marqueeState.currentSvg.y + 8 / zoom}
-                            width={68 / zoom}
+                            width={badgeWidthPx / zoom}
                             height={20 / zoom}
                             rx={4 / zoom}
-                            fill={isDarkCanvas ? 'rgba(10,10,10,0.9)' : 'rgba(255,255,255,0.95)'}
-                            stroke={isDarkCanvas ? '#38BDF8' : '#0284C7'}
+                            fill={
+                              isDarkCanvas
+                                ? 'rgba(10,10,10,0.92)'
+                                : 'rgba(255,255,255,0.96)'
+                            }
+                            stroke={strokeColor}
                             strokeWidth={1 / zoom}
                           />
                           <text
-                            x={marqueeState.currentSvg.x + 42 / zoom}
+                            x={
+                              marqueeState.currentSvg.x +
+                              (8 + badgeWidthPx / 2) / zoom
+                            }
                             y={marqueeState.currentSvg.y + 21.5 / zoom}
                             textAnchor="middle"
-                            fill={isDarkCanvas ? '#7DD3FC' : '#0369A1'}
+                            fill={labelTextColor}
                             fontSize={11 / zoom}
                             fontFamily="monospace"
                             fontWeight={600}
                           >
-                            {previewCount} эл.
+                            {badgeLabel}
                           </text>
                         </g>
                       )}
@@ -7116,17 +7160,32 @@ export default function CadDesigner() {
                   {hoveredJunction.label}
                 </div>
               )}
-              {marqueeState?.phase === 'awaiting_second_click' && (
-                <div
-                  className={`px-2.5 py-1 rounded text-[11px] font-medium border ${
-                    isDarkCanvas
-                      ? 'bg-sky-950/90 text-sky-200 border-sky-700/80'
-                      : 'bg-sky-50/95 text-sky-900 border-sky-300 shadow-xs'
-                  }`}
-                >
-                  Бегущая рамка: щёлкните второй угол (Esc — отмена)
-                </div>
-              )}
+              {marqueeState?.phase === 'awaiting_second_click' && (() => {
+                const isCrossing =
+                  resolveMarqueeSelectionMode(
+                    marqueeState.anchorSvg,
+                    marqueeState.currentSvg
+                  ) === 'crossing';
+                return (
+                  <div
+                    className={`px-2.5 py-1 rounded text-[11px] font-medium border ${
+                      isCrossing
+                        ? isDarkCanvas
+                          ? 'bg-emerald-950/90 text-emerald-200 border-emerald-700/80'
+                          : 'bg-emerald-50/95 text-emerald-900 border-emerald-300 shadow-xs'
+                        : isDarkCanvas
+                          ? 'bg-sky-950/90 text-sky-200 border-sky-700/80'
+                          : 'bg-sky-50/95 text-sky-900 border-sky-300 shadow-xs'
+                    }`}
+                  >
+                    Бегущая рамка (
+                    {isCrossing
+                      ? 'вверх — частичное попадание'
+                      : 'вниз — целиком в рамке'}
+                    ): щёлкните второй угол (Esc — отмена)
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Top-Right Canvas Tools & Grid Settings ("Курсор" / "Бегущая рамка" + "Настройки") */}
@@ -7163,7 +7222,7 @@ export default function CadDesigner() {
                 </button>
                 <button
                   type="button"
-                  title="Бегущая рамка: щёлкните первый угол, сдвиньте курсор по диагонали и щёлкните второй угол"
+                  title="Бегущая рамка: диагональ вниз — целиком, диагональ вверх — частично"
                   onClick={() => {
                     setCanvasTool((prev) =>
                       prev === 'marquee' ? 'cursor' : 'marquee'

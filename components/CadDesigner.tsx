@@ -61,6 +61,12 @@ import {
   buildTagSurfaceRegions,
 } from '@/lib/tag-surfaces';
 import {
+  computeDimensionLabelLayout,
+  computeEndpointDimensionLines,
+  computeSafeFitRect,
+  type HudRect,
+} from '@/lib/dimension-lines';
+import {
   BASE_PRIMITIVES,
   DEFAULT_PARTS_DATASET,
   normalizeSingleOrDatasetJson,
@@ -617,6 +623,11 @@ export default function CadDesigner() {
     panY: 0,
   });
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const axisLegendRef = useRef<HTMLDivElement | null>(null);
+  const fullscreenCardRef = useRef<HTMLDivElement | null>(null);
+  const undoRedoHudRef = useRef<HTMLDivElement | null>(null);
+  const zoomControlsRef = useRef<HTMLDivElement | null>(null);
+  const [hudObstacles, setHudObstacles] = useState<HudRect[]>([]);
   const lastCanvasMouseRef = useRef<{ x: number; y: number } | null>(null);
   const [loupeState, setLoupeState] = useState<CanvasLoupeState | null>(null);
   const [hoveredJunction, setHoveredJunction] = useState<{
@@ -730,13 +741,70 @@ export default function CadDesigner() {
     [setPan, zoom]
   );
 
+  const measureHudObstacles = useCallback(
+    (predictFullscreenCard = false): HudRect[] => {
+      const svgEl = svgRef.current;
+      if (!svgEl) return [];
+      const base = svgEl.getBoundingClientRect();
+      if (base.width <= 0 || base.height <= 0) return [];
+
+      const toRect = (el: HTMLElement | null): HudRect | null => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return null;
+        return {
+          left: Math.round(r.left - base.left),
+          top: Math.round(r.top - base.top),
+          right: Math.round(r.right - base.left),
+          bottom: Math.round(r.bottom - base.top),
+        };
+      };
+
+      const out: HudRect[] = [];
+      for (const el of [
+        axisLegendRef.current,
+        canvasSettingsRef.current,
+        fullscreenCardRef.current,
+        undoRedoHudRef.current,
+        zoomControlsRef.current,
+      ]) {
+        const rect = toRect(el);
+        if (rect) out.push(rect);
+      }
+
+      if (
+        predictFullscreenCard &&
+        isCanvasFullscreen &&
+        !fullscreenCardRef.current
+      ) {
+        const undoRect = toRect(undoRedoHudRef.current);
+        const undoH = undoRect ? base.height - undoRect.top + 8 : 56;
+        const cardW = Math.min(420, Math.max(200, base.width - 32));
+        const cardH = fullscreenCardCollapsed
+          ? 40
+          : Math.min(Math.round(base.height * 0.5) + 44, 420);
+        const cardBottom = base.height - 16 - undoH;
+        out.push({
+          left: 16,
+          top: Math.max(56, cardBottom - cardH),
+          right: 16 + cardW,
+          bottom: cardBottom,
+        });
+      }
+
+      return out;
+    },
+    [fullscreenCardCollapsed, isCanvasFullscreen]
+  );
+
   const fitItemToScreen = useCallback(
     (item: CompiledItemResult) => {
       const bounds = getCompiledItemBoundsSvg(item);
       if (!bounds) return;
 
-      const viewW = Math.max(300, viewportSize.w);
-      const viewH = Math.max(300, viewportSize.h);
+      const svgRect = svgRef.current?.getBoundingClientRect();
+      const viewW = Math.max(300, svgRect?.width || viewportSize.w);
+      const viewH = Math.max(300, svgRect?.height || viewportSize.h);
 
       const rawW = bounds.maxX - bounds.minX;
       const rawH = bounds.maxY - bounds.minY;
@@ -744,23 +812,43 @@ export default function CadDesigner() {
       const contentW = Math.max(rawW, rawH * 0.2, minSpan);
       const contentH = Math.max(rawH, rawW * 0.2, minSpan);
 
-      const padding = 0.72;
+      const padding = 0.68;
+      const obstacles = measureHudObstacles(true);
+      const safeRect = computeSafeFitRect({
+        viewportSize: { w: viewW, h: viewH },
+        obstacles,
+        contentW,
+        contentH,
+        padding,
+      });
+      const safeW = Math.max(120, safeRect.right - safeRect.left);
+      const safeH = Math.max(100, safeRect.bottom - safeRect.top);
       const rawScale = Math.min(
-        (viewW * padding) / contentW,
-        (viewH * padding) / contentH
+        (safeW * padding) / contentW,
+        (safeH * padding) / contentH
       );
       const scale = Math.min(60, Math.max(0.01, rawScale));
       const centerX = (bounds.minX + bounds.maxX) / 2;
       const centerY = (bounds.minY + bounds.maxY) / 2;
+      const targetCenterX = (safeRect.left + safeRect.right) / 2;
+      const targetCenterY = (safeRect.top + safeRect.bottom) / 2;
 
       setHasInitialFit(true);
       setZoom(scale);
       setPan({
-        x: viewW / 2 - centerX * scale,
-        y: viewH / 2 - centerY * scale,
+        x: targetCenterX - centerX * scale,
+        y: targetCenterY - centerY * scale,
       });
     },
-    [partMm, setHasInitialFit, setPan, setZoom, viewportSize.h, viewportSize.w]
+    [
+      measureHudObstacles,
+      partMm,
+      setHasInitialFit,
+      setPan,
+      setZoom,
+      viewportSize.h,
+      viewportSize.w,
+    ]
   );
 
   const ensureItemInViewAtCurrentZoom = useCallback(
@@ -810,16 +898,39 @@ export default function CadDesigner() {
     const contentH = Math.max(10, maxY - minY);
 
     const padding = 0.72;
-    const scale = Math.min((viewW * padding) / contentW, (viewH * padding) / contentH);
+    const obstacles = measureHudObstacles(false);
+    const safeRect = computeSafeFitRect({
+      viewportSize: { w: viewW, h: viewH },
+      obstacles,
+      contentW,
+      contentH,
+      padding,
+    });
+    const safeW = Math.max(120, safeRect.right - safeRect.left);
+    const safeH = Math.max(100, safeRect.bottom - safeRect.top);
+    const scale = Math.min(
+      (safeW * padding) / contentW,
+      (safeH * padding) / contentH
+    );
     const centerX = (minX + maxX) / 2;
     const centerY = (minY + maxY) / 2;
+    const targetCenterX = (safeRect.left + safeRect.right) / 2;
+    const targetCenterY = (safeRect.top + safeRect.bottom) / 2;
 
     setZoom(scale);
     setPan({
-      x: viewW / 2 - centerX * scale,
-      y: viewH / 2 - centerY * scale,
+      x: targetCenterX - centerX * scale,
+      y: targetCenterY - centerY * scale,
     });
-  }, [compiled.maxX, compiled.minX, compiled.totalHeight, partMm, setPan, setZoom]);
+  }, [
+    compiled.maxX,
+    compiled.minX,
+    compiled.totalHeight,
+    measureHudObstacles,
+    partMm,
+    setPan,
+    setZoom,
+  ]);
 
   useEffect(() => {
     const svgEl = svgRef.current;
@@ -2620,6 +2731,19 @@ export default function CadDesigner() {
     return { minX, maxX, minY, maxY };
   }, [compiled.items, selectedGroupIds, selectedId]);
 
+  const singleSelectedDimensionLines = useMemo(() => {
+    if (activeSelectionIds.length !== 1) return null;
+    const item = findCompiledById(compiled.items, activeSelectionIds[0]);
+    if (!item) return null;
+    const bounds = getCompiledItemBoundsSvg(item);
+    return computeEndpointDimensionLines({
+      item,
+      bounds,
+      zoom,
+      partMm,
+    });
+  }, [activeSelectionIds, compiled.items, partMm, zoom]);
+
   const majorStepPx = gridConfig.majorStepMm * zoom;
   const hrMajorLabelStride = majorStepPx < 22 ? 5 : majorStepPx < 44 ? 2 : 1;
   const vrMajorLabelStride = majorStepPx < 14 ? 5 : majorStepPx < 24 ? 2 : 1;
@@ -3403,6 +3527,54 @@ export default function CadDesigner() {
   const fullscreenElementCtx = isCanvasFullscreen
     ? findElementRenderContext(elements, compiled.items, fullscreenTargetId)
     : null;
+
+  useEffect(() => {
+    const svgEl = svgRef.current;
+    if (!svgEl) return;
+
+    const syncObstacles = () => {
+      const next = measureHudObstacles(false);
+      setHudObstacles((prev) => {
+        if (
+          prev.length === next.length &&
+          prev.every(
+            (p, idx) =>
+              p.left === next[idx].left &&
+              p.top === next[idx].top &&
+              p.right === next[idx].right &&
+              p.bottom === next[idx].bottom
+          )
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+
+    const rafId = window.requestAnimationFrame(syncObstacles);
+    const observer = new ResizeObserver(syncObstacles);
+    observer.observe(svgEl);
+    for (const el of [
+      axisLegendRef.current,
+      canvasSettingsRef.current,
+      fullscreenCardRef.current,
+      undoRedoHudRef.current,
+      zoomControlsRef.current,
+    ]) {
+      if (el) observer.observe(el);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [
+    measureHudObstacles,
+    isCanvasFullscreen,
+    fullscreenCardCollapsed,
+    fullscreenElementCtx,
+    canvasSettingsOpen,
+    hoveredJunction,
+  ]);
 
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100 overflow-x-hidden">
@@ -5394,6 +5566,158 @@ export default function CadDesigner() {
                           </g>
                         );
                       })}
+
+                      {/* Distance-to-Axis Dimension Lines for Single Selected Element */}
+                      {singleSelectedDimensionLines && (() => {
+                        const dimStroke = isDarkCanvas ? '#38BDF8' : '#0369A1';
+                        const badgeBg = isDarkCanvas
+                          ? 'rgba(10, 10, 10, 0.90)'
+                          : 'rgba(248, 250, 252, 0.94)';
+                        const badgeBorder = isDarkCanvas
+                          ? 'rgba(56, 189, 248, 0.55)'
+                          : 'rgba(3, 105, 161, 0.45)';
+                        const allObstacles: HudRect[] = loupeState
+                          ? [
+                              ...hudObstacles,
+                              {
+                                left: Math.min(
+                                  Math.max(
+                                    LOUPE_PADDING_PX,
+                                    viewportSize.w - LOUPE_SIZE_PX - LOUPE_PADDING_PX
+                                  ),
+                                  Math.max(LOUPE_PADDING_PX, loupeState.boxLeft)
+                                ),
+                                top: Math.min(
+                                  Math.max(
+                                    LOUPE_PADDING_PX,
+                                    viewportSize.h - LOUPE_SIZE_PX - LOUPE_PADDING_PX
+                                  ),
+                                  Math.max(LOUPE_PADDING_PX, loupeState.boxTop)
+                                ),
+                                right:
+                                  Math.min(
+                                    Math.max(
+                                      LOUPE_PADDING_PX,
+                                      viewportSize.w - LOUPE_SIZE_PX - LOUPE_PADDING_PX
+                                    ),
+                                    Math.max(LOUPE_PADDING_PX, loupeState.boxLeft)
+                                  ) + LOUPE_SIZE_PX,
+                                bottom:
+                                  Math.min(
+                                    Math.max(
+                                      LOUPE_PADDING_PX,
+                                      viewportSize.h - LOUPE_SIZE_PX - LOUPE_PADDING_PX
+                                    ),
+                                    Math.max(LOUPE_PADDING_PX, loupeState.boxTop)
+                                  ) + LOUPE_SIZE_PX,
+                              },
+                            ]
+                          : hudObstacles;
+
+                        return (
+                          <g className="pointer-events-none">
+                            {singleSelectedDimensionLines.map((dim) => {
+                              const spanPx = Math.abs(dim.pointX) * zoom;
+                              const dir = dim.pointX >= 0 ? 1 : -1;
+                              const arrowLen = Math.min(
+                                16 / zoom,
+                                Math.abs(dim.pointX) * 0.35
+                              );
+                              const arrowHalf = arrowLen * 0.36;
+                              const modPartsLabel = formatModulesAndParts(
+                                dim.distanceParts,
+                                moduleParts
+                              );
+                              const mmLabel = `${formatNum(dim.distanceMm)} мм`;
+                              const fullLabel = `${modPartsLabel} · ${mmLabel}`;
+
+                              const labelTextWidthPx =
+                                fullLabel.length * 12.8 + 24;
+                              const labelLayout = computeDimensionLabelLayout({
+                                dim,
+                                labelWidthPx: labelTextWidthPx,
+                                labelHeightPx: 32,
+                                pan,
+                                zoom,
+                                viewportSize,
+                                obstacles: allObstacles,
+                              });
+
+                              return (
+                                <g key={`endpoint-dim-${dim.id}`}>
+                                  {dim.needsExtensionLine && (
+                                    <line
+                                      x1={dim.pointX}
+                                      y1={dim.pointSvgY}
+                                      x2={dim.pointX}
+                                      y2={
+                                        dim.dimSvgY +
+                                        (dim.placement === 'above'
+                                          ? -6 / zoom
+                                          : 6 / zoom)
+                                      }
+                                      stroke={dimStroke}
+                                      strokeOpacity={0.65}
+                                      strokeWidth={1.1 / zoom}
+                                      strokeDasharray={`${3.5 / zoom} ${2.5 / zoom}`}
+                                    />
+                                  )}
+
+                                  {spanPx >= 1.5 ? (
+                                    <>
+                                      <line
+                                        x1={0}
+                                        y1={dim.dimSvgY}
+                                        x2={dim.pointX}
+                                        y2={dim.dimSvgY}
+                                        stroke={dimStroke}
+                                        strokeWidth={1.2 / zoom}
+                                      />
+                                      <polygon
+                                        points={`0,${dim.dimSvgY} ${dir * arrowLen},${dim.dimSvgY - arrowHalf} ${dir * arrowLen},${dim.dimSvgY + arrowHalf}`}
+                                        fill={dimStroke}
+                                      />
+                                      <polygon
+                                        points={`${dim.pointX},${dim.dimSvgY} ${dim.pointX - dir * arrowLen},${dim.dimSvgY - arrowHalf} ${dim.pointX - dir * arrowLen},${dim.dimSvgY + arrowHalf}`}
+                                        fill={dimStroke}
+                                      />
+                                    </>
+                                  ) : (
+                                    <circle
+                                      cx={dim.pointX}
+                                      cy={dim.dimSvgY}
+                                      r={4 / zoom}
+                                      fill={dimStroke}
+                                    />
+                                  )}
+
+                                  <rect
+                                    x={labelLayout.rectX}
+                                    y={labelLayout.rectY}
+                                    width={labelLayout.rectW}
+                                    height={labelLayout.rectH}
+                                    rx={6 / zoom}
+                                    fill={badgeBg}
+                                    stroke={badgeBorder}
+                                    strokeWidth={1 / zoom}
+                                  />
+                                  <text
+                                    x={labelLayout.labelX}
+                                    y={labelLayout.labelCenterY + 7 / zoom}
+                                    textAnchor={labelLayout.textAnchor}
+                                    fill={dimStroke}
+                                    fontSize={21 / zoom}
+                                    fontWeight={600}
+                                    fontFamily="monospace"
+                                  >
+                                    {fullLabel}
+                                  </text>
+                                </g>
+                              );
+                            })}
+                          </g>
+                        );
+                      })()}
                     </>
                   );
                 })()}
@@ -5902,7 +6226,10 @@ export default function CadDesigner() {
             })()}
 
             {/* Axis Legend & Junction Tooltip */}
-            <div className="absolute top-3 left-3 flex flex-col gap-1.5 pointer-events-none">
+            <div
+              ref={axisLegendRef}
+              className="absolute top-3 left-3 flex flex-col gap-1.5 pointer-events-none"
+            >
               <div
                 className={`px-2.5 py-1 rounded text-[11px] font-mono tabular-nums ${
                   isDarkCanvas
@@ -6226,6 +6553,7 @@ export default function CadDesigner() {
             <div className="absolute bottom-4 left-4 z-20 flex flex-col items-start gap-2 pointer-events-none max-w-[calc(100%-2rem)]">
               {isCanvasFullscreen && fullscreenElementCtx && (
                 <div
+                  ref={fullscreenCardRef}
                   onClick={(e) => e.stopPropagation()}
                   onPointerDown={(e) => e.stopPropagation()}
                   onWheel={(e) => e.stopPropagation()}
@@ -6299,6 +6627,7 @@ export default function CadDesigner() {
 
               {/* Undo / Redo Controls on Drawing Canvas */}
               <div
+                ref={undoRedoHudRef}
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
                 className={`pointer-events-auto flex items-center gap-1 p-1 rounded-md border ${
@@ -6342,6 +6671,7 @@ export default function CadDesigner() {
 
             {/* Zoom / Fit Controls */}
             <div
+              ref={zoomControlsRef}
               className={`absolute bottom-4 right-4 flex items-center gap-1 p-1 rounded-md border ${
                 isDarkCanvas
                   ? 'bg-neutral-900/95 border-neutral-800 text-neutral-200'

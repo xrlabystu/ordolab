@@ -7,6 +7,46 @@ export interface HudRect {
   bottom: number;
 }
 
+export function splitPartsToModulesAndParts(
+  totalParts: number,
+  moduleParts: 12 | 18
+): { modules: number; parts: number } {
+  const safeTotal = Number.isFinite(totalParts) ? totalParts : 0;
+  const rounded = Math.round(safeTotal * 10000) / 10000;
+  if (Math.abs(rounded) < 1e-6) {
+    return { modules: 0, parts: 0 };
+  }
+  const sign = rounded < 0 ? -1 : 1;
+  const absTotal = Math.abs(rounded);
+  let modules = Math.floor((absTotal + 1e-6) / moduleParts);
+  let parts = Math.round((absTotal - modules * moduleParts) * 10000) / 10000;
+  if (parts >= moduleParts - 1e-4) {
+    modules += 1;
+    parts = 0;
+  }
+  if (modules === 0) {
+    return { modules: 0, parts: sign * parts };
+  }
+  return { modules: sign * modules, parts };
+}
+
+export function combineModulesAndParts(
+  modules: number,
+  parts: number,
+  moduleParts: 12 | 18
+): number {
+  const safeM = Number.isFinite(modules) ? modules : 0;
+  const safeP = Number.isFinite(parts) ? parts : 0;
+  let total: number;
+  if (safeM < 0 && safeP >= 0) {
+    total = -(Math.abs(safeM) * moduleParts + safeP);
+  } else {
+    total = safeM * moduleParts + safeP;
+  }
+  const rounded = Math.round(total * 10000) / 10000;
+  return Math.abs(rounded) < 1e-6 ? 0 : rounded;
+}
+
 export interface EndpointDimensionLine {
   id: 'start' | 'end';
   pointX: number;

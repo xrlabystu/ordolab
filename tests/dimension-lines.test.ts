@@ -1,9 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  combineModulesAndParts,
   computeDimensionLabelLayout,
   computeEndpointDimensionLines,
   computeSafeFitRect,
+  splitPartsToModulesAndParts,
   type HudRect,
 } from '../lib/dimension-lines';
 
@@ -174,5 +176,20 @@ describe('endpoint dimension lines', () => {
     assert.ok(safe.left >= 436 + 20);
     assert.ok(safe.top >= 44 + 14);
     assert.ok(safe.bottom <= 640 - 14);
+  });
+
+  it('splits and combines parts into modules and parts for 12- and 18-part modules', () => {
+    assert.deepEqual(splitPartsToModulesAndParts(0, 12), { modules: 0, parts: 0 });
+    assert.deepEqual(splitPartsToModulesAndParts(18, 12), { modules: 1, parts: 6 });
+    assert.deepEqual(splitPartsToModulesAndParts(18, 18), { modules: 1, parts: 0 });
+    assert.deepEqual(splitPartsToModulesAndParts(27.5, 18), { modules: 1, parts: 9.5 });
+    assert.deepEqual(splitPartsToModulesAndParts(-15, 12), { modules: -1, parts: 3 });
+    assert.deepEqual(splitPartsToModulesAndParts(-4, 12), { modules: 0, parts: -4 });
+
+    assert.equal(combineModulesAndParts(1, 6, 12), 18);
+    assert.equal(combineModulesAndParts(1, 15, 12), 27);
+    assert.equal(combineModulesAndParts(1.5, 0, 18), 27);
+    assert.equal(combineModulesAndParts(-1, 3, 12), -15);
+    assert.equal(combineModulesAndParts(0, -4, 12), -4);
   });
 });

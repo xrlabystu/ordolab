@@ -61,9 +61,11 @@ import {
   buildTagSurfaceRegions,
 } from '@/lib/tag-surfaces';
 import {
+  combineModulesAndParts,
   computeDimensionLabelLayout,
   computeEndpointDimensionLines,
   computeSafeFitRect,
+  splitPartsToModulesAndParts,
   type HudRect,
 } from '@/lib/dimension-lines';
 import {
@@ -382,10 +384,14 @@ function ParamNumberInput({
   value,
   onCommit,
   className,
+  title,
+  ariaLabel,
 }: {
   value: number;
   onCommit: (raw: string) => void;
   className?: string;
+  title?: string;
+  ariaLabel?: string;
 }) {
   const [draft, setDraft] = useState<string>(String(value));
   const [focused, setFocused] = useState<boolean>(false);
@@ -394,6 +400,8 @@ function ParamNumberInput({
     <input
       type="text"
       inputMode="decimal"
+      title={title}
+      aria-label={ariaLabel}
       value={focused ? draft : String(value)}
       onFocus={() => {
         setDraft(String(value));
@@ -530,6 +538,7 @@ export default function CadDesigner() {
 
   const { elements, profileName, partMm, moduleParts, startXParts, closeContour } =
     history.present;
+  const startXSplit = splitPartsToModulesAndParts(startXParts, moduleParts);
 
   const commitDrawingChange = useCallback(
     (
@@ -4202,7 +4211,7 @@ export default function CadDesigner() {
                 <span className="flex items-center gap-2 min-w-0">
                   {drawingSettingsCollapsed && (
                     <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-neutral-400 truncate">
-                      {formatNum(partMm)} мм · {moduleParts} п. · X₀ {formatNum(startXParts)}
+                      {formatNum(partMm)} мм · {moduleParts} п. · X₀ {formatModulesAndParts(startXParts, moduleParts)}
                     </span>
                   )}
                   <ChevronDown
@@ -4377,27 +4386,83 @@ export default function CadDesigner() {
                       <label className="text-[11px] font-medium text-slate-600 dark:text-neutral-400 whitespace-nowrap">
                         Выступ X₀:
                       </label>
-                      <ParamNumberInput
-                        value={
-                          unitMode === 'mm'
-                            ? Number((startXParts * partMm).toFixed(2))
-                            : startXParts
-                        }
-                        onCommit={(raw) => {
-                          const v = parseNumericInput(raw) ?? 0;
-                          commitDrawingChange(
-                            (curr) => ({
-                              ...curr,
-                              startXParts: unitMode === 'mm' ? v / curr.partMm : v,
-                            }),
-                            'startX'
-                          );
-                        }}
-                        className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
-                      />
-                      <span className="text-[11px] text-slate-500 dark:text-neutral-400">
-                        {unitMode === 'mm' ? 'мм' : 'п.'}
-                      </span>
+                      {unitMode === 'mm' ? (
+                        <>
+                          <ParamNumberInput
+                            value={Number((startXParts * partMm).toFixed(2))}
+                            ariaLabel="Выступ X0 в миллиметрах"
+                            onCommit={(raw) => {
+                              const v = parseNumericInput(raw) ?? 0;
+                              commitDrawingChange(
+                                (curr) => ({
+                                  ...curr,
+                                  startXParts: v / curr.partMm,
+                                }),
+                                'startX'
+                              );
+                            }}
+                            className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
+                          />
+                          <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                            мм
+                          </span>
+                        </>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <ParamNumberInput
+                            value={startXSplit.modules}
+                            title={`Модули (1 м. = ${moduleParts} п.)`}
+                            ariaLabel="Выступ X0 — модули"
+                            onCommit={(raw) => {
+                              const nextModules = parseNumericInput(raw) ?? 0;
+                              commitDrawingChange((curr) => {
+                                const curSplit = splitPartsToModulesAndParts(
+                                  curr.startXParts,
+                                  curr.moduleParts
+                                );
+                                return {
+                                  ...curr,
+                                  startXParts: combineModulesAndParts(
+                                    nextModules,
+                                    curSplit.parts,
+                                    curr.moduleParts
+                                  ),
+                                };
+                              }, 'startX');
+                            }}
+                            className="w-14 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
+                          />
+                          <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                            м.
+                          </span>
+                          <ParamNumberInput
+                            value={startXSplit.parts}
+                            title="Парты (part)"
+                            ariaLabel="Выступ X0 — парты"
+                            onCommit={(raw) => {
+                              const nextParts = parseNumericInput(raw) ?? 0;
+                              commitDrawingChange((curr) => {
+                                const curSplit = splitPartsToModulesAndParts(
+                                  curr.startXParts,
+                                  curr.moduleParts
+                                );
+                                return {
+                                  ...curr,
+                                  startXParts: combineModulesAndParts(
+                                    curSplit.modules,
+                                    nextParts,
+                                    curr.moduleParts
+                                  ),
+                                };
+                              }, 'startX');
+                            }}
+                            className="w-16 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-neutral-800/80 text-slate-900 dark:text-neutral-100 border border-slate-200 dark:border-neutral-700 rounded focus:outline-none focus:border-slate-400 dark:focus:border-neutral-500"
+                          />
+                          <span className="text-[11px] text-slate-500 dark:text-neutral-400">
+                            п.
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="text-[11px]">

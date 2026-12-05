@@ -42,6 +42,7 @@ import {
 import JSZip from 'jszip';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  computeChessboardConfig,
   computeGridConfig,
   formatGridAxisLabel,
   type GridUnit,
@@ -522,6 +523,8 @@ export default function CadDesigner() {
     setGridBrightness,
     showRulers,
     setShowRulers,
+    showChessboard,
+    setShowChessboard,
     zoom,
     setZoom,
     pan,
@@ -2634,6 +2637,16 @@ export default function CadDesigner() {
         manualStep: gridCustomStep,
       }),
     [zoom, partMm, moduleParts, gridUnit, gridStepMode, gridCustomStep]
+  );
+
+  const chessboardConfig = useMemo(
+    () =>
+      computeChessboardConfig({
+        zoom,
+        partMm,
+        moduleParts,
+      }),
+    [zoom, partMm, moduleParts]
   );
 
   const gridBounds = useMemo(() => {
@@ -5287,6 +5300,47 @@ export default function CadDesigner() {
               className={`w-full h-full ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}
             >
               <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+                {/* Nuanced Monochrome Chessboard Pattern (1 part or 1 module) */}
+                {showChessboard && chessboardConfig.cellPx >= 2 && (
+                  <>
+                    <defs>
+                      <pattern
+                        id="cad-chessboard-pattern"
+                        patternUnits="userSpaceOnUse"
+                        x={0}
+                        y={0}
+                        width={chessboardConfig.cellMm * 2}
+                        height={chessboardConfig.cellMm * 2}
+                      >
+                        <rect
+                          x={0}
+                          y={0}
+                          width={chessboardConfig.cellMm}
+                          height={chessboardConfig.cellMm}
+                          fill={isDarkCanvas ? '#FFFFFF' : '#000000'}
+                          fillOpacity={isDarkCanvas ? 0.045 : 0.04}
+                        />
+                        <rect
+                          x={chessboardConfig.cellMm}
+                          y={chessboardConfig.cellMm}
+                          width={chessboardConfig.cellMm}
+                          height={chessboardConfig.cellMm}
+                          fill={isDarkCanvas ? '#FFFFFF' : '#000000'}
+                          fillOpacity={isDarkCanvas ? 0.045 : 0.04}
+                        />
+                      </pattern>
+                    </defs>
+                    <rect
+                      x={gridBounds.worldLeft}
+                      y={gridBounds.worldTop}
+                      width={Math.max(1, gridBounds.worldRight - gridBounds.worldLeft)}
+                      height={Math.max(1, gridBounds.worldBottom - gridBounds.worldTop)}
+                      fill="url(#cad-chessboard-pattern)"
+                      style={{ pointerEvents: 'none' }}
+                    />
+                  </>
+                )}
+
                 {/* Minor Coordinate Grid */}
                 {gridPalette.opacity > 0 &&
                   gridBounds.minorXs.map((gx) => {
@@ -5816,6 +5870,11 @@ export default function CadDesigner() {
                 gridStepMode,
                 manualStep: gridCustomStep,
               });
+              const loupeChessboardConfig = computeChessboardConfig({
+                zoom: tf.loupeZoom,
+                partMm,
+                moduleParts,
+              });
               const minorXs = sampleLoupeGridLines(
                 loupeGridConfig.minorStepMm,
                 tf.worldLeft,
@@ -5906,6 +5965,46 @@ export default function CadDesigner() {
                     <g
                       transform={`translate(${tf.translateX}, ${tf.translateY}) scale(${tf.loupeZoom})`}
                     >
+                      {showChessboard && loupeChessboardConfig.cellPx >= 2 && (
+                        <>
+                          <defs>
+                            <pattern
+                              id="cad-loupe-chessboard-pattern"
+                              patternUnits="userSpaceOnUse"
+                              x={0}
+                              y={0}
+                              width={loupeChessboardConfig.cellMm * 2}
+                              height={loupeChessboardConfig.cellMm * 2}
+                            >
+                              <rect
+                                x={0}
+                                y={0}
+                                width={loupeChessboardConfig.cellMm}
+                                height={loupeChessboardConfig.cellMm}
+                                fill={isDarkCanvas ? '#FFFFFF' : '#000000'}
+                                fillOpacity={isDarkCanvas ? 0.045 : 0.04}
+                              />
+                              <rect
+                                x={loupeChessboardConfig.cellMm}
+                                y={loupeChessboardConfig.cellMm}
+                                width={loupeChessboardConfig.cellMm}
+                                height={loupeChessboardConfig.cellMm}
+                                fill={isDarkCanvas ? '#FFFFFF' : '#000000'}
+                                fillOpacity={isDarkCanvas ? 0.045 : 0.04}
+                              />
+                            </pattern>
+                          </defs>
+                          <rect
+                            x={tf.worldLeft}
+                            y={tf.worldTop}
+                            width={Math.max(1, tf.worldRight - tf.worldLeft)}
+                            height={Math.max(1, tf.worldBottom - tf.worldTop)}
+                            fill="url(#cad-loupe-chessboard-pattern)"
+                            style={{ pointerEvents: 'none' }}
+                          />
+                        </>
+                      )}
+
                       {gridPalette.opacity > 0 &&
                         minorXs.map((gx) =>
                           Math.abs(gx) < 1e-5 ? null : (
@@ -6453,6 +6552,34 @@ export default function CadDesigner() {
                         Скрыть
                       </button>
                     </div>
+                  </div>
+
+                  {/* Chessboard Background Pattern Toggle */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
+                      Шахматный фон
+                      {showChessboard && (
+                        <span className="ml-1.5 font-mono text-[10px] opacity-75">
+                          ({chessboardConfig.unitLabel})
+                        </span>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      aria-pressed={showChessboard}
+                      onClick={() => setShowChessboard((prev) => !prev)}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                        showChessboard
+                          ? isDarkCanvas
+                            ? 'bg-neutral-100 text-neutral-950 border-neutral-100 font-semibold'
+                            : 'bg-slate-900 text-white border-slate-900 font-semibold'
+                          : isDarkCanvas
+                            ? 'bg-neutral-800 text-neutral-300 border-neutral-700 hover:border-neutral-500'
+                            : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      chessboard
+                    </button>
                   </div>
 
                   {/* Step & Presets */}

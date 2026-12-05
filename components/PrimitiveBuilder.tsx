@@ -77,6 +77,7 @@ import {
   type SplineNode,
 } from '@/lib/bezier-spline';
 import {
+  computeChessboardConfig,
   computeCurveRulerBounds,
   computeGridConfig,
   formatGridAxisLabel,
@@ -363,6 +364,8 @@ export default function PrimitiveBuilder() {
     setGridBrightness,
     showRulers,
     setShowRulers,
+    showChessboard,
+    setShowChessboard,
     customConstructionMethods,
     setCustomConstructionMethods,
     methodSourceOverrides,
@@ -621,6 +624,16 @@ export default function PrimitiveBuilder() {
         manualStep: gridCustomStep,
       }),
     [gridCustomStep, gridStepMode, moduleParts, partMm, unitMode, zoom]
+  );
+
+  const chessboardConfig = useMemo(
+    () =>
+      computeChessboardConfig({
+        zoom,
+        partMm,
+        moduleParts,
+      }),
+    [zoom, partMm, moduleParts]
   );
 
   const fitCurveToCanvas = useCallback(
@@ -3435,6 +3448,47 @@ export default function PrimitiveBuilder() {
                 onWheel={handleWheelZoom}
               >
                 <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+                  {/* Nuanced Monochrome Chessboard Pattern (1 part or 1 module) */}
+                  {showChessboard && chessboardConfig.cellPx >= 2 && (
+                    <>
+                      <defs>
+                        <pattern
+                          id="primitive-chessboard-pattern"
+                          patternUnits="userSpaceOnUse"
+                          x={0}
+                          y={0}
+                          width={chessboardConfig.cellMm * 2}
+                          height={chessboardConfig.cellMm * 2}
+                        >
+                          <rect
+                            x={0}
+                            y={0}
+                            width={chessboardConfig.cellMm}
+                            height={chessboardConfig.cellMm}
+                            fill={isDarkCanvas ? '#FFFFFF' : '#000000'}
+                            fillOpacity={isDarkCanvas ? 0.045 : 0.04}
+                          />
+                          <rect
+                            x={chessboardConfig.cellMm}
+                            y={chessboardConfig.cellMm}
+                            width={chessboardConfig.cellMm}
+                            height={chessboardConfig.cellMm}
+                            fill={isDarkCanvas ? '#FFFFFF' : '#000000'}
+                            fillOpacity={isDarkCanvas ? 0.045 : 0.04}
+                          />
+                        </pattern>
+                      </defs>
+                      <rect
+                        x={gridBounds.worldLeft}
+                        y={gridBounds.worldTop}
+                        width={Math.max(1, gridBounds.worldRight - gridBounds.worldLeft)}
+                        height={Math.max(1, gridBounds.worldBottom - gridBounds.worldTop)}
+                        fill="url(#primitive-chessboard-pattern)"
+                        style={{ pointerEvents: 'none' }}
+                      />
+                    </>
+                  )}
+
                   {/* Minor Coordinate Grid */}
                   {gridPalette.opacity > 0 &&
                     gridBounds.minorXs.map((x) => {
@@ -4542,6 +4596,34 @@ export default function PrimitiveBuilder() {
                           Скрыть
                         </button>
                       </div>
+                    </div>
+
+                    {/* Chessboard Background Pattern Toggle */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
+                        Шахматный фон
+                        {showChessboard && (
+                          <span className="ml-1.5 font-mono text-[10px] opacity-75">
+                            ({chessboardConfig.unitLabel})
+                          </span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        aria-pressed={showChessboard}
+                        onClick={() => setShowChessboard((prev) => !prev)}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                          showChessboard
+                            ? isDarkCanvas
+                              ? 'bg-neutral-100 text-neutral-950 border-neutral-100 font-semibold'
+                              : 'bg-slate-900 text-white border-slate-900 font-semibold'
+                            : isDarkCanvas
+                              ? 'bg-neutral-800 text-neutral-300 border-neutral-700 hover:border-neutral-500'
+                              : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        chessboard
+                      </button>
                     </div>
 
                     {/* Step & Presets */}

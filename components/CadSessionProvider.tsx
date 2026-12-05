@@ -94,6 +94,8 @@ interface CadSessionContextValue {
   setGridBrightness: React.Dispatch<React.SetStateAction<number>>;
   showRulers: boolean;
   setShowRulers: React.Dispatch<React.SetStateAction<boolean>>;
+  showChessboard: boolean;
+  setShowChessboard: React.Dispatch<React.SetStateAction<boolean>>;
   zoom: number;
   setZoom: React.Dispatch<React.SetStateAction<number>>;
   pan: { x: number; y: number };
@@ -156,6 +158,7 @@ export default function CadSessionProvider({
   const [gridCustomStep, setGridCustomStep] = useState<number>(1);
   const [gridBrightness, setGridBrightness] = useState<number>(100);
   const [showRulers, setShowRulers] = useState<boolean>(true);
+  const [showChessboard, setShowChessboard] = useState<boolean>(false);
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [hasInitialFit, setHasInitialFit] = useState<boolean>(false);
@@ -210,6 +213,8 @@ export default function CadSessionProvider({
       setGridBrightness,
       showRulers,
       setShowRulers,
+      showChessboard,
+      setShowChessboard,
       zoom,
       setZoom,
       pan,
@@ -249,6 +254,7 @@ export default function CadSessionProvider({
       gridCustomStep,
       gridBrightness,
       showRulers,
+      showChessboard,
       zoom,
       pan,
       hasInitialFit,

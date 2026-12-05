@@ -12,6 +12,42 @@ export interface GridLevelConfig {
   isAutoCoarsened: boolean;
 }
 
+export interface ChessboardConfig {
+  cellMm: number;
+  unitLabel: '1 п.' | '1 м.';
+  cellPx: number;
+}
+
+export function computeChessboardConfig({
+  zoom,
+  partMm,
+  moduleParts,
+}: {
+  zoom: number;
+  partMm: number;
+  moduleParts: 12 | 18;
+}): ChessboardConfig {
+  const safeZoom = Math.max(0.01, zoom);
+  const safePartMm = Math.max(0.1, partMm);
+  const partPx = safePartMm * safeZoom;
+  const minPartCellPx = 8;
+
+  if (partPx >= minPartCellPx) {
+    return {
+      cellMm: safePartMm,
+      unitLabel: '1 п.',
+      cellPx: partPx,
+    };
+  }
+
+  const moduleMm = safePartMm * moduleParts;
+  return {
+    cellMm: moduleMm,
+    unitLabel: '1 м.',
+    cellPx: moduleMm * safeZoom,
+  };
+}
+
 export function formatGridNum(val: number, decimals = 3): string {
   const rounded = Math.round(val * 1000) / 1000;
   if (Math.abs(rounded) < 1e-6) return '0';

@@ -1233,6 +1233,9 @@ export default function PrimitiveBuilder() {
   // Pointer interactions on canvas
   const handleCanvasPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button === 1 || toolMode === 'pan') {
+      if (e.button === 1) {
+        e.preventDefault();
+      }
       dragRef.current = {
         kind: 'pan',
         startClientX: e.clientX,
@@ -3433,6 +3436,16 @@ export default function PrimitiveBuilder() {
                       ? 'cursor-crosshair'
                       : 'cursor-default'
                 }`}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                  }
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                  }
+                }}
                 onPointerDown={handleCanvasPointerDown}
                 onPointerMove={handleCanvasPointerMove}
                 onPointerUp={handleCanvasPointerUp}

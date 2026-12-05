@@ -22,11 +22,13 @@ import {
   Layers,
   Maximize2,
   Moon,
+  MousePointer,
   Plus,
   Redo2,
   Search,
   Settings,
   Shrink,
+  SquareDashedMousePointer,
   Sun,
   Tag,
   Trash2,
@@ -71,6 +73,7 @@ import {
 } from '@/lib/dimension-lines';
 import {
   BASE_PRIMITIVES,
+  DEFAULT_ELEMENT_TAGS,
   DEFAULT_PARTS_DATASET,
   normalizeSingleOrDatasetJson,
   PRINTED_EDITION_FIELDS,
@@ -116,6 +119,10 @@ import {
   ungroupInTree,
   updateElementInTree,
 } from '@/lib/element-tree';
+import {
+  normalizeMarqueeRect,
+  selectElementsInMarquee,
+} from '@/lib/marquee-selection';
 import {
   PRESET_TUSCAN_PEDESTAL,
   useCadSession,
@@ -639,8 +646,25 @@ export default function CadDesigner() {
     panX: 0,
     panY: 0,
   });
+  const [canvasTool, setCanvasTool] = useState<'cursor' | 'marquee'>('cursor');
+  const [cursorScreen, setCursorScreen] = useState<{ x: number; y: number } | null>(
+    null
+  );
+  const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(
+    null
+  );
+  const [marqueeState, setMarqueeState] = useState<{
+    anchorSvg: { x: number; y: number };
+    currentSvg: { x: number; y: number };
+    phase: 'pressing_first' | 'awaiting_second_click';
+    additive: boolean;
+    startClientX: number;
+    startClientY: number;
+    dragged: boolean;
+  } | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const axisLegendRef = useRef<HTMLDivElement | null>(null);
+  const canvasToolsRef = useRef<HTMLDivElement | null>(null);
   const fullscreenCardRef = useRef<HTMLDivElement | null>(null);
   const undoRedoHudRef = useRef<HTMLDivElement | null>(null);
   const zoomControlsRef = useRef<HTMLDivElement | null>(null);
@@ -780,6 +804,7 @@ export default function CadDesigner() {
       const out: HudRect[] = [];
       for (const el of [
         axisLegendRef.current,
+        canvasToolsRef.current,
         canvasSettingsRef.current,
         fullscreenCardRef.current,
         undoRedoHudRef.current,
@@ -987,6 +1012,8 @@ export default function CadDesigner() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         e.key === 'Escape' &&
+        !marqueeState &&
+        canvasTool !== 'marquee' &&
         !loupeState &&
         !editingTagId &&
         !sourceModalTarget &&
@@ -1002,12 +1029,14 @@ export default function CadDesigner() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     canvasSettingsOpen,
+    canvasTool,
     editingTagId,
     exportJsonModalOpen,
     fitToScreen,
     importModalOpen,
     isCanvasFullscreen,
     loupeState,
+    marqueeState,
     sourceModalTarget,
   ]);
 
@@ -1112,43 +1141,6 @@ export default function CadDesigner() {
       y: mouseY - (mouseY - pan.y) * ratio,
     });
     setZoom(nextZoom);
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.button !== 0) return;
-    setIsPanning(true);
-    didPanDragRef.current = false;
-    panStartRef.current = {
-      x: e.clientX,
-      y: e.clientY,
-      panX: pan.x,
-      panY: pan.y,
-    };
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    const svgEl = svgRef.current;
-    if (svgEl) {
-      const rect = svgEl.getBoundingClientRect();
-      lastCanvasMouseRef.current = {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-      };
-    }
-    if (!isPanning) return;
-    const dx = e.clientX - panStartRef.current.x;
-    const dy = e.clientY - panStartRef.current.y;
-    if (Math.hypot(dx, dy) > 4) {
-      didPanDragRef.current = true;
-    }
-    setPan({
-      x: panStartRef.current.panX + dx,
-      y: panStartRef.current.panY + dy,
-    });
-  };
-
-  const handlePointerUp = () => {
-    setIsPanning(false);
   };
 
   // Element builders
@@ -1509,10 +1501,22 @@ export default function CadDesigner() {
         return;
       }
 
-      if (e.key === 'Escape' && loupeState) {
-        e.preventDefault();
-        setLoupeState(null);
-        return;
+      if (e.key === 'Escape') {
+        if (marqueeState) {
+          e.preventDefault();
+          setMarqueeState(null);
+          return;
+        }
+        if (canvasTool === 'marquee') {
+          e.preventDefault();
+          setCanvasTool('cursor');
+          return;
+        }
+        if (loupeState) {
+          e.preventDefault();
+          setLoupeState(null);
+          return;
+        }
       }
 
       if (isLoupeToggleHotkey(e)) {
@@ -1566,12 +1570,14 @@ export default function CadDesigner() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     activeSelectionIds,
+    canvasTool,
     editingTagId,
     exportJsonModalOpen,
     handleRedo,
     handleUndo,
     importModalOpen,
     loupeState,
+    marqueeState,
     navigateSelectedElement,
     pan,
     removeSelectedElements,
@@ -1709,6 +1715,278 @@ export default function CadDesigner() {
     const compiledItem = findCompiledById(compiled.items, id);
     if (compiledItem) {
       fitItemToScreen(compiledItem);
+    }
+  };
+
+  const clientToSvgCoords = useCallback(
+    (clientX: number, clientY: number) => {
+      const svgEl = svgRef.current;
+      if (!svgEl) return null;
+      const rect = svgEl.getBoundingClientRect();
+      const screenX = clientX - rect.left;
+      const screenY = clientY - rect.top;
+      return {
+        screenX,
+        screenY,
+        svgX: (screenX - pan.x) / zoom,
+        svgY: (screenY - pan.y) / zoom,
+      };
+    },
+    [pan.x, pan.y, zoom]
+  );
+
+  const clearCanvasSelection = useCallback(() => {
+    const prevActiveId =
+      selectedId ??
+      (selectedGroupIds.length > 0
+        ? selectedGroupIds[selectedGroupIds.length - 1]
+        : null);
+    if (prevActiveId) {
+      setLastSelectedElementId(prevActiveId);
+    }
+    setSelectedId(null);
+    setSelectionAnchorId(null);
+    setSelectedGroupIds([]);
+    setSelectionMode('simple');
+    setActiveCanvasTag(null);
+  }, [
+    selectedGroupIds,
+    selectedId,
+    setSelectedGroupIds,
+    setSelectedId,
+    setSelectionAnchorId,
+  ]);
+
+  const finalizeMarqueeSelection = useCallback(
+    (
+      anchorSvg: { x: number; y: number },
+      endSvg: { x: number; y: number },
+      additive: boolean
+    ) => {
+      const rectSvg = normalizeMarqueeRect(anchorSvg, endSvg);
+      const widthPx = (rectSvg.maxX - rectSvg.minX) * zoom;
+      const heightPx = (rectSvg.maxY - rectSvg.minY) * zoom;
+
+      if (widthPx < 4 && heightPx < 4) {
+        if (!additive) {
+          clearCanvasSelection();
+        }
+        return;
+      }
+
+      const matchedIds = selectElementsInMarquee({
+        compiledItems: compiled.items,
+        elements,
+        rectSvg,
+        toleranceMm: Math.min(0.05, 1 / Math.max(zoom, 0.01)),
+      });
+
+      const nextIds = additive
+        ? Array.from(new Set([...activeSelectionIds, ...matchedIds]))
+        : matchedIds;
+
+      if (nextIds.length === 0) {
+        if (!additive) {
+          clearCanvasSelection();
+        }
+        return;
+      }
+
+      setSelectionMode('simple');
+      setActiveCanvasTag(null);
+      if (nextIds.length === 1) {
+        const onlyId = nextIds[0];
+        setSelectedId(onlyId);
+        rememberSelectedId(onlyId);
+        setSelectionAnchorId(onlyId);
+        setSelectedGroupIds([]);
+        revealAndScrollToElement(onlyId, true);
+      } else {
+        const lastId = nextIds[nextIds.length - 1];
+        setSelectedGroupIds(nextIds);
+        setSelectedId(lastId);
+        rememberSelectedId(lastId);
+        setSelectionAnchorId(nextIds[0]);
+        revealAndScrollToElement(lastId, true);
+      }
+    },
+    [
+      activeSelectionIds,
+      clearCanvasSelection,
+      compiled.items,
+      elements,
+      rememberSelectedId,
+      revealAndScrollToElement,
+      setSelectedGroupIds,
+      setSelectedId,
+      setSelectionAnchorId,
+      zoom,
+    ]
+  );
+
+  useEffect(() => {
+    if (!isPanning) return;
+    const handleWindowMove = (e: PointerEvent) => {
+      const dx = e.clientX - panStartRef.current.x;
+      const dy = e.clientY - panStartRef.current.y;
+      if (Math.hypot(dx, dy) > 4) {
+        didPanDragRef.current = true;
+      }
+      setPan({
+        x: panStartRef.current.panX + dx,
+        y: panStartRef.current.panY + dy,
+      });
+    };
+    const stopPan = () => {
+      setIsPanning(false);
+    };
+    window.addEventListener('pointermove', handleWindowMove);
+    window.addEventListener('pointerup', stopPan);
+    window.addEventListener('pointercancel', stopPan);
+    window.addEventListener('blur', stopPan);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowMove);
+      window.removeEventListener('pointerup', stopPan);
+      window.removeEventListener('pointercancel', stopPan);
+      window.removeEventListener('blur', stopPan);
+    };
+  }, [isPanning, setPan]);
+
+  useEffect(() => {
+    if (!marqueeState || marqueeState.phase !== 'awaiting_second_click') return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      if (svgRef.current && !svgRef.current.contains(e.target as Node)) {
+        setMarqueeState(null);
+      }
+    };
+    window.addEventListener('pointerdown', handleOutsidePointerDown);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutsidePointerDown);
+    };
+  }, [marqueeState]);
+
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    // Middle mouse button (wheel held down) or touch starts canvas pan
+    if (e.button === 1 || e.pointerType === 'touch') {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsPanning(true);
+      didPanDragRef.current = false;
+      panStartRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        panX: pan.x,
+        panY: pan.y,
+      };
+      return;
+    }
+
+    if (e.button === 2 && marqueeState) {
+      e.preventDefault();
+      setMarqueeState(null);
+      return;
+    }
+
+    if (e.button !== 0) return;
+
+    const pt = clientToSvgCoords(e.clientX, e.clientY);
+    if (!pt) return;
+
+    // Second click of Marquee ("Бегущая рамка") finishes selection
+    if (marqueeState?.phase === 'awaiting_second_click') {
+      e.preventDefault();
+      finalizeMarqueeSelection(
+        marqueeState.anchorSvg,
+        { x: pt.svgX, y: pt.svgY },
+        marqueeState.additive
+      );
+      setMarqueeState(null);
+      return;
+    }
+
+    // First click in Cursor/Marquee mode starts Marquee ("Бегущая рамка")
+    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+    if (!additive) {
+      clearCanvasSelection();
+    }
+    setMarqueeState({
+      anchorSvg: { x: pt.svgX, y: pt.svgY },
+      currentSvg: { x: pt.svgX, y: pt.svgY },
+      phase: 'pressing_first',
+      additive,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      dragged: false,
+    });
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const pt = clientToSvgCoords(e.clientX, e.clientY);
+    if (pt) {
+      lastCanvasMouseRef.current = { x: pt.screenX, y: pt.screenY };
+      setCursorScreen({ x: pt.screenX, y: pt.screenY });
+      setCursorWorld({ x: pt.svgX, y: -pt.svgY });
+    }
+
+    if (marqueeState && pt) {
+      const movedEnough =
+        marqueeState.dragged ||
+        (marqueeState.phase === 'pressing_first' &&
+          Math.hypot(
+            e.clientX - marqueeState.startClientX,
+            e.clientY - marqueeState.startClientY
+          ) > 6);
+      setMarqueeState((prev) =>
+        prev
+          ? {
+              ...prev,
+              currentSvg: { x: pt.svgX, y: pt.svgY },
+              dragged: movedEnough,
+            }
+          : null
+      );
+    }
+
+    if (!isPanning) return;
+    const dx = e.clientX - panStartRef.current.x;
+    const dy = e.clientY - panStartRef.current.y;
+    if (Math.hypot(dx, dy) > 4) {
+      didPanDragRef.current = true;
+    }
+    setPan({
+      x: panStartRef.current.panX + dx,
+      y: panStartRef.current.panY + dy,
+    });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button === 1 || e.pointerType === 'touch') {
+      setIsPanning(false);
+    }
+
+    if (e.button === 0 && marqueeState?.phase === 'pressing_first') {
+      const pt = clientToSvgCoords(e.clientX, e.clientY);
+      const endSvg = pt
+        ? { x: pt.svgX, y: pt.svgY }
+        : marqueeState.currentSvg;
+      if (marqueeState.dragged) {
+        finalizeMarqueeSelection(
+          marqueeState.anchorSvg,
+          endSvg,
+          marqueeState.additive
+        );
+        setMarqueeState(null);
+      } else {
+        setMarqueeState((prev) =>
+          prev
+            ? {
+                ...prev,
+                currentSvg: endSvg,
+                phase: 'awaiting_second_click',
+              }
+            : null
+        );
+      }
     }
   };
 
@@ -2850,8 +3128,10 @@ export default function CadDesigner() {
   };
 
   const renderInlineTagEditor = (el: ConstructorElement) => {
-    const suggestions = usedTagsInDrawing.filter(
-      (t) => t !== sanitizeTag(tagDraft)
+    const defaultTagSet = new Set<string>(DEFAULT_ELEMENT_TAGS);
+    const activeCleanTag = sanitizeTag(el.tag);
+    const customDrawingTags = usedTagsInDrawing.filter(
+      (t) => !defaultTagSet.has(t) && t !== sanitizeTag(tagDraft)
     );
     return (
       <div
@@ -2878,7 +3158,7 @@ export default function CadDesigner() {
                 setEditingTagId(null);
               }
             }}
-            placeholder="Тег элемента (например: база, плинт, фриз)..."
+            placeholder="Тег элемента (например: Карниз, Фриз, База колонны)..."
             className="flex-1 min-w-0 px-2 py-1 text-xs bg-white dark:bg-neutral-900 text-slate-900 dark:text-neutral-100 placeholder:text-slate-400 dark:placeholder:text-neutral-500 border border-sky-200 dark:border-neutral-700 rounded focus:outline-none focus:border-sky-400 dark:focus:border-sky-500"
           />
           <button
@@ -2913,23 +3193,48 @@ export default function CadDesigner() {
           </button>
         </div>
 
-        {suggestions.length > 0 && (
+        <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-1">
             <span className="text-[10px] text-slate-500 dark:text-neutral-400 mr-0.5">
-              Теги чертежа:
+              По умолчанию:
             </span>
-            {suggestions.map((tagName) => (
-              <button
-                key={tagName}
-                type="button"
-                onClick={() => commitElementTag(el.id, tagName)}
-                className="px-1.5 py-0.5 text-[10px] font-medium rounded border border-sky-200 dark:border-sky-800 bg-white dark:bg-neutral-900 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors cursor-pointer"
-              >
-                {tagName}
-              </button>
-            ))}
+            {DEFAULT_ELEMENT_TAGS.map((tagName) => {
+              const isActive = activeCleanTag === tagName;
+              return (
+                <button
+                  key={tagName}
+                  type="button"
+                  onClick={() => commitElementTag(el.id, tagName)}
+                  className={`px-1.5 py-0.5 text-[10px] font-medium rounded border transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-sky-600 text-white border-sky-600'
+                      : 'border-sky-200 dark:border-sky-800 bg-white dark:bg-neutral-900 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60'
+                  }`}
+                >
+                  {tagName}
+                </button>
+              );
+            })}
           </div>
-        )}
+
+          {customDrawingTags.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="text-[10px] text-slate-500 dark:text-neutral-400 mr-0.5">
+                Теги чертежа:
+              </span>
+              {customDrawingTags.map((tagName) => (
+                <button
+                  key={tagName}
+                  type="button"
+                  onClick={() => commitElementTag(el.id, tagName)}
+                  className="px-1.5 py-0.5 text-[10px] font-medium rounded border border-sky-200 dark:border-sky-800 bg-white dark:bg-neutral-900 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors cursor-pointer"
+                >
+                  {tagName}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     );
   };
@@ -4633,39 +4938,93 @@ export default function CadDesigner() {
                       placeholder="Название объединения (необязательно)"
                       className="w-full px-2.5 py-1 text-xs bg-white dark:bg-neutral-900 text-slate-900 dark:text-neutral-100 placeholder:text-slate-400 dark:placeholder:text-neutral-500 border border-amber-200 dark:border-neutral-700 rounded focus:outline-none focus:border-amber-400 dark:focus:border-neutral-500"
                     />
-                    <div className="flex items-center gap-1.5">
-                      <div className="flex-1 flex items-center gap-1.5 px-2 py-1 bg-white dark:bg-neutral-900 border border-sky-200 dark:border-neutral-700 rounded focus-within:border-sky-400 dark:focus-within:border-sky-500">
-                        <Tag className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
-                        <input
-                          type="text"
-                          maxLength={48}
-                          value={batchTagDraft}
-                          onChange={(e) => setBatchTagDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              applyBatchTagToSelected(batchTagDraft);
-                            }
-                          }}
-                          placeholder="Тег для выбранных элементов..."
-                          className="w-full text-xs bg-transparent text-slate-900 dark:text-neutral-100 placeholder:text-slate-400 dark:placeholder:text-neutral-500 focus:outline-none"
-                        />
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <div className="flex-1 flex items-center gap-1.5 px-2 py-1 bg-white dark:bg-neutral-900 border border-sky-200 dark:border-neutral-700 rounded focus-within:border-sky-400 dark:focus-within:border-sky-500">
+                          <Tag className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                          <input
+                            type="text"
+                            maxLength={48}
+                            value={batchTagDraft}
+                            onChange={(e) => setBatchTagDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                applyBatchTagToSelected(batchTagDraft);
+                              }
+                            }}
+                            placeholder="Тег для выбранных элементов..."
+                            className="w-full text-xs bg-transparent text-slate-900 dark:text-neutral-100 placeholder:text-slate-400 dark:placeholder:text-neutral-500 focus:outline-none"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => applyBatchTagToSelected(batchTagDraft)}
+                          className="px-2.5 py-1 text-[11px] font-semibold bg-sky-600 hover:bg-sky-700 text-white rounded transition-colors cursor-pointer shrink-0"
+                        >
+                          Присвоить тег
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyBatchTagToSelected('')}
+                          title="Снять теги с выбранных"
+                          className="px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-neutral-300 hover:bg-slate-200/70 dark:hover:bg-neutral-700 rounded transition-colors cursor-pointer shrink-0"
+                        >
+                          Снять
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => applyBatchTagToSelected(batchTagDraft)}
-                        className="px-2.5 py-1 text-[11px] font-semibold bg-sky-600 hover:bg-sky-700 text-white rounded transition-colors cursor-pointer shrink-0"
-                      >
-                        Присвоить тег
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyBatchTagToSelected('')}
-                        title="Снять теги с выбранных"
-                        className="px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-neutral-300 hover:bg-slate-200/70 dark:hover:bg-neutral-700 rounded transition-colors cursor-pointer shrink-0"
-                      >
-                        Снять
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-[10px] text-slate-500 dark:text-neutral-400 mr-0.5">
+                          По умолчанию:
+                        </span>
+                        {DEFAULT_ELEMENT_TAGS.map((tagName) => {
+                          const isActive = sanitizeTag(batchTagDraft) === tagName;
+                          return (
+                            <button
+                              key={tagName}
+                              type="button"
+                              onClick={() => {
+                                setBatchTagDraft(tagName);
+                                applyBatchTagToSelected(tagName);
+                              }}
+                              className={`px-1.5 py-0.5 text-[10px] font-medium rounded border transition-colors cursor-pointer ${
+                                isActive
+                                  ? 'bg-sky-600 text-white border-sky-600'
+                                  : 'border-sky-200 dark:border-sky-800 bg-white dark:bg-neutral-900 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60'
+                              }`}
+                            >
+                              {tagName}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {usedTagsInDrawing.some(
+                        (t) => !(DEFAULT_ELEMENT_TAGS as readonly string[]).includes(t)
+                      ) && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[10px] text-slate-500 dark:text-neutral-400 mr-0.5">
+                            Теги чертежа:
+                          </span>
+                          {usedTagsInDrawing
+                            .filter(
+                              (t) =>
+                                !(DEFAULT_ELEMENT_TAGS as readonly string[]).includes(t)
+                            )
+                            .map((tagName) => (
+                              <button
+                                key={tagName}
+                                type="button"
+                                onClick={() => {
+                                  setBatchTagDraft(tagName);
+                                  applyBatchTagToSelected(tagName);
+                                }}
+                                className="px-1.5 py-0.5 text-[10px] font-medium rounded border border-sky-200 dark:border-sky-800 bg-white dark:bg-neutral-900 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors cursor-pointer"
+                              >
+                                {tagName}
+                              </button>
+                            ))}
+                        </div>
+                      )}
                     </div>
                     {!canGroupSelected && (
                       <p className="text-[11px] text-amber-800 dark:text-amber-300">
@@ -5095,6 +5454,17 @@ export default function CadDesigner() {
                         </text>
                       </g>
                     )}
+                    {cursorScreen && (
+                      <line
+                        x1={cursorScreen.x}
+                        y1={0}
+                        x2={cursorScreen.x}
+                        y2={32}
+                        stroke="#0EA5E9"
+                        strokeWidth={1.25}
+                        strokeOpacity={0.85}
+                      />
+                    )}
                   </svg>
 
                   {/* Selected Element Width Readout */}
@@ -5262,6 +5632,17 @@ export default function CadDesigner() {
                         </text>
                       </g>
                     )}
+                    {cursorScreen && (
+                      <line
+                        x1={0}
+                        y1={cursorScreen.y}
+                        x2={84}
+                        y2={cursorScreen.y}
+                        stroke="#0EA5E9"
+                        strokeWidth={1.25}
+                        strokeOpacity={0.85}
+                      />
+                    )}
                   </svg>
 
                   {/* Selected Element Height Readout */}
@@ -5293,16 +5674,14 @@ export default function CadDesigner() {
             {/* SVG Drawing Canvas */}
             <div
               onPointerMove={(e) => {
-                const svgEl = svgRef.current;
-                if (!svgEl) return;
-                const rect = svgEl.getBoundingClientRect();
-                lastCanvasMouseRef.current = {
-                  x: e.clientX - rect.left,
-                  y: e.clientY - rect.top,
-                };
+                const pt = clientToSvgCoords(e.clientX, e.clientY);
+                if (!pt) return;
+                lastCanvasMouseRef.current = { x: pt.screenX, y: pt.screenY };
               }}
               onPointerLeave={() => {
                 lastCanvasMouseRef.current = null;
+                setCursorScreen(null);
+                setCursorWorld(null);
               }}
               className={`relative flex-1 min-w-0 min-h-0 overflow-hidden ${
                 isDarkCanvas ? 'bg-neutral-950' : 'bg-slate-50'
@@ -5310,30 +5689,38 @@ export default function CadDesigner() {
             >
               <svg
                 ref={svgRef}
-              onWheel={handleWheel}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerLeave={handlePointerUp}
-              onClick={() => {
-                if (!didPanDragRef.current) {
-                  const prevActiveId =
-                    selectedId ??
-                    (selectedGroupIds.length > 0
-                      ? selectedGroupIds[selectedGroupIds.length - 1]
-                      : null);
-                  if (prevActiveId) {
-                    setLastSelectedElementId(prevActiveId);
+                onWheel={handleWheel}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
                   }
-                  setSelectedId(null);
-                  setSelectionAnchorId(null);
-                  setSelectedGroupIds([]);
-                  setSelectionMode('simple');
-                  setActiveCanvasTag(null);
-                }
-              }}
-              className={`w-full h-full ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}
-            >
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                  }
+                }}
+                onContextMenu={(e) => {
+                  if (marqueeState) {
+                    e.preventDefault();
+                    setMarqueeState(null);
+                  }
+                }}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerLeave={() => {
+                  setCursorScreen(null);
+                  setCursorWorld(null);
+                }}
+                className={`w-full h-full select-none ${
+                  isPanning
+                    ? 'cursor-grabbing'
+                    : marqueeState || canvasTool === 'marquee'
+                      ? 'cursor-crosshair'
+                      : 'cursor-default'
+                }`}
+              >
               <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
                 {/* Nuanced Monochrome Chessboard Pattern (1 part or 1 module) */}
                 {showChessboard && chessboardConfig.cellPx >= 2 && (
@@ -5596,6 +5983,12 @@ export default function CadDesigner() {
                       stroke={region.color}
                       strokeWidth={(isActive ? 1.8 : isHovered ? 1.2 : 0.75) / zoom}
                       strokeOpacity={strokeOpacity}
+                      style={{
+                        pointerEvents:
+                          marqueeState || canvasTool === 'marquee'
+                            ? 'none'
+                            : undefined,
+                      }}
                       className="cursor-pointer transition-[fill-opacity,stroke-opacity] duration-100"
                       onMouseEnter={() => setHoveredSurfaceTag(region.tag)}
                       onMouseLeave={() =>
@@ -5603,9 +5996,24 @@ export default function CadDesigner() {
                           curr === region.tag ? null : curr
                         )
                       }
+                      onPointerDown={(e) => {
+                        if (
+                          e.button === 0 &&
+                          !marqueeState &&
+                          canvasTool === 'cursor'
+                        ) {
+                          e.stopPropagation();
+                        }
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (didPanDragRef.current) return;
+                        if (
+                          didPanDragRef.current ||
+                          marqueeState ||
+                          canvasTool === 'marquee'
+                        ) {
+                          return;
+                        }
                         setActiveCanvasTag((curr) =>
                           curr === region.tag ? null : region.tag
                         );
@@ -5660,11 +6068,29 @@ export default function CadDesigner() {
                             }
                             strokeLinecap="round"
                             strokeLinejoin="round"
+                            style={{
+                              pointerEvents:
+                                marqueeState || canvasTool === 'marquee'
+                                  ? 'none'
+                                  : undefined,
+                            }}
                             className="cursor-pointer"
                             onMouseEnter={() => setHoveredId(leaf.instanceId)}
                             onMouseLeave={() => setHoveredId(null)}
+                            onPointerDown={(e) => {
+                              if (
+                                e.button === 0 &&
+                                !marqueeState &&
+                                canvasTool === 'cursor'
+                              ) {
+                                e.stopPropagation();
+                              }
+                            }}
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (marqueeState || canvasTool === 'marquee') {
+                                return;
+                              }
                               handleElementClick(leaf.instanceId, {
                                 ctrlOrMeta: e.ctrlKey || e.metaKey,
                                 shiftKey: e.shiftKey,
@@ -5682,7 +6108,15 @@ export default function CadDesigner() {
                         const isStep = leaf.isHorizontalStep;
                         const isLast = idx === leaves.length - 1;
                         return (
-                          <g key={`node-${leaf.instanceId}`}>
+                          <g
+                            key={`node-${leaf.instanceId}`}
+                            style={{
+                              pointerEvents:
+                                marqueeState || canvasTool === 'marquee'
+                                  ? 'none'
+                                  : undefined,
+                            }}
+                          >
                             {idx === 0 && (
                               <circle
                                 cx={leaf.start.x}
@@ -5946,6 +6380,94 @@ export default function CadDesigner() {
                         );
                       })()}
                     </>
+                  );
+                })()}
+                {/* Marching-ants Marquee Selection Box ("Бегущая рамка") */}
+                {marqueeState && (() => {
+                  const rect = normalizeMarqueeRect(
+                    marqueeState.anchorSvg,
+                    marqueeState.currentSvg
+                  );
+                  const w = rect.maxX - rect.minX;
+                  const h = rect.maxY - rect.minY;
+                  const previewCount =
+                    w * zoom >= 4 || h * zoom >= 4
+                      ? selectElementsInMarquee({
+                          compiledItems: compiled.items,
+                          elements,
+                          rectSvg: rect,
+                          toleranceMm: Math.min(0.05, 1 / Math.max(zoom, 0.01)),
+                        }).length
+                      : 0;
+                  const dash = 6 / zoom;
+                  const gap = 4 / zoom;
+                  return (
+                    <g style={{ pointerEvents: 'none' }}>
+                      <rect
+                        x={rect.minX}
+                        y={rect.minY}
+                        width={w}
+                        height={h}
+                        fill={
+                          isDarkCanvas
+                            ? 'rgba(56, 189, 248, 0.12)'
+                            : 'rgba(2, 132, 199, 0.10)'
+                        }
+                        stroke={isDarkCanvas ? 'rgba(15, 23, 42, 0.65)' : 'rgba(255, 255, 255, 0.85)'}
+                        strokeWidth={1.6 / zoom}
+                      />
+                      <rect
+                        x={rect.minX}
+                        y={rect.minY}
+                        width={w}
+                        height={h}
+                        fill="none"
+                        stroke={isDarkCanvas ? '#38BDF8' : '#0284C7'}
+                        strokeWidth={1.5 / zoom}
+                        strokeDasharray={`${dash} ${gap}`}
+                      >
+                        <animate
+                          attributeName="stroke-dashoffset"
+                          from="0"
+                          to={String(-(dash + gap))}
+                          dur="0.45s"
+                          repeatCount="indefinite"
+                        />
+                      </rect>
+                      <circle
+                        cx={marqueeState.anchorSvg.x}
+                        cy={marqueeState.anchorSvg.y}
+                        r={3.5 / zoom}
+                        fill={isDarkCanvas ? '#38BDF8' : '#0284C7'}
+                        stroke={isDarkCanvas ? '#0A0A0A' : '#FFFFFF'}
+                        strokeWidth={1 / zoom}
+                      />
+                      {(w * zoom >= 16 || h * zoom >= 16) && (
+                        <g>
+                          <rect
+                            x={marqueeState.currentSvg.x + 8 / zoom}
+                            y={marqueeState.currentSvg.y + 8 / zoom}
+                            width={68 / zoom}
+                            height={20 / zoom}
+                            rx={4 / zoom}
+                            fill={isDarkCanvas ? 'rgba(10,10,10,0.9)' : 'rgba(255,255,255,0.95)'}
+                            stroke={isDarkCanvas ? '#38BDF8' : '#0284C7'}
+                            strokeWidth={1 / zoom}
+                          />
+                          <text
+                            x={marqueeState.currentSvg.x + 42 / zoom}
+                            y={marqueeState.currentSvg.y + 21.5 / zoom}
+                            textAnchor="middle"
+                            fill={isDarkCanvas ? '#7DD3FC' : '#0369A1'}
+                            fontSize={11 / zoom}
+                            fontFamily="monospace"
+                            fontWeight={600}
+                          >
+                            {previewCount} эл.
+                          </text>
+                        </g>
+                      )}
+                    </g>
                   );
                 })()}
               </g>
@@ -6594,13 +7116,74 @@ export default function CadDesigner() {
                   {hoveredJunction.label}
                 </div>
               )}
+              {marqueeState?.phase === 'awaiting_second_click' && (
+                <div
+                  className={`px-2.5 py-1 rounded text-[11px] font-medium border ${
+                    isDarkCanvas
+                      ? 'bg-sky-950/90 text-sky-200 border-sky-700/80'
+                      : 'bg-sky-50/95 text-sky-900 border-sky-300 shadow-xs'
+                  }`}
+                >
+                  Бегущая рамка: щёлкните второй угол (Esc — отмена)
+                </div>
+              )}
             </div>
 
-            {/* Canvas Grid Settings ("Настройки") Button & Popover */}
-            <div
-              ref={canvasSettingsRef}
-              className="absolute top-3 right-3 z-20 flex flex-col items-end"
-            >
+            {/* Top-Right Canvas Tools & Grid Settings ("Курсор" / "Бегущая рамка" + "Настройки") */}
+            <div className="absolute top-3 right-3 z-20 flex items-start gap-1.5">
+              <div
+                ref={canvasToolsRef}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                className={`flex items-center p-0.5 rounded-md border ${
+                  isDarkCanvas
+                    ? 'bg-neutral-900/95 border-neutral-700 text-neutral-200'
+                    : 'bg-white/95 border-slate-200 text-slate-700'
+                }`}
+              >
+                <button
+                  type="button"
+                  title="Режим курсора (выделение элементов, панорамирование — зажать колёсико мыши)"
+                  onClick={() => {
+                    setCanvasTool('cursor');
+                    setMarqueeState(null);
+                  }}
+                  className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    canvasTool === 'cursor'
+                      ? isDarkCanvas
+                        ? 'bg-neutral-700 text-neutral-50'
+                        : 'bg-slate-900 text-white'
+                      : isDarkCanvas
+                        ? 'text-neutral-300 hover:bg-neutral-800'
+                        : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <MousePointer className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Курсор</span>
+                </button>
+                <button
+                  type="button"
+                  title="Бегущая рамка: щёлкните первый угол, сдвиньте курсор по диагонали и щёлкните второй угол"
+                  onClick={() => {
+                    setCanvasTool((prev) =>
+                      prev === 'marquee' ? 'cursor' : 'marquee'
+                    );
+                    setMarqueeState(null);
+                  }}
+                  className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    canvasTool === 'marquee' || marqueeState !== null
+                      ? 'bg-sky-600 text-white'
+                      : isDarkCanvas
+                        ? 'text-neutral-300 hover:bg-neutral-800'
+                        : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <SquareDashedMousePointer className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Рамка</span>
+                </button>
+              </div>
+
+              <div ref={canvasSettingsRef} className="flex flex-col items-end">
               <button
                 type="button"
                 onClick={(e) => {
@@ -6940,6 +7523,7 @@ export default function CadDesigner() {
                   </div>
                 </div>
               )}
+              </div>
             </div>
 
             {/* Bottom-Left Canvas Controls: Last Selected Element Editor (Fullscreen) + Undo / Redo */}
@@ -7187,6 +7771,12 @@ export default function CadDesigner() {
             </div>
 
             <div className="flex items-center gap-3 font-mono tabular-nums text-[10px] text-slate-500 dark:text-neutral-400 shrink-0">
+              {cursorWorld && (
+                <span>
+                  Курсор: {formatNum(cursorWorld.x / partMm)}п ({formatNum(cursorWorld.x)}мм),{' '}
+                  {formatNum(cursorWorld.y / partMm)}п ({formatNum(cursorWorld.y)}мм)
+                </span>
+              )}
               <span>Элементов: {countLeafElements(elements)}</span>
               <span>
                 ∑ΔY: {formatNum(totalHeightParts)} п. ({formatNum(compiled.totalHeight)} мм)

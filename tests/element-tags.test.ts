@@ -8,7 +8,11 @@ import {
   serializeElementsToPartsJson,
   serializeGroupForLibrary,
 } from '../lib/element-tree';
-import { sanitizeTag, validatePartsDatasetInput } from '../lib/parts-library';
+import {
+  DEFAULT_ELEMENT_TAGS,
+  sanitizeTag,
+  validatePartsDatasetInput,
+} from '../lib/parts-library';
 
 test('Tags: collectUsedTags, filtering, cloning, and JSON round-trip preserve element and group tags', () => {
   const leafWithTag: ConstructorElement = {
@@ -58,4 +62,24 @@ test('Tags: collectUsedTags, filtering, cloning, and JSON round-trip preserve el
   const groupSaved = serializeGroupForLibrary(group, {});
   assert.equal(groupSaved.entries[groupSaved.rootKey]?.tag, 'база');
   assert.equal(sanitizeTag('   '), undefined);
+});
+
+test('Tags: DEFAULT_ELEMENT_TAGS exposes the 12 default architectural tags intact', () => {
+  assert.deepEqual(DEFAULT_ELEMENT_TAGS, [
+    'Антаблемент',
+    'Архитрав',
+    'Фриз',
+    'Карниз',
+    'Колонна',
+    'Фуст',
+    'База колонны',
+    'Капитель',
+    'Пьедестал',
+    'Стул пьедестала',
+    'Карниз пьедестала',
+    'База пьедестала',
+  ]);
+  for (const tag of DEFAULT_ELEMENT_TAGS) {
+    assert.equal(sanitizeTag(tag), tag);
+  }
 });

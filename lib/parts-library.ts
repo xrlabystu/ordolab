@@ -59,6 +59,21 @@ export function sanitizeTag(raw: unknown): string | undefined {
   return trimmed || undefined;
 }
 
+export const DEFAULT_ELEMENT_TAGS = [
+  'Антаблемент',
+  'Архитрав',
+  'Фриз',
+  'Карниз',
+  'Колонна',
+  'Фуст',
+  'База колонны',
+  'Капитель',
+  'Пьедестал',
+  'Стул пьедестала',
+  'Карниз пьедестала',
+  'База пьедестала',
+] as const;
+
 export type PartsDataset = Record<string, LibraryNode>;
 
 const PRINTED_FIELD_KEYS = [

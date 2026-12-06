@@ -50,6 +50,7 @@ export interface CompiledProfileResult {
   minX: number;
   startPoint: Point2D;
   endPoint: Point2D;
+  anchorPoint: Point2D;
 }
 
 export interface ConstructorElement {
@@ -583,33 +584,89 @@ export class DXFBuilder {
       partMm: number;
       startXParts: number;
       close: boolean;
+      anchor?: { elementId: string; edge: 'start' | 'end' } | null;
     }
   ): CompiledProfileResult {
     const partMm = Math.max(0.01, options.partMm || 10);
     const startX = (options.startXParts || 0) * partMm;
-    const shape = new Shape(startX, 0);
     const rootScope = { part: partMm };
 
-    const allPrimitives: GeometryPrimitive[] = [];
-    let maxX = startX;
-    let minX = startX;
+    const findAnchorItem = (
+      list: readonly CompiledItemResult[],
+      targetId: string
+    ): CompiledItemResult | null => {
+      for (const item of list) {
+        if (item.instanceId === targetId) return item;
+        if (item.children) {
+          const found = findAnchorItem(item.children, targetId);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
 
-    const compileList = (list: ConstructorElement[]): CompiledItemResult[] => {
-      const compiledList: CompiledItemResult[] = [];
-      for (const el of list) {
-        const startPt = { ...shape.lastCoords };
+    const runCompilePass = (originX: number, originY: number) => {
+      const shape = new Shape(originX, originY);
+      const allPrimitives: GeometryPrimitive[] = [];
+      let maxX = originX;
+      let minX = originX;
 
-        if (el.isGroup && Array.isArray(el.children)) {
+      const compileList = (list: ConstructorElement[]): CompiledItemResult[] => {
+        const compiledList: CompiledItemResult[] = [];
+        for (const el of list) {
+          const startPt = { ...shape.lastCoords };
+
+          if (el.isGroup && Array.isArray(el.children)) {
+            const prevCount = shape.primitives.length;
+            const compiledChildren = compileList(el.children);
+            const endPt = { ...shape.lastCoords };
+            const added = shape.primitives.slice(prevCount);
+            const deltaX = endPt.x - startPt.x;
+            const deltaY = startPt.y - endPt.y;
+
+            compiledList.push({
+              instanceId: el.id,
+              name: el.label || el.name,
+              start: startPt,
+              end: endPt,
+              deltaX,
+              deltaY,
+              isHorizontalStep: Math.abs(deltaY) < 1e-6 && Math.abs(deltaX) > 1e-6,
+              svgPath: added.map((p) => p.svgPath).join(' '),
+              primitives: added,
+              isGroup: true,
+              groupLevel: el.groupLevel ?? 1,
+              children: compiledChildren,
+            });
+            continue;
+          }
+
           const prevCount = shape.primitives.length;
-          const compiledChildren = compileList(el.children);
+          this.runNode(shape, el.name, el.args, rootScope, 0);
           const endPt = { ...shape.lastCoords };
           const added = shape.primitives.slice(prevCount);
+          allPrimitives.push(...added);
+
+          for (const p of added) {
+            maxX = Math.max(maxX, p.start.x, p.end.x);
+            minX = Math.min(minX, p.start.x, p.end.x);
+            if (p.points) {
+              for (const pt of p.points) {
+                maxX = Math.max(maxX, pt.x);
+                minX = Math.min(minX, pt.x);
+              }
+            }
+            if (p.center && p.radius) {
+              maxX = Math.max(maxX, p.start.x, p.end.x);
+            }
+          }
+
           const deltaX = endPt.x - startPt.x;
-          const deltaY = startPt.y - endPt.y;
+          const deltaY = startPt.y - endPt.y; // Positive downward height
 
           compiledList.push({
             instanceId: el.id,
-            name: el.label || el.name,
+            name: el.name,
             start: startPt,
             end: endPt,
             deltaX,
@@ -617,68 +674,70 @@ export class DXFBuilder {
             isHorizontalStep: Math.abs(deltaY) < 1e-6 && Math.abs(deltaX) > 1e-6,
             svgPath: added.map((p) => p.svgPath).join(' '),
             primitives: added,
-            isGroup: true,
-            groupLevel: el.groupLevel ?? 1,
-            children: compiledChildren,
           });
-          continue;
         }
+        return compiledList;
+      };
 
-        const prevCount = shape.primitives.length;
-        this.runNode(shape, el.name, el.args, rootScope, 0);
-        const endPt = { ...shape.lastCoords };
-        const added = shape.primitives.slice(prevCount);
-        allPrimitives.push(...added);
-
-        for (const p of added) {
-          maxX = Math.max(maxX, p.start.x, p.end.x);
-          minX = Math.min(minX, p.start.x, p.end.x);
-          if (p.points) {
-            for (const pt of p.points) {
-              maxX = Math.max(maxX, pt.x);
-              minX = Math.min(minX, pt.x);
-            }
-          }
-          if (p.center && p.radius) {
-            maxX = Math.max(maxX, p.start.x, p.end.x);
-          }
-        }
-
-        const deltaX = endPt.x - startPt.x;
-        const deltaY = startPt.y - endPt.y; // Positive downward height
-
-        compiledList.push({
-          instanceId: el.id,
-          name: el.name,
-          start: startPt,
-          end: endPt,
-          deltaX,
-          deltaY,
-          isHorizontalStep: Math.abs(deltaY) < 1e-6 && Math.abs(deltaX) > 1e-6,
-          svgPath: added.map((p) => p.svgPath).join(' '),
-          primitives: added,
-        });
-      }
-      return compiledList;
+      const items = compileList(elements);
+      return { shape, items, allPrimitives, maxX, minX };
     };
 
-    const items = compileList(elements);
+    let originX = startX;
+    let originY = 0;
 
-    const startPoint = { x: startX, y: 0 };
-    const endPoint = { ...shape.lastCoords };
-    const totalHeight = -endPoint.y;
+    const normZero = (v: number): number => (Object.is(v, -0) ? 0 : v);
+    const normPt = (pt: Point2D): Point2D => ({
+      x: normZero(pt.x),
+      y: normZero(pt.y),
+    });
+
+    if (options.anchor && elements.length > 0) {
+      const probe = runCompilePass(0, 0);
+      const anchorNode = findAnchorItem(probe.items, options.anchor.elementId);
+      if (anchorNode) {
+        const rawAnchor =
+          options.anchor.edge === 'end' ? anchorNode.end : anchorNode.start;
+        originX = normZero(startX - rawAnchor.x);
+        originY = normZero(-rawAnchor.y);
+      }
+    }
+
+    const { shape, items, allPrimitives, maxX, minX } = runCompilePass(
+      originX,
+      originY
+    );
+
+    const startPoint =
+      items.length > 0 ? normPt(items[0].start) : normPt({ x: startX, y: 0 });
+    const endPoint = normPt(shape.lastCoords);
+    const totalHeight = startPoint.y - endPoint.y;
+
+    let anchorPoint = { ...startPoint };
+    if (options.anchor && items.length > 0) {
+      const anchorNode = findAnchorItem(items, options.anchor.elementId);
+      if (anchorNode) {
+        anchorPoint =
+          options.anchor.edge === 'end'
+            ? normPt(anchorNode.end)
+            : normPt(anchorNode.start);
+      }
+    }
 
     const axisLine = {
-      start: { x: 0, y: 0 },
-      end: { x: 0, y: endPoint.y },
+      start: { x: 0, y: Math.max(0, startPoint.y) },
+      end: { x: 0, y: Math.min(0, endPoint.y) },
     };
 
     const closingLines: { start: Point2D; end: Point2D }[] = [];
     let closedSegmentsSvgPath = '';
     if (options.close && elements.length > 0) {
       const l1 = { start: endPoint, end: { x: 0, y: endPoint.y } };
-      const l2 = { start: { x: 0, y: endPoint.y }, end: { x: 0, y: 0 } };
-      const l3 = { start: { x: 0, y: 0 }, end: startPoint };
+      const l2 = {
+        start: { x: 0, y: endPoint.y },
+        end: { x: 0, y: startPoint.y },
+      };
+      const l3 = { start: { x: 0, y: startPoint.y }, end: startPoint };
       closingLines.push(l1, l2, l3);
       closedSegmentsSvgPath = closingLines
         .map(
@@ -699,6 +758,7 @@ export class DXFBuilder {
       minX,
       startPoint,
       endPoint,
+      anchorPoint,
     };
   }
 
@@ -708,6 +768,7 @@ export class DXFBuilder {
       partMm: number;
       startXParts: number;
       close: boolean;
+      anchor?: { elementId: string; edge: 'start' | 'end' } | null;
     }
   ): string {
     const compiled = this.compileProfile(elements, options);

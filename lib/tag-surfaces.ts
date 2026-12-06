@@ -302,3 +302,37 @@ export function findTagSurfacesAtPoint(
 
   return hits;
 }
+
+export function getTagSurfaceBoundsSvg(
+  regions: readonly TagSurfaceRegion[],
+  tag: string | null | undefined
+): { minX: number; maxX: number; minY: number; maxY: number } | null {
+  if (!tag) return null;
+  const cleaned = sanitizeTag(tag);
+  if (!cleaned) return null;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  const normZero = (v: number) => (Object.is(v, -0) ? 0 : v);
+
+  for (const region of regions) {
+    if (region.tag !== cleaned) continue;
+    for (const pt of region.polygonSvg) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+  }
+
+  if (!Number.isFinite(minX)) return null;
+  return {
+    minX: normZero(minX),
+    maxX: normZero(maxX),
+    minY: normZero(minY),
+    maxY: normZero(maxY),
+  };
+}

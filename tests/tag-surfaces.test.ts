@@ -6,6 +6,7 @@ import {
   buildTagColorMap,
   buildTagSurfaceRegions,
   findTagSurfacesAtPoint,
+  getTagSurfaceBoundsSvg,
   stripLeadingMoveTo,
 } from '../lib/tag-surfaces';
 
@@ -208,5 +209,47 @@ describe('tag surfaces geometry', () => {
     const map = buildTagColorMap(tags);
     const uniqueColors = new Set(Array.from(map.values()));
     assert.equal(uniqueColors.size, tags.length);
+  });
+
+  it('computes overall SVG bounds for selected colored tag surfaces including curved overhangs', () => {
+    const elements: ConstructorElement[] = [
+      {
+        id: 'top-pad',
+        name: 'polochka',
+        args: { length: ['part', '*', 2] },
+      },
+      {
+        id: 'torus',
+        name: 'val',
+        args: { height: ['part', '*', 2] },
+        tag: 'База',
+      },
+      {
+        id: 'plinth',
+        name: 'polochka',
+        args: { length: ['part', '*', 3] },
+        tag: 'База',
+      },
+    ];
+
+    const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+    const compiled = builder.compileProfile(elements, {
+      partMm: 10,
+      startXParts: 10,
+      close: false,
+      anchor: { elementId: 'torus', edge: 'start' },
+    });
+
+    const regions = buildTagSurfaceRegions(compiled.items, elements, ['База']);
+    const bounds = getTagSurfaceBoundsSvg(regions, 'База');
+    assert.ok(bounds);
+    // Bounded by column axis X=0 on the left, torus bulges out by radius 10mm -> maxX = 110
+    assert.equal(bounds.minX, 0);
+    assert.ok(Math.abs(bounds.maxX - 110) < 0.05);
+    // Anchor is at start of torus (CAD Y=0 => SVG Y=0), torus height = 20mm, plinth height = 30mm -> maxY = 50
+    assert.equal(bounds.minY, 0);
+    assert.equal(bounds.maxY, 50);
+
+    assert.equal(getTagSurfaceBoundsSvg(regions, 'Несуществующий'), null);
   });
 });

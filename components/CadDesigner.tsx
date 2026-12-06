@@ -12,6 +12,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  Crosshair,
   Download,
   Expand,
   FileArchive,
@@ -63,6 +64,7 @@ import {
   buildTagColorMap,
   buildTagSurfaceRegions,
   findTagSurfacesAtPoint,
+  getTagSurfaceBoundsSvg,
   type TagSurfaceRegion,
 } from '@/lib/tag-surfaces';
 import {
@@ -142,6 +144,13 @@ import {
   mergeConstructionMethods,
 } from '@/lib/primitive-methods';
 import { resolveElementConstructionGeometry } from '@/lib/element-construction';
+import {
+  getDefaultAnchorRef,
+  resolveAnchorAfterRemoval,
+  resolveAnchorRefForElements,
+  resolveAnchorStop,
+  stepAnchorStop,
+} from '@/lib/anchor-point';
 import UiThemeToggle from '@/components/UiThemeToggle';
 
 const MAX_HISTORY_STEPS = 100;
@@ -516,8 +525,15 @@ export default function CadDesigner() {
     methodSourceOverrides,
   } = useCadSession();
 
-  const { elements, profileName, partMm, moduleParts, startXParts, closeContour } =
-    history.present;
+  const {
+    elements,
+    profileName,
+    partMm,
+    moduleParts,
+    startXParts,
+    closeContour,
+    anchorPoint,
+  } = history.present;
   const startXSplit = splitPartsToModulesAndParts(startXParts, moduleParts);
 
   const commitDrawingChange = useCallback(
@@ -653,6 +669,7 @@ export default function CadDesigner() {
   const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
   const [activeCanvasTag, setActiveCanvasTag] = useState<string | null>(null);
   const [hoveredSurfaceTag, setHoveredSurfaceTag] = useState<string | null>(null);
+  const [isAnchorSelected, setIsAnchorSelected] = useState<boolean>(false);
   const [tagPickerMenu, setTagPickerMenu] = useState<{
     left: number;
     top: number;
@@ -716,6 +733,11 @@ export default function CadDesigner() {
     pages: '',
   });
 
+  const resolvedAnchorRef = useMemo(
+    () => resolveAnchorRefForElements(elements, anchorPoint),
+    [elements, anchorPoint]
+  );
+
   // Compile geometry reactively
   const compiled = useMemo(() => {
     const builder = new DXFBuilder(dataset);
@@ -723,12 +745,26 @@ export default function CadDesigner() {
       partMm,
       startXParts,
       close: closeContour,
+      anchor: resolvedAnchorRef,
     });
-  }, [dataset, elements, partMm, startXParts, closeContour]);
+  }, [dataset, elements, partMm, startXParts, closeContour, resolvedAnchorRef]);
+
+  const resolvedAnchorStop = useMemo(
+    () => resolveAnchorStop(compiled.items, resolvedAnchorRef),
+    [compiled.items, resolvedAnchorRef]
+  );
 
   const tagSurfaceRegions = useMemo(
     () => buildTagSurfaceRegions(compiled.items, elements, usedTagsInDrawing),
     [compiled.items, elements, usedTagsInDrawing]
+  );
+
+  const activeTagSurfaceBounds = useMemo(
+    () =>
+      activeStatusTag
+        ? getTagSurfaceBoundsSvg(tagSurfaceRegions, activeStatusTag)
+        : null,
+    [activeStatusTag, tagSurfaceRegions]
   );
 
   const pendingCenterElementIdRef = useRef<string | null>(null);
@@ -919,12 +955,10 @@ export default function CadDesigner() {
       compiled.maxX,
       allBounds ? allBounds.maxX : 0
     );
-    const minY = Math.min(0, allBounds ? allBounds.minY : 0); // SVG y = -cadY
-    const maxY = Math.max(
-      partMm * 10,
-      compiled.totalHeight,
-      allBounds ? allBounds.maxY : 0
-    );
+    const minY = allBounds ? Math.min(0, allBounds.minY) : 0; // SVG y = -cadY
+    const maxY = allBounds
+      ? Math.max(0, allBounds.maxY, allBounds.minY + partMm * 10)
+      : partMm * 10;
 
     const contentW = Math.max(10, maxX - minX);
     const contentH = Math.max(10, maxY - minY);
@@ -958,7 +992,6 @@ export default function CadDesigner() {
     compiled.items,
     compiled.maxX,
     compiled.minX,
-    compiled.totalHeight,
     measureHudObstacles,
     partMm,
     setPan,
@@ -1003,6 +1036,7 @@ export default function CadDesigner() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         e.key === 'Escape' &&
+        !isAnchorSelected &&
         !tagPickerMenu &&
         !marqueeState &&
         canvasTool !== 'marquee' &&
@@ -1026,6 +1060,7 @@ export default function CadDesigner() {
     exportJsonModalOpen,
     fitToScreen,
     importModalOpen,
+    isAnchorSelected,
     isCanvasFullscreen,
     loupeState,
     marqueeState,
@@ -1175,11 +1210,25 @@ export default function CadDesigner() {
     const next: ConstructorElement = { id: makeId(), name, args };
     setHasInitialFit(true);
     pendingCenterElementIdRef.current = next.id;
-    commitDrawingChange((curr) => ({
-      ...curr,
-      startXParts: nextStartXParts,
-      elements: insertElementInTree(curr.elements, next, insertPosition, selectedId),
-    }));
+    commitDrawingChange((curr) => {
+      const pinnedAnchor = resolveAnchorRefForElements(
+        curr.elements,
+        curr.anchorPoint
+      );
+      const nextElements = insertElementInTree(
+        curr.elements,
+        next,
+        insertPosition,
+        selectedId
+      );
+      return {
+        ...curr,
+        startXParts: nextStartXParts,
+        elements: nextElements,
+        anchorPoint: pinnedAnchor ?? getDefaultAnchorRef(nextElements),
+      };
+    });
+    setIsAnchorSelected(false);
     setSelectedId(next.id);
     rememberSelectedId(next.id);
     setSelectionAnchorId(next.id);
@@ -1224,10 +1273,24 @@ export default function CadDesigner() {
     };
     setHasInitialFit(true);
     pendingCenterElementIdRef.current = next.id;
-    commitDrawingChange((curr) => ({
-      ...curr,
-      elements: insertElementInTree(curr.elements, next, insertPosition, selectedId),
-    }));
+    commitDrawingChange((curr) => {
+      const pinnedAnchor = resolveAnchorRefForElements(
+        curr.elements,
+        curr.anchorPoint
+      );
+      const nextElements = insertElementInTree(
+        curr.elements,
+        next,
+        insertPosition,
+        selectedId
+      );
+      return {
+        ...curr,
+        elements: nextElements,
+        anchorPoint: pinnedAnchor ?? getDefaultAnchorRef(nextElements),
+      };
+    });
+    setIsAnchorSelected(false);
     setSelectedId(next.id);
     rememberSelectedId(next.id);
     setSelectionAnchorId(next.id);
@@ -1303,6 +1366,11 @@ export default function CadDesigner() {
       return {
         ...curr,
         elements: nextElements,
+        anchorPoint: resolveAnchorAfterRemoval(
+          curr.elements,
+          nextElements,
+          curr.anchorPoint
+        ),
         profileName:
           nextElements.length === 0 &&
           curr.profileName === PRESET_TUSCAN_PEDESTAL.name
@@ -1313,6 +1381,7 @@ export default function CadDesigner() {
     setSelectedGroupIds((prev) => prev.filter((item) => item !== id));
     if (selectedId === id) setSelectedId(null);
     if (selectionAnchorId === id) setSelectionAnchorId(null);
+    setIsAnchorSelected(false);
   };
 
   const activeSelectionIds = useMemo(() => {
@@ -1324,6 +1393,40 @@ export default function CadDesigner() {
           : [];
     return raw.filter((id) => Boolean(findElementById(elements, id)));
   }, [elements, selectedGroupIds, selectedId]);
+
+  const selectAnchorPoint = useCallback(() => {
+    if (elements.length === 0) return;
+    setSelectedId(null);
+    setSelectionAnchorId(null);
+    setSelectedGroupIds([]);
+    setSelectionMode('simple');
+    setActiveCanvasTag(null);
+    setTagPickerMenu(null);
+    setIsAnchorSelected(true);
+  }, [elements.length, setSelectedGroupIds, setSelectedId, setSelectionAnchorId]);
+
+  const moveAnchorPoint = useCallback(
+    (delta: -1 | 1) => {
+      const nextStop = stepAnchorStop(compiled.items, resolvedAnchorRef, delta);
+      if (!nextStop) return;
+      commitDrawingChange(
+        (curr) => ({
+          ...curr,
+          startXParts: Number((nextStop.point.x / curr.partMm).toFixed(4)),
+          anchorPoint: {
+            elementId: nextStop.elementId,
+            edge: nextStop.edge,
+          },
+        }),
+        'anchorMove'
+      );
+      setPan((prev) => ({
+        x: prev.x,
+        y: prev.y - nextStop.point.y * zoom,
+      }));
+    },
+    [commitDrawingChange, compiled.items, resolvedAnchorRef, setPan, zoom]
+  );
 
   const fitSelectedOrAllToScreen = useCallback(() => {
     setTagPickerMenu(null);
@@ -1372,6 +1475,7 @@ export default function CadDesigner() {
       };
     });
     sanitizeSelectionForElements(previous.elements);
+    setIsAnchorSelected(false);
   }, [history.past, sanitizeSelectionForElements, setHistory]);
 
   const handleRedo = useCallback(() => {
@@ -1388,6 +1492,7 @@ export default function CadDesigner() {
       };
     });
     sanitizeSelectionForElements(next.elements);
+    setIsAnchorSelected(false);
   }, [history.future, sanitizeSelectionForElements, setHistory]);
 
   const removeSelectedElements = useCallback(() => {
@@ -1398,6 +1503,11 @@ export default function CadDesigner() {
       return {
         ...curr,
         elements: nextElements,
+        anchorPoint: resolveAnchorAfterRemoval(
+          curr.elements,
+          nextElements,
+          curr.anchorPoint
+        ),
         profileName:
           nextElements.length === 0 &&
           curr.profileName === PRESET_TUSCAN_PEDESTAL.name
@@ -1407,6 +1517,7 @@ export default function CadDesigner() {
     });
     setSelectedGroupIds([]);
     setSelectionMode('simple');
+    setIsAnchorSelected(false);
     if (selectedId && removeSet.has(selectedId)) {
       setSelectedId(null);
     }
@@ -1461,6 +1572,7 @@ export default function CadDesigner() {
       rememberSelectedId(nextId);
       setSelectionAnchorId(nextId);
       setSelectedGroupIds([]);
+      setIsAnchorSelected(false);
       revealAndScrollToElement(nextId, true);
 
       const compiledItem = findCompiledById(compiled.items, nextId);
@@ -1516,6 +1628,11 @@ export default function CadDesigner() {
           setTagPickerMenu(null);
           return;
         }
+        if (isAnchorSelected) {
+          e.preventDefault();
+          setIsAnchorSelected(false);
+          return;
+        }
         if (marqueeState) {
           e.preventDefault();
           setMarqueeState(null);
@@ -1566,6 +1683,11 @@ export default function CadDesigner() {
         !e.altKey &&
         !isCtrlOrMeta
       ) {
+        if (isAnchorSelected) {
+          e.preventDefault();
+          moveAnchorPoint(e.key === 'ArrowDown' ? 1 : -1);
+          return;
+        }
         const currentId = selectedId ?? activeSelectionIds[0] ?? null;
         if (currentId) {
           e.preventDefault();
@@ -1590,8 +1712,10 @@ export default function CadDesigner() {
     handleRedo,
     handleUndo,
     importModalOpen,
+    isAnchorSelected,
     loupeState,
     marqueeState,
+    moveAnchorPoint,
     navigateSelectedElement,
     pan,
     removeSelectedElements,
@@ -1652,6 +1776,7 @@ export default function CadDesigner() {
     id: string,
     opts: { ctrlOrMeta: boolean; shiftKey: boolean; fromCanvas?: boolean }
   ) => {
+    setIsAnchorSelected(false);
     setSelectionMode('simple');
     if (opts.shiftKey) {
       const anchor = selectionAnchorId ?? selectedId;
@@ -1722,6 +1847,7 @@ export default function CadDesigner() {
     if (typeof window !== 'undefined') {
       window.getSelection()?.removeAllRanges();
     }
+    setIsAnchorSelected(false);
     setSelectionMode('fit');
     setSelectedId(id);
     rememberSelectedId(id);
@@ -1764,6 +1890,7 @@ export default function CadDesigner() {
     setSelectedGroupIds([]);
     setSelectionMode('simple');
     setActiveCanvasTag(null);
+    setIsAnchorSelected(false);
   }, [
     selectedGroupIds,
     selectedId,
@@ -1814,6 +1941,7 @@ export default function CadDesigner() {
 
       setSelectionMode('simple');
       setActiveCanvasTag(null);
+      setIsAnchorSelected(false);
       if (nextIds.length === 1) {
         const onlyId = nextIds[0];
         setSelectedId(onlyId);
@@ -2434,10 +2562,23 @@ export default function CadDesigner() {
   };
 
   const handleUngroup = (groupId: string) => {
-    commitDrawingChange((curr) => ({
-      ...curr,
-      elements: ungroupInTree(curr.elements, groupId),
-    }));
+    commitDrawingChange((curr) => {
+      const targetGroup = findElementById(curr.elements, groupId);
+      const nextElements = ungroupInTree(curr.elements, groupId);
+      let nextAnchor = curr.anchorPoint;
+      if (nextAnchor?.elementId === groupId && targetGroup?.children?.length) {
+        const targetLeaf =
+          nextAnchor.edge === 'end'
+            ? targetGroup.children[targetGroup.children.length - 1]
+            : targetGroup.children[0];
+        nextAnchor = { elementId: targetLeaf.id, edge: nextAnchor.edge };
+      }
+      return {
+        ...curr,
+        elements: nextElements,
+        anchorPoint: resolveAnchorRefForElements(nextElements, nextAnchor),
+      };
+    });
     setSelectedGroupIds((prev) => prev.filter((id) => id !== groupId));
   };
 
@@ -2473,13 +2614,20 @@ export default function CadDesigner() {
   };
 
   const loadPreset = (preset: typeof PRESET_TUSCAN_PEDESTAL) => {
+    const nextElements = preset.elements.map((e) => ({
+      ...e,
+      id: makeId(),
+      args: { ...e.args },
+    }));
     commitDrawingChange((curr) => ({
       ...curr,
       profileName: preset.name,
       startXParts: preset.startXParts,
       closeContour: preset.close,
-      elements: preset.elements.map((e) => ({ ...e, id: makeId(), args: { ...e.args } })),
+      elements: nextElements,
+      anchorPoint: getDefaultAnchorRef(nextElements),
     }));
+    setIsAnchorSelected(false);
     setSelectedId(null);
     setSelectionAnchorId(null);
     setSelectedGroupIds([]);
@@ -2815,6 +2963,7 @@ export default function CadDesigner() {
               partMm,
               startXParts,
               close: closeContour,
+              anchor: resolvedAnchorRef,
               filename: profileName,
             }),
           });
@@ -2833,6 +2982,7 @@ export default function CadDesigner() {
         partMm,
         startXParts,
         close: closeContour,
+        anchor: resolvedAnchorRef,
       });
       downloadBlob(
         new Blob([dxfContent], { type: 'application/dxf; charset=utf-8' }),
@@ -3054,11 +3204,29 @@ export default function CadDesigner() {
 
   const activeHighlightId = hoveredId ?? selectedId;
   const highlightedRulerBounds = useMemo(() => {
-    if (!activeHighlightId) return null;
-    const item = findCompiledById(compiled.items, activeHighlightId);
-    if (!item) return null;
-    return getCompiledItemBoundsSvg(item);
-  }, [activeHighlightId, compiled.items]);
+    if (activeHighlightId) {
+      const item = findCompiledById(compiled.items, activeHighlightId);
+      if (item) return getCompiledItemBoundsSvg(item);
+    }
+    if (hoveredSurfaceTag) {
+      const hoveredBounds = getTagSurfaceBoundsSvg(
+        tagSurfaceRegions,
+        hoveredSurfaceTag
+      );
+      if (hoveredBounds) return hoveredBounds;
+    }
+    if (activeSelectionIds.length === 0 && activeTagSurfaceBounds) {
+      return activeTagSurfaceBounds;
+    }
+    return null;
+  }, [
+    activeHighlightId,
+    activeSelectionIds.length,
+    activeTagSurfaceBounds,
+    compiled.items,
+    hoveredSurfaceTag,
+    tagSurfaceRegions,
+  ]);
 
   const selectedRulerBounds = useMemo(() => {
     const ids =
@@ -3067,7 +3235,9 @@ export default function CadDesigner() {
         : selectedId
           ? [selectedId]
           : [];
-    if (ids.length === 0) return null;
+    if (ids.length === 0) {
+      return activeTagSurfaceBounds;
+    }
 
     let minX = Infinity;
     let maxX = -Infinity;
@@ -3085,9 +3255,14 @@ export default function CadDesigner() {
       if (b.maxY > maxY) maxY = b.maxY;
     }
 
-    if (!Number.isFinite(minX)) return null;
+    if (!Number.isFinite(minX)) return activeTagSurfaceBounds;
     return { minX, maxX, minY, maxY };
-  }, [compiled.items, selectedGroupIds, selectedId]);
+  }, [
+    activeTagSurfaceBounds,
+    compiled.items,
+    selectedGroupIds,
+    selectedId,
+  ]);
 
   const singleSelectedDimensionLines = useMemo(() => {
     if (activeSelectionIds.length !== 1) return null;
@@ -4779,15 +4954,57 @@ export default function CadDesigner() {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pt-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={elements.length === 0}
+                        onClick={() => {
+                          if (isAnchorSelected) {
+                            setIsAnchorSelected(false);
+                          } else {
+                            selectAnchorPoint();
+                          }
+                        }}
+                        title={
+                          isAnchorSelected
+                            ? 'Точка привязки выделена: клавиши ↑ / ↓ перемещают по концам элементов (Esc — снять)'
+                            : 'Выделить точку привязки (отн. ноль координат; перемещение ↑ / ↓)'
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          isAnchorSelected
+                            ? 'bg-cyan-500/15 border-cyan-500 text-cyan-800 dark:text-cyan-300 ring-1 ring-cyan-500/40'
+                            : 'bg-slate-50 dark:bg-neutral-800/80 border-slate-200 dark:border-neutral-700 text-slate-700 dark:text-neutral-200 hover:border-cyan-500/70'
+                        }`}
+                      >
+                        <Crosshair
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isAnchorSelected
+                              ? 'text-cyan-600 dark:text-cyan-400'
+                              : 'text-slate-500 dark:text-neutral-400'
+                          }`}
+                        />
+                        <span>Точка привязки</span>
+                        {resolvedAnchorStop && (
+                          <span className="font-mono text-[10px] text-slate-500 dark:text-neutral-400">
+                            {resolvedAnchorStop.edge === 'start' ? 'нач.' : 'кон.'} #
+                            {resolvedAnchorStop.leafIndex + 1}
+                          </span>
+                        )}
+                        {isAnchorSelected && (
+                          <span className="font-mono text-[10px] text-cyan-700 dark:text-cyan-300">
+                            ↑↓
+                          </span>
+                        )}
+                      </button>
+
                       <label className="text-[11px] font-medium text-slate-600 dark:text-neutral-400 whitespace-nowrap">
-                        Выступ X₀:
+                        Отступ X₀:
                       </label>
                       {unitMode === 'mm' ? (
                         <>
                           <ParamNumberInput
                             value={Number((startXParts * partMm).toFixed(2))}
-                            ariaLabel="Выступ X0 в миллиметрах"
+                            ariaLabel="Отступ точки привязки X0 в миллиметрах"
                             onCommit={(raw) => {
                               const v = parseNumericInput(raw) ?? 0;
                               commitDrawingChange(
@@ -4809,7 +5026,7 @@ export default function CadDesigner() {
                           <ParamNumberInput
                             value={startXSplit.modules}
                             title={`Модули (1 м. = ${moduleParts} п.)`}
-                            ariaLabel="Выступ X0 — модули"
+                            ariaLabel="Отступ точки привязки X0 — модули"
                             onCommit={(raw) => {
                               const nextModules = parseNumericInput(raw) ?? 0;
                               commitDrawingChange((curr) => {
@@ -4835,7 +5052,7 @@ export default function CadDesigner() {
                           <ParamNumberInput
                             value={startXSplit.parts}
                             title="Парты (part)"
-                            ariaLabel="Выступ X0 — парты"
+                            ariaLabel="Отступ точки привязки X0 — парты"
                             onCommit={(raw) => {
                               const nextParts = parseNumericInput(raw) ?? 0;
                               commitDrawingChange((curr) => {
@@ -5143,11 +5360,18 @@ export default function CadDesigner() {
                     <button
                       key={tagName}
                       type="button"
-                      onClick={() =>
-                        setActiveTagFilter((curr) =>
-                          curr === tagName ? null : tagName
-                        )
-                      }
+                      onClick={() => {
+                        const next = resolvedTagFilter === tagName ? null : tagName;
+                        setActiveTagFilter(next);
+                        setActiveCanvasTag(null);
+                        if (next !== null) {
+                          setSelectedId(null);
+                          setSelectionAnchorId(null);
+                          setSelectedGroupIds([]);
+                          setSelectionMode('simple');
+                          setIsAnchorSelected(false);
+                        }
+                      }}
                       className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
                         isSelectedTag
                           ? 'bg-sky-600 text-white border-sky-600'
@@ -5179,6 +5403,8 @@ export default function CadDesigner() {
               setSelectionAnchorId(null);
               setSelectedGroupIds([]);
               setSelectionMode('simple');
+              setActiveCanvasTag(null);
+              setIsAnchorSelected(false);
             }}
             className="flex-1 overflow-y-auto p-3 space-y-2.5"
           >
@@ -6074,9 +6300,16 @@ export default function CadDesigner() {
                           const pt = clientToSvgCoords(e.clientX, e.clientY);
                           if (!pt) {
                             setTagPickerMenu(null);
-                            setActiveCanvasTag((curr) =>
-                              curr === region.tag ? null : region.tag
-                            );
+                            const nextTag =
+                              resolvedCanvasTag === region.tag ? null : region.tag;
+                            setActiveCanvasTag(nextTag);
+                            if (nextTag !== null) {
+                              setSelectedId(null);
+                              setSelectionAnchorId(null);
+                              setSelectedGroupIds([]);
+                              setSelectionMode('simple');
+                              setIsAnchorSelected(false);
+                            }
                             return;
                           }
                           const rawHits = findTagSurfacesAtPoint(
@@ -6107,9 +6340,16 @@ export default function CadDesigner() {
                             return;
                           }
                           setTagPickerMenu(null);
-                          setActiveCanvasTag((curr) =>
-                            curr === region.tag ? null : region.tag
-                          );
+                          const nextTag =
+                            resolvedCanvasTag === region.tag ? null : region.tag;
+                          setActiveCanvasTag(nextTag);
+                          if (nextTag !== null) {
+                            setSelectedId(null);
+                            setSelectionAnchorId(null);
+                            setSelectedGroupIds([]);
+                            setSelectionMode('simple');
+                            setIsAnchorSelected(false);
+                          }
                         }}
                       />
                     );
@@ -6247,6 +6487,91 @@ export default function CadDesigner() {
                           </g>
                         );
                       })}
+
+                      {/* Special Anchor Point Marker ("Точка привязки" — relative Y = 0, X = X0) */}
+                      {leaves.length > 0 && (() => {
+                        const ax = compiled.anchorPoint.x;
+                        const aySvg = -compiled.anchorPoint.y;
+                        const crossArm = (isAnchorSelected ? 12 : 9) / zoom;
+                        const diamondHalf = (isAnchorSelected ? 6.5 : 5.2) / zoom;
+                        return (
+                          <g
+                            style={{
+                              pointerEvents:
+                                marqueeState || canvasTool === 'marquee'
+                                  ? 'none'
+                                  : undefined,
+                            }}
+                            className="cursor-pointer"
+                            onPointerDown={(e) => {
+                              if (
+                                e.button === 0 &&
+                                !marqueeState &&
+                                canvasTool === 'cursor'
+                              ) {
+                                e.stopPropagation();
+                              }
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (marqueeState || canvasTool === 'marquee') {
+                                return;
+                              }
+                              selectAnchorPoint();
+                            }}
+                            onMouseEnter={() =>
+                              setHoveredJunction({
+                                x: compiled.anchorPoint.x,
+                                y: compiled.anchorPoint.y,
+                                label: `Точка привязки (отн. 0): X = ${formatModulesAndParts(
+                                  compiled.anchorPoint.x / partMm,
+                                  moduleParts
+                                )} (${formatNum(compiled.anchorPoint.x)} мм), Y = 0 · клик — выделить, ↑/↓ — переместить`,
+                              })
+                            }
+                            onMouseLeave={() => setHoveredJunction(null)}
+                          >
+                            {isAnchorSelected && (
+                              <circle
+                                cx={ax}
+                                cy={aySvg}
+                                r={11 / zoom}
+                                fill="rgba(6, 182, 212, 0.2)"
+                                stroke="#06B6D4"
+                                strokeWidth={1.5 / zoom}
+                              />
+                            )}
+                            <line
+                              x1={ax - crossArm}
+                              y1={aySvg}
+                              x2={ax + crossArm}
+                              y2={aySvg}
+                              stroke={isAnchorSelected ? '#22D3EE' : '#06B6D4'}
+                              strokeWidth={(isAnchorSelected ? 1.8 : 1.3) / zoom}
+                            />
+                            <line
+                              x1={ax}
+                              y1={aySvg - crossArm}
+                              x2={ax}
+                              y2={aySvg + crossArm}
+                              stroke={isAnchorSelected ? '#22D3EE' : '#06B6D4'}
+                              strokeWidth={(isAnchorSelected ? 1.8 : 1.3) / zoom}
+                            />
+                            <polygon
+                              points={`${ax},${aySvg - diamondHalf} ${ax + diamondHalf},${aySvg} ${ax},${aySvg + diamondHalf} ${ax - diamondHalf},${aySvg}`}
+                              fill={isAnchorSelected ? '#22D3EE' : '#06B6D4'}
+                              stroke={isDarkCanvas ? '#0A0A0A' : '#FFFFFF'}
+                              strokeWidth={1.4 / zoom}
+                            />
+                            <circle
+                              cx={ax}
+                              cy={aySvg}
+                              r={12 / zoom}
+                              fill="transparent"
+                            />
+                          </g>
+                        );
+                      })()}
 
                       {/* Auxiliary Construction Geometry for Single Selected Curve */}
                       {selectedConstructionGeometry && (
@@ -7038,6 +7363,49 @@ export default function CadDesigner() {
                         );
                       })}
 
+                      {leaves.length > 0 && (() => {
+                        const ax = compiled.anchorPoint.x;
+                        const aySvg = -compiled.anchorPoint.y;
+                        const crossArm = (isAnchorSelected ? 10 : 8) / tf.loupeZoom;
+                        const diamondHalf = (isAnchorSelected ? 5.6 : 4.5) / tf.loupeZoom;
+                        return (
+                          <g className="pointer-events-none">
+                            {isAnchorSelected && (
+                              <circle
+                                cx={ax}
+                                cy={aySvg}
+                                r={9.5 / tf.loupeZoom}
+                                fill="rgba(6, 182, 212, 0.2)"
+                                stroke="#06B6D4"
+                                strokeWidth={1.3 / tf.loupeZoom}
+                              />
+                            )}
+                            <line
+                              x1={ax - crossArm}
+                              y1={aySvg}
+                              x2={ax + crossArm}
+                              y2={aySvg}
+                              stroke="#06B6D4"
+                              strokeWidth={1.2 / tf.loupeZoom}
+                            />
+                            <line
+                              x1={ax}
+                              y1={aySvg - crossArm}
+                              x2={ax}
+                              y2={aySvg + crossArm}
+                              stroke="#06B6D4"
+                              strokeWidth={1.2 / tf.loupeZoom}
+                            />
+                            <polygon
+                              points={`${ax},${aySvg - diamondHalf} ${ax + diamondHalf},${aySvg} ${ax},${aySvg + diamondHalf} ${ax - diamondHalf},${aySvg}`}
+                              fill={isAnchorSelected ? '#22D3EE' : '#06B6D4'}
+                              stroke={isDarkCanvas ? '#0A0A0A' : '#FFFFFF'}
+                              strokeWidth={1.2 / tf.loupeZoom}
+                            />
+                          </g>
+                        );
+                      })()}
+
                       {selectedConstructionGeometry && (
                         <g className="pointer-events-none">
                           {selectedConstructionGeometry.auxCircles.map((c, idx) => (
@@ -7343,6 +7711,11 @@ export default function CadDesigner() {
                           )
                         }
                         onClick={() => {
+                          setSelectedId(null);
+                          setSelectionAnchorId(null);
+                          setSelectedGroupIds([]);
+                          setSelectionMode('simple');
+                          setIsAnchorSelected(false);
                           setActiveCanvasTag(r.tag);
                           setTagPickerMenu(null);
                         }}

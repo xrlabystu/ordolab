@@ -13,6 +13,7 @@ import type { SplineNode } from '@/lib/bezier-spline';
 import type { ConstructionMethodSpec } from '@/lib/primitive-methods';
 import type { AnalysisReport } from '@/lib/primitive-analyzer';
 import type { UnderlayState } from '@/lib/primitive-project';
+import type { DrawingAnchorRef } from '@/lib/anchor-point';
 
 export type UnitMode = 'parts' | 'mm';
 export type ViewportTheme = 'light' | 'dark';
@@ -24,6 +25,7 @@ export interface DrawingSnapshot {
   moduleParts: 12 | 18;
   startXParts: number;
   closeContour: boolean;
+  anchorPoint?: DrawingAnchorRef | null;
 }
 
 export interface DrawingHistoryState {
@@ -139,6 +141,10 @@ export default function CadSessionProvider({
       moduleParts: 12,
       startXParts: PRESET_TUSCAN_PEDESTAL.startXParts,
       closeContour: PRESET_TUSCAN_PEDESTAL.close,
+      anchorPoint: {
+        elementId: PRESET_TUSCAN_PEDESTAL.elements[0].id,
+        edge: 'start',
+      },
     },
     future: [],
     lastEditMeta: null,

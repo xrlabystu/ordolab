@@ -41,7 +41,7 @@ export const GROUP_LEVEL_META: Record<
 export type InsertPositionMode = 'top' | 'bottom' | 'above' | 'below';
 
 export function findElementById(
-  list: ConstructorElement[],
+  list: readonly ConstructorElement[],
   targetId: string | null
 ): ConstructorElement | undefined {
   if (!targetId) return undefined;
@@ -543,7 +543,7 @@ export interface FlattenedCompiledLeaf {
 }
 
 export function flattenCompiledLeaves(
-  items: CompiledItemResult[],
+  items: readonly CompiledItemResult[],
   ancestors: string[] = []
 ): FlattenedCompiledLeaf[] {
   const out: FlattenedCompiledLeaf[] = [];

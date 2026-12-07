@@ -707,4 +707,34 @@ export const DEFAULT_PARTS_DATASET: PartsDataset = {
       { name: 'polochka', args: { length: ['part', '*', 8] } },
     ],
   },
+  arc_center_perp_bisector_horizontal_end: {
+    level: 0,
+    section: 'Примитивы',
+    label: 'Дуга AB с центром на серединном перпендикуляре и горизонтали через B',
+    description:
+      'Дуга AB с центром на серединном перпендикуляре и горизонтали через B (Центр F находится как пересечение серединного перпендикуляра к хорде AB и горизонтальной прямой d через точку B)',
+    differentiatingFeature:
+      'Центр F находится как пересечение серединного перпендикуляра к хорде AB и горизонтальной прямой d через точку B',
+    methodId: 'arc_center_perp_bisector_horizontal_end',
+    methodVersion: '1.0.0',
+    primitiveMeta: {
+      startOffset: { dx: 0, dy: 0 },
+      endOffset: { dx: 2.75, dy: -3 },
+      solvedParams: {},
+      constructionDescription:
+        'Дуга AB с центром на серединном перпендикуляре и горизонтали через B (Центр F находится как пересечение серединного перпендикуляра к хорде AB и горизонтальной прямой d через точку B)',
+    },
+    args: ['width', 'height'],
+    parts: [
+      {
+        name: 'chord_arc',
+        args: {
+          width: 'width',
+          height: 'height',
+          sagitta: ['height', '*', -0.26384],
+          left: false,
+        },
+      },
+    ],
+  },
 };

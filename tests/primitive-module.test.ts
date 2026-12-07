@@ -57,6 +57,8 @@ import {
   formatRulerSpanLabel,
   snapPointToGridNode,
 } from '../lib/grid';
+import { resolveElementConstructionGeometry } from '../lib/element-construction';
+import { buildLibraryElementPreview } from '../lib/library-preview';
 
 function fitSplineFromSampledCurve(points: Point2D[]): SplineNode[] {
   // Convert polyline / arc samples into a multi-segment cubic Bezier spline whose anchors & handles lie cleanly along the curve
@@ -682,7 +684,8 @@ test('Saved primitives classify into Примитивы and upsert at the end of
   const primitiveKeys = Object.entries(ds)
     .filter(([, node]) => isPrimitiveLibraryItem(node))
     .map(([k]) => k);
-  assert.deepEqual(primitiveKeys, [secondKey, firstKey]);
+  assert.ok(primitiveKeys.includes('arc_center_perp_bisector_horizontal_end'));
+  assert.deepEqual(primitiveKeys.slice(-2), [secondKey, firstKey]);
 
   // Built-in level 0 molding without methodId/primitiveMeta stays out of Примитивы
   assert.equal(isPrimitiveLibraryItem(DEFAULT_PARTS_DATASET.polochka), false);
@@ -1178,3 +1181,93 @@ test('Library base primitives: Энтазис колонны (column) defaults t
   assert.ok(Math.abs(fallbackCompiled.endPoint.x - 97.5) < 1e-4);
   assert.ok(Math.abs(fallbackCompiled.endPoint.y - -140) < 1e-4);
 });
+
+test('Built-in method & primitive: arc_center_perp_bisector_horizontal_end evaluates, compiles, previews, and matches curve', async () => {
+  const method = getMethod('arc_center_perp_bisector_horizontal_end');
+  assert.equal(method.status, 'ready');
+
+  const node = DEFAULT_PARTS_DATASET.arc_center_perp_bisector_horizontal_end;
+  assert.ok(node, 'Expected built-in primitive in DEFAULT_PARTS_DATASET');
+  assert.equal(node.section, 'Примитивы');
+  assert.equal(isPrimitiveLibraryItem(node), true);
+  assert.equal(node.methodId, method.id);
+
+  const validation = validatePartsDatasetInput(DEFAULT_PARTS_DATASET);
+  assert.equal(validation.ok, true);
+
+  const start: Point2D = { x: 0, y: 0 };
+  const end: Point2D = { x: 27.5, y: 30 };
+  const ev = evaluateConstructionMethod(method, start, end, {});
+  assert.equal(ev.valid, true, ev.reason);
+  assert.equal(ev.primitives.length, 1);
+  assert.equal(ev.primitives[0].kind, 'arc');
+
+  const centerF = ev.auxPoints.find((p) => p.label === 'F' && p.kind === 'center');
+  assert.ok(centerF, 'Expected center point F');
+  assert.ok(Math.abs(centerF.point.y - end.y) < 1e-4);
+  const rA = Math.hypot(start.x - centerF.point.x, start.y - centerF.point.y);
+  const rB = Math.hypot(end.x - centerF.point.x, end.y - centerF.point.y);
+  assert.ok(Math.abs(rA - rB) < 1e-4);
+
+  const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+  const el = {
+    id: 'builtin-arc-test',
+    name: 'arc_center_perp_bisector_horizontal_end',
+    args: {
+      width: ['part', '*', node.primitiveMeta?.endOffset?.dx ?? 2.75],
+      height: ['part', '*', node.primitiveMeta?.endOffset?.dy ?? -3],
+    },
+  };
+  const compiled = builder.compileProfile([el], {
+    partMm: 10,
+    startXParts: 0,
+    close: false,
+  });
+  assert.equal(compiled.items.length, 1);
+  assert.ok(Math.abs(compiled.endPoint.x - 27.5) < 1e-3);
+  assert.ok(Math.abs(compiled.endPoint.y - 30) < 1e-3);
+
+  const constr = resolveElementConstructionGeometry({
+    element: el,
+    compiledItem: compiled.items[0],
+    dataset: DEFAULT_PARTS_DATASET,
+    allMethods: BUILT_IN_CONSTRUCTION_METHODS,
+  });
+  assert.ok(constr);
+  assert.equal(constr.methodName, method.name);
+  assert.ok(constr.auxPoints.some((p) => p.label === 'F' && p.kind === 'center'));
+  assert.ok(constr.auxPoints.some((p) => p.label === 'C'));
+  assert.ok(constr.auxPoints.some((p) => p.label === 'H'));
+
+  const preview = buildLibraryElementPreview({
+    kind: 'dataset',
+    key: 'arc_center_perp_bisector_horizontal_end',
+    dataset: DEFAULT_PARTS_DATASET,
+    allMethods: BUILT_IN_CONSTRUCTION_METHODS,
+  });
+  assert.ok(preview);
+  assert.equal(preview.methodName, method.name);
+  assert.ok(preview.construction !== null);
+
+  const spline: SplineNode[] = [
+    {
+      id: 'n1',
+      anchor: { x: 0, y: 0 },
+      handleIn: null,
+      handleOut: { x: 15.559347622180752, y: 1.355549224659679 },
+      continuity: 'smooth',
+    },
+    {
+      id: 'n2',
+      anchor: { x: 27.5, y: 30 },
+      handleIn: { x: 27.499999999999996, y: 14.381715455007956 },
+      handleOut: null,
+      continuity: 'smooth',
+    },
+  ];
+  const report = await analyzeSplineAgainstMethods(spline, BUILT_IN_CONSTRUCTION_METHODS, {
+    partMm: 10,
+  });
+  assert.equal(report.results[0]?.method.id, 'arc_center_perp_bisector_horizontal_end');
+});
+

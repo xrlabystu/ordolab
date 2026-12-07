@@ -1,0 +1,122 @@
+{
+  "id": "arc_center_perp_bisector_horizontal_end",
+  "version": "1.0.0",
+  "name": "Дуга AB с центром на серединном перпендикуляре и горизонтали через B",
+  "differentiatingFeature": "Центр F находится как пересечение серединного перпендикуляра к хорде AB и горизонтальной прямой d через точку B",
+  "geometricPrinciple": "Даны точки A=start и B=end. Строится середина C отрезка AB. Через C проводится прямая, перпендикулярная AB: берётся точка N = C + chord * n, где n — левая единичная нормаль к AB. Через B проводится горизонтальная прямая d с вспомогательной точкой H = B + (1, 0). Пересечение прямых C-N и B-H даёт центр F. Так как F лежит на серединном перпендикуляре к AB, выполняется FA = FB, поэтому дуга AB строится из центра F радиусом FA как малая дуга.",
+  "inputParams": [],
+  "dependentQuantities": [
+    {
+      "key": "radius",
+      "label": "Радиус дуги FA",
+      "formula": "distance(F, start)"
+    }
+  ],
+  "declarativeOps": [
+    "C = midpoint(start, end)",
+    "N = C + chord * left_normal(start -> end)",
+    "H = end + (1, 0)",
+    "F = intersect(line C-N, line end-H)",
+    "Arc = center_arc(center=F, from=start, to=end, minor)"
+  ],
+  "declarativeSteps": [
+    {
+      "op": "require",
+      "left": "chord",
+      "cmp": ">",
+      "right": 0.001,
+      "reason": "Точки A и B не должны совпадать"
+    },
+    {
+      "op": "require",
+      "left": "absDx",
+      "cmp": ">",
+      "right": 0.001,
+      "reason": "Хорда AB не должна быть вертикальной, иначе горизонталь через B параллельна серединному перпендикуляру"
+    },
+    {
+      "op": "midpoint",
+      "a": "start",
+      "b": "end",
+      "id": "C"
+    },
+    {
+      "op": "point_normal",
+      "from": "start",
+      "to": "end",
+      "t": 0.5,
+      "offset": "chord",
+      "id": "N"
+    },
+    {
+      "op": "point_offset",
+      "from": "end",
+      "dx": 1,
+      "dy": 0,
+      "id": "H",
+      "kind": "aux"
+    },
+    {
+      "op": "intersect_lines",
+      "a1": "C",
+      "a2": "N",
+      "b1": "end",
+      "b2": "H",
+      "id": "F",
+      "kind": "center"
+    },
+    {
+      "op": "aux_line",
+      "from": "C",
+      "to": "F",
+      "kind": "construction"
+    },
+    {
+      "op": "aux_line",
+      "from": "F",
+      "to": "end",
+      "kind": "construction"
+    },
+    {
+      "op": "aux_line",
+      "from": "F",
+      "to": "start",
+      "kind": "radius"
+    },
+    {
+      "op": "emit_center_arc",
+      "center": "F",
+      "from": "start",
+      "to": "end",
+      "direction": "minor"
+    }
+  ],
+  "admissibilityRules": [
+    "Точки start и end не совпадают",
+    "absDx > 0.001: хорда не вертикальна, чтобы существовало конечное пересечение с горизонталью через end",
+    "Если AB горизонтальна, F совпадает с серединой C; дуга является полуокружностью и метод остаётся применимым"
+  ],
+  "documentedDimensions": [
+    {
+      "label": "A",
+      "value": "start"
+    },
+    {
+      "label": "B",
+      "value": "end"
+    },
+    {
+      "label": "C",
+      "value": "середина AB"
+    },
+    {
+      "label": "d",
+      "value": "горизонтальная прямая через B"
+    },
+    {
+      "label": "F",
+      "value": "d ∩ перпендикуляр из C к AB"
+    }
+  ],
+  "status": "ready"
+}

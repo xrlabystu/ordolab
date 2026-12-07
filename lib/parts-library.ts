@@ -435,7 +435,7 @@ export const BASE_PRIMITIVES: BasePrimitiveSpec[] = [
     label: 'Энтазис колонны (column)',
     description: 'Стержень колонны с цилиндрической нижней третью и утонением',
     args: [
-      { key: 'top_radius', label: 'top_radius', type: 'number', defaultValue: 10, step: 0.5 },
+      { key: 'top_radius', label: 'top_radius', type: 'number', defaultValue: 9.5, step: 0.5 },
       { key: 'base_radius', label: 'base_radius', type: 'number', defaultValue: 12, step: 0.5 },
       { key: 'height', label: 'height (ΔY)', type: 'number', defaultValue: 140, step: 1 },
       { key: 'd', label: 'Сегментов (d)', type: 'integer', defaultValue: 24, step: 1 },

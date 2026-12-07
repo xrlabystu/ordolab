@@ -1188,25 +1188,9 @@ export default function CadDesigner() {
       }
     }
     let nextStartXParts = startXParts;
-    if (name === 'column') {
-      const targetCompiled = findCompiledById(compiled.items, selectedId);
-      let insertStartXParts: number;
-      if (elements.length === 0) {
-        insertStartXParts = startXParts !== 0 ? startXParts : 10;
-        nextStartXParts = insertStartXParts;
-      } else if (insertPosition === 'top') {
-        insertStartXParts = startXParts;
-      } else if (insertPosition === 'above' && targetCompiled) {
-        insertStartXParts = Number((targetCompiled.start.x / partMm).toFixed(4));
-      } else if (insertPosition === 'above') {
-        insertStartXParts = startXParts;
-      } else if (insertPosition === 'below' && targetCompiled) {
-        insertStartXParts = Number((targetCompiled.end.x / partMm).toFixed(4));
-      } else {
-        insertStartXParts = Number((compiled.endPoint.x / partMm).toFixed(4));
-      }
-      args.top_radius = makePartExpr(insertStartXParts);
-      args.base_radius = makePartExpr(Number((insertStartXParts + 2).toFixed(4)));
+    if (name === 'column' && elements.length === 0 && startXParts === 0) {
+      const defaultTopRadius = spec.args.find((a) => a.key === 'top_radius')?.defaultValue;
+      nextStartXParts = typeof defaultTopRadius === 'number' ? defaultTopRadius : 9.5;
     }
     const next: ConstructorElement = { id: makeId(), name, args };
     setHasInitialFit(true);

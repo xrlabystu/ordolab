@@ -549,7 +549,7 @@ export class DXFBuilder {
       }
       case 'column': {
         shape.column(
-          Number(evalArgs.top_radius ?? 10),
+          Number(evalArgs.top_radius ?? 9.5),
           Number(evalArgs.base_radius ?? 12),
           Number(evalArgs.height ?? 140),
           Number(evalArgs.d ?? 24)

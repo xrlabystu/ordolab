@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DXFBuilder, Shape, type Point2D } from '../lib/cad-engine';
 import {
+  BASE_PRIMITIVES,
   DEFAULT_PARTS_DATASET,
   validatePartsDatasetInput,
   type PartsDataset,
@@ -986,4 +987,136 @@ test('Method library sources: mergeConstructionMethods & sanitizeMethodSourceOve
 
   const invalidRes = normalizeImportedMethodsPayload([{ id: 'no_name' }]);
   assert.equal(invalidRes.ok, false);
+});
+
+test('Library base primitives: Энтазис колонны (column) defaults to 9.5, 12, 140, 24', () => {
+  const columnSpec = BASE_PRIMITIVES.find((p) => p.name === 'column');
+  assert.ok(columnSpec, 'Expected column entry in BASE_PRIMITIVES');
+  assert.equal(columnSpec.label, 'Энтазис колонны (column)');
+  assert.deepEqual(
+    columnSpec.args.map((a) => ({ key: a.key, defaultValue: a.defaultValue })),
+    [
+      { key: 'top_radius', defaultValue: 9.5 },
+      { key: 'base_radius', defaultValue: 12 },
+      { key: 'height', defaultValue: 140 },
+      { key: 'd', defaultValue: 24 },
+    ]
+  );
+
+  // DXFBuilder with BASE_PRIMITIVES part-scaled defaults (9.5, 12, 140, 24) at partMm = 10
+  const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+  const compiled = builder.compileProfile(
+    [
+      {
+        id: 'col-default',
+        name: 'column',
+        args: {
+          top_radius: ['part', '*', 9.5],
+          base_radius: ['part', '*', 12],
+          height: ['part', '*', 140],
+          d: 24,
+        },
+      },
+    ],
+    { partMm: 10, startXParts: 9.5, close: false }
+  );
+  assert.ok(Math.abs(compiled.endPoint.x - 120) < 1e-4);
+  assert.ok(Math.abs(compiled.endPoint.y - -1400) < 1e-4);
+  assert.equal(compiled.allPrimitives.length, 1);
+
+  // DXFBuilder fallback when args are omitted uses 9.5 -> 12 (ΔX = 2.5mm) and height = 140mm
+  const fallbackCompiled = builder.compileProfile(
+    [{ id: 'col-fallback', name: 'column', args: {} }],
+    { partMm: 10, startXParts: 9.5, close: false }
+  );
+  assert.ok(Math.abs(fallbackCompiled.endPoint.x - 97.5) < 1e-4);
+  assert.ok(Math.abs(fallbackCompiled.endPoint.y - -140) < 1e-4);
+});
+
+test('Library base primitives: Энтазис колонны (column) defaults to 9.5, 12, 140, 24', () => {
+  const columnSpec = BASE_PRIMITIVES.find((p) => p.name === 'column');
+  assert.ok(columnSpec, 'Expected column entry in BASE_PRIMITIVES');
+  assert.equal(columnSpec.label, 'Энтазис колонны (column)');
+  assert.deepEqual(
+    columnSpec.args.map((a) => ({ key: a.key, defaultValue: a.defaultValue })),
+    [
+      { key: 'top_radius', defaultValue: 9.5 },
+      { key: 'base_radius', defaultValue: 12 },
+      { key: 'height', defaultValue: 140 },
+      { key: 'd', defaultValue: 24 },
+    ]
+  );
+
+  // DXFBuilder with BASE_PRIMITIVES part-scaled defaults (9.5, 12, 140, 24) at partMm = 10
+  const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+  const compiled = builder.compileProfile(
+    [
+      {
+        id: 'col-default',
+        name: 'column',
+        args: {
+          top_radius: ['part', '*', 9.5],
+          base_radius: ['part', '*', 12],
+          height: ['part', '*', 140],
+          d: 24,
+        },
+      },
+    ],
+    { partMm: 10, startXParts: 9.5, close: false }
+  );
+  assert.ok(Math.abs(compiled.endPoint.x - 120) < 1e-4);
+  assert.ok(Math.abs(compiled.endPoint.y - -1400) < 1e-4);
+  assert.equal(compiled.allPrimitives.length, 1);
+
+  // DXFBuilder fallback when args are omitted uses 9.5 -> 12 (ΔX = 2.5mm) and height = 140mm
+  const fallbackCompiled = builder.compileProfile(
+    [{ id: 'col-fallback', name: 'column', args: {} }],
+    { partMm: 10, startXParts: 9.5, close: false }
+  );
+  assert.ok(Math.abs(fallbackCompiled.endPoint.x - 97.5) < 1e-4);
+  assert.ok(Math.abs(fallbackCompiled.endPoint.y - -140) < 1e-4);
+});
+
+test('Library base primitives: Энтазис колонны (column) defaults to 9.5, 12, 140, 24', () => {
+  const columnSpec = BASE_PRIMITIVES.find((p) => p.name === 'column');
+  assert.ok(columnSpec, 'Expected column entry in BASE_PRIMITIVES');
+  assert.equal(columnSpec.label, 'Энтазис колонны (column)');
+  assert.deepEqual(
+    columnSpec.args.map((a) => ({ key: a.key, defaultValue: a.defaultValue })),
+    [
+      { key: 'top_radius', defaultValue: 9.5 },
+      { key: 'base_radius', defaultValue: 12 },
+      { key: 'height', defaultValue: 140 },
+      { key: 'd', defaultValue: 24 },
+    ]
+  );
+
+  // DXFBuilder with BASE_PRIMITIVES part-scaled defaults (9.5, 12, 140, 24) at partMm = 10
+  const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+  const compiled = builder.compileProfile(
+    [
+      {
+        id: 'col-default',
+        name: 'column',
+        args: {
+          top_radius: ['part', '*', 9.5],
+          base_radius: ['part', '*', 12],
+          height: ['part', '*', 140],
+          d: 24,
+        },
+      },
+    ],
+    { partMm: 10, startXParts: 9.5, close: false }
+  );
+  assert.ok(Math.abs(compiled.endPoint.x - 120) < 1e-4);
+  assert.ok(Math.abs(compiled.endPoint.y - -1400) < 1e-4);
+  assert.equal(compiled.allPrimitives.length, 1);
+
+  // DXFBuilder fallback when args are omitted uses 9.5 -> 12 (ΔX = 2.5mm) and height = 140mm
+  const fallbackCompiled = builder.compileProfile(
+    [{ id: 'col-fallback', name: 'column', args: {} }],
+    { partMm: 10, startXParts: 9.5, close: false }
+  );
+  assert.ok(Math.abs(fallbackCompiled.endPoint.x - 97.5) < 1e-4);
+  assert.ok(Math.abs(fallbackCompiled.endPoint.y - -140) < 1e-4);
 });

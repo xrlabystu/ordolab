@@ -737,3 +737,71 @@ export function serializeGroupForLibrary(
   };
   return { rootKey, entries };
 }
+
+function clearTagsRecursively(node: ConstructorElement): ConstructorElement {
+  const copy: ConstructorElement = { ...node };
+  delete copy.tag;
+  if (copy.isGroup && copy.children) {
+    copy.children = copy.children.map(clearTagsRecursively);
+  }
+  return copy;
+}
+
+function isSubtreeFullyTargeted(
+  node: ConstructorElement,
+  targetSet: ReadonlySet<string>
+): boolean {
+  if (targetSet.has(node.id)) return true;
+  if (node.isGroup && node.children && node.children.length > 0) {
+    return node.children.every((child) => isSubtreeFullyTargeted(child, targetSet));
+  }
+  return false;
+}
+
+export function applyTagToSelectedElements(
+  elements: readonly ConstructorElement[],
+  selectedIds: readonly string[],
+  rawTag: string
+): ConstructorElement[] {
+  if (selectedIds.length === 0) return [...elements];
+  const targetSet = new Set(selectedIds);
+  const cleaned = sanitizeTag(rawTag);
+
+  const patch = (list: readonly ConstructorElement[]): ConstructorElement[] =>
+    list.map((item) => {
+      if (targetSet.has(item.id)) {
+        const copy: ConstructorElement = { ...item };
+        if (cleaned) {
+          copy.tag = cleaned;
+        } else {
+          delete copy.tag;
+        }
+        if (copy.isGroup && copy.children) {
+          copy.children = copy.children.map(clearTagsRecursively);
+        }
+        return copy;
+      }
+
+      if (item.isGroup && item.children) {
+        const nextChildren = patch(item.children);
+        const copy: ConstructorElement = {
+          ...item,
+          children: nextChildren,
+        };
+        if (
+          copy.tag &&
+          item.children.length > 0 &&
+          item.children.every((child) => isSubtreeFullyTargeted(child, targetSet)) &&
+          sanitizeTag(copy.tag) !== cleaned
+        ) {
+          delete copy.tag;
+        }
+        return copy;
+      }
+
+      return item;
+    });
+
+  return patch(elements);
+}
+

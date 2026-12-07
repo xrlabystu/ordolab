@@ -97,6 +97,7 @@ import {
   type GroupLevel,
 } from '@/lib/cad-engine';
 import {
+  applyTagToSelectedElements,
   areAllGroupsCollapsed,
   collectUsedTags,
   countLeafElements,
@@ -1440,8 +1441,18 @@ export default function CadDesigner() {
         return;
       }
     }
+    if (activeTagSurfaceBounds) {
+      fitBoundsToScreen(activeTagSurfaceBounds, false);
+      return;
+    }
     fitToScreen();
-  }, [activeSelectionIds, compiled.items, fitBoundsToScreen, fitToScreen]);
+  }, [
+    activeSelectionIds,
+    activeTagSurfaceBounds,
+    compiled.items,
+    fitBoundsToScreen,
+    fitToScreen,
+  ]);
 
   const sanitizeSelectionForElements = useCallback(
     (nextElements: ConstructorElement[]) => {
@@ -1925,7 +1936,7 @@ export default function CadDesigner() {
         toleranceMm:
           mode === 'crossing'
             ? Math.min(0.02, 0.5 / Math.max(zoom, 0.01))
-            : Math.min(0.05, 1 / Math.max(zoom, 0.01)),
+            : Math.min(Math.max(partMm * 0.15, 0.5), 2 / Math.max(zoom, 0.01)),
       });
 
       const nextIds = additive
@@ -1963,6 +1974,7 @@ export default function CadDesigner() {
       clearCanvasSelection,
       compiled.items,
       elements,
+      partMm,
       rememberSelectedId,
       revealAndScrollToElement,
       setSelectedGroupIds,
@@ -2248,66 +2260,71 @@ export default function CadDesigner() {
     setTagDraft(el.tag ?? '');
   };
 
-  const commitElementTag = (elementId: string, rawTag: string) => {
-    const cleaned = sanitizeTag(rawTag);
-    const targetEl = findElementById(elements, elementId);
-    if (
-      targetEl?.isGroup &&
-      targetEl.libraryKey &&
-      !(targetEl.libraryKey in DEFAULT_PARTS_DATASET)
-    ) {
-      const libKey = targetEl.libraryKey;
-      setDataset((prev) => {
-        if (!prev[libKey]) return prev;
-        const nextNode = { ...prev[libKey] };
-        if (cleaned) {
-          nextNode.tag = cleaned;
+  const syncCustomLibraryGroupTags = (
+    targetIds: readonly string[],
+    cleanedTag: string | undefined
+  ) => {
+    const libKeysToSync: string[] = [];
+    for (const id of targetIds) {
+      const found = findElementById(elements, id);
+      if (
+        found?.isGroup &&
+        found.libraryKey &&
+        !(found.libraryKey in DEFAULT_PARTS_DATASET)
+      ) {
+        libKeysToSync.push(found.libraryKey);
+      }
+    }
+    if (libKeysToSync.length === 0) return;
+    setDataset((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const libKey of libKeysToSync) {
+        if (!next[libKey]) continue;
+        const nextNode = { ...next[libKey] };
+        if (cleanedTag) {
+          nextNode.tag = cleanedTag;
         } else {
           delete nextNode.tag;
         }
-        return { ...prev, [libKey]: nextNode };
-      });
-    }
+        next[libKey] = nextNode;
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  };
+
+  const commitElementTag = (elementId: string, rawTag: string) => {
+    const cleaned = sanitizeTag(rawTag);
+    const targetIds =
+      activeSelectionIds.length > 1 && activeSelectionIds.includes(elementId)
+        ? activeSelectionIds
+        : [elementId];
+    syncCustomLibraryGroupTags(targetIds, cleaned);
 
     commitDrawingChange((curr) => ({
       ...curr,
-      elements: updateElementInTree(curr.elements, elementId, (item) => {
-        const next = { ...item };
-        if (cleaned) {
-          next.tag = cleaned;
-        } else {
-          delete next.tag;
-        }
-        return next;
-      }),
+      elements: applyTagToSelectedElements(curr.elements, targetIds, rawTag),
     }));
+    if (targetIds.length > 1) {
+      setBatchTagDraft(cleaned ?? '');
+    }
     setEditingTagId(null);
   };
 
   const applyBatchTagToSelected = (rawTag: string) => {
     if (activeSelectionIds.length === 0) return;
     const cleaned = sanitizeTag(rawTag);
-    const targetSet = new Set(activeSelectionIds);
-    commitDrawingChange((curr) => {
-      const patch = (list: ConstructorElement[]): ConstructorElement[] =>
-        list.map((item) => {
-          let updated = item;
-          if (targetSet.has(item.id)) {
-            const copy = { ...item };
-            if (cleaned) {
-              copy.tag = cleaned;
-            } else {
-              delete copy.tag;
-            }
-            updated = copy;
-          }
-          if (updated.isGroup && updated.children) {
-            return { ...updated, children: patch(updated.children) };
-          }
-          return updated;
-        });
-      return { ...curr, elements: patch(curr.elements) };
-    });
+    syncCustomLibraryGroupTags(activeSelectionIds, cleaned);
+
+    commitDrawingChange((curr) => ({
+      ...curr,
+      elements: applyTagToSelectedElements(
+        curr.elements,
+        activeSelectionIds,
+        rawTag
+      ),
+    }));
     if (!cleaned) {
       setBatchTagDraft('');
     }
@@ -3352,12 +3369,19 @@ export default function CadDesigner() {
     const customDrawingTags = usedTagsInDrawing.filter(
       (t) => !defaultTagSet.has(t) && t !== sanitizeTag(tagDraft)
     );
+    const appliesToMultiSelection =
+      activeSelectionIds.length > 1 && activeSelectionIds.includes(el.id);
     return (
       <div
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
         className="mb-2 p-2 rounded border border-sky-200 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/35 space-y-1.5"
       >
+        {appliesToMultiSelection && (
+          <div className="text-[10px] font-medium text-sky-800 dark:text-sky-300">
+            Новый тег будет присвоен всем выделенным элементам ({activeSelectionIds.length})
+          </div>
+        )}
         <div className="flex items-center gap-1.5">
           <Tag className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
           <input
@@ -8159,7 +8183,9 @@ export default function CadDesigner() {
                   <div className="px-3 py-1.5 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-neutral-800 bg-slate-50/90 dark:bg-neutral-950/70">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400 shrink-0">
-                        Выделенный элемент
+                        {activeSelectionIds.length > 1
+                          ? `Выделено: ${activeSelectionIds.length}`
+                          : 'Выделенный элемент'}
                       </span>
                       <span className="text-[11px] text-slate-600 dark:text-neutral-300 truncate">
                         {fullscreenElementCtx.el.isGroup
@@ -8296,7 +8322,9 @@ export default function CadDesigner() {
                 onClick={fitSelectedOrAllToScreen}
                 title={
                   activeSelectionIds.length === 0
-                    ? 'Вписать все элементы в экран'
+                    ? activeTagSurfaceBounds
+                      ? 'Вписать выделенную поверхность в экран'
+                      : 'Вписать все элементы в экран'
                     : activeSelectionIds.length === 1
                       ? 'Вписать выделенный элемент в экран'
                       : 'Вписать выделенные элементы в экран'

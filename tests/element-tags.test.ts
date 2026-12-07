@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ConstructorElement } from '../lib/cad-engine';
 import {
+  applyTagToSelectedElements,
   collectUsedTags,
   deepCloneElement,
   elementOrDescendantMatchesTag,
@@ -82,4 +83,71 @@ test('Tags: DEFAULT_ELEMENT_TAGS exposes the 12 default architectural tags intac
   for (const tag of DEFAULT_ELEMENT_TAGS) {
     assert.equal(sanitizeTag(tag), tag);
   }
+});
+
+test('Tags: applyTagToSelectedElements assigns new tag to all selected elements and removes old tags', () => {
+  const tree: ConstructorElement[] = [
+    { id: 'el-1', name: 'polochka', args: { length: 2 }, tag: 'Старый 1' },
+    { id: 'el-2', name: 'line', args: { width: -0.5, height: 0 }, tag: 'Старый 2' },
+    {
+      id: 'grp-collapsed',
+      name: 'g1',
+      label: 'Группа 1',
+      args: { part: 'part' },
+      isGroup: true,
+      collapsed: true,
+      tag: 'Старый группы',
+      children: [
+        { id: 'c-1', name: 'polochka', args: { length: 1 }, tag: 'Старый внутри' },
+        { id: 'c-2', name: 'val', args: { height: 2 }, tag: 'Старый внутри 2' },
+      ],
+    },
+    {
+      id: 'grp-expanded',
+      name: 'g2',
+      label: 'Группа 2',
+      args: { part: 'part' },
+      isGroup: true,
+      collapsed: false,
+      tag: 'Старый родителя',
+      children: [
+        { id: 'e-1', name: 'polochka', args: { length: 1 }, tag: 'Старый E1' },
+        { id: 'e-2', name: 'polochka', args: { length: 2 }, tag: 'Старый E2' },
+      ],
+    },
+    { id: 'untouched', name: 'polochka', args: { length: 3 }, tag: 'Не трогать' },
+  ];
+
+  // Selecting flat leaves, a collapsed group, and all leaves of an expanded group
+  const updated = applyTagToSelectedElements(
+    tree,
+    ['el-1', 'el-2', 'grp-collapsed', 'e-1', 'e-2'],
+    'Карниз'
+  );
+
+  assert.equal(updated[0].tag, 'Карниз');
+  assert.equal(updated[1].tag, 'Карниз');
+  assert.equal(updated[2].tag, 'Карниз');
+  // Old tags inside the selected collapsed group are deleted
+  assert.equal(updated[2].children?.[0]?.tag, undefined);
+  assert.equal(updated[2].children?.[1]?.tag, undefined);
+  // Expanded group whose every leaf was re-tagged drops stale parent tag; leaves get new tag
+  assert.equal(updated[3].tag, undefined);
+  assert.equal(updated[3].children?.[0]?.tag, 'Карниз');
+  assert.equal(updated[3].children?.[1]?.tag, 'Карниз');
+  // Unselected element preserves its tag
+  assert.equal(updated[4].tag, 'Не трогать');
+  assert.deepEqual(collectUsedTags(updated), ['Карниз', 'Не трогать']);
+
+  // Partial selection inside expanded group preserves outer parent tag (nested surface case)
+  const partial = applyTagToSelectedElements(tree, ['e-1'], 'Фриз');
+  assert.equal(partial[3].tag, 'Старый родителя');
+  assert.equal(partial[3].children?.[0]?.tag, 'Фриз');
+  assert.equal(partial[3].children?.[1]?.tag, 'Старый E2');
+
+  // Clearing tags removes both selected element tags and stale group tags
+  const cleared = applyTagToSelectedElements(updated, ['el-1', 'grp-collapsed'], '');
+  assert.equal(cleared[0].tag, undefined);
+  assert.equal(cleared[2].tag, undefined);
+  assert.equal(cleared[2].children?.[0]?.tag, undefined);
 });

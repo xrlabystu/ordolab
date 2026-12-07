@@ -122,6 +122,7 @@ import {
   rotateUnderlayAroundPivot,
   scaleUnderlayAroundPivot,
   setUnderlayPositionWithPivot,
+  upsertDatasetEntryAtEnd,
   type PrimitiveLabProjectFile,
   type UnderlayState,
 } from '@/lib/primitive-project';
@@ -1597,7 +1598,13 @@ export default function PrimitiveBuilder() {
     if (!liveOverlay || !liveOverlay.evaluation.valid) return;
     const m = liveOverlay.method;
     setSaveLabel(m.name);
-    setSaveKey(sanitizeDatasetKey(`${m.name}_${m.id.slice(0, 6)}`, 'custom_primitive'));
+    setSaveKey(
+      makeUniqueDatasetKey(
+        `${m.name}_${m.id.slice(0, 6)}`,
+        dataset,
+        'custom_primitive'
+      )
+    );
     setSaveDiffFeature(m.differentiatingFeature);
     setSaveTermId(m.semanticTermId ?? '');
     const exp = liveOverlay.evaluation.exportToPartCalls(saveParamMode, partMm);
@@ -1620,6 +1627,7 @@ export default function PrimitiveBuilder() {
 
     const newNode: LibraryNode = {
       level: 0,
+      section: 'Примитивы',
       label: saveLabel.trim() || liveOverlay.method.name,
       description: saveDescription.trim() || exp.constructionDescription,
       differentiatingFeature:
@@ -1641,14 +1649,12 @@ export default function PrimitiveBuilder() {
       parts: exp.parts,
     };
 
-    setDataset((prev) => ({
-      ...prev,
-      [cleanKey]: newNode,
-    }));
+    setDataset((prev) => upsertDatasetEntryAtEnd(prev, cleanKey, newNode));
+    setCollapsedSections((prev) => (prev.base ? { ...prev, base: false } : prev));
     setSaveModalOpen(false);
     setStatusMessage({
       kind: 'success',
-      text: `Примитив «${newNode.label}» (${cleanKey}) сохранён в библиотеку OrdoLab (level: 0). Теперь его можно использовать на вкладке «Чертеж».`,
+      text: `Примитив «${newNode.label}» (${cleanKey}) сохранён и добавлен в конец списка «Примитивы» на вкладке «Чертеж».`,
     });
   };
 
@@ -1711,10 +1717,7 @@ export default function PrimitiveBuilder() {
       parts: exp.parts,
     };
 
-    setDataset((prev) => ({
-      ...prev,
-      [cleanKey]: newNode,
-    }));
+    setDataset((prev) => upsertDatasetEntryAtEnd(prev, cleanKey, newNode));
     setCollapsedSections((prev) => (prev.base ? { ...prev, base: false } : prev));
     setQuickExportModalOpen(false);
     setStatusMessage({

@@ -84,7 +84,10 @@ function buildConstructionFromPrimitives(
   const curved = primitives.filter(
     (p) => (p.kind === 'arc' || p.kind === 'ellipse') && p.center
   );
-  if (curved.length === 0) return null;
+  const splines = primitives.filter(
+    (p) => p.kind === 'spline' && p.controlPoints
+  );
+  if (curved.length === 0 && splines.length === 0) return null;
 
   const auxPoints: AuxiliaryPoint[] = [];
   const auxLines: AuxiliaryLine[] = [];
@@ -152,6 +155,23 @@ function buildConstructionFromPrimitives(
     }
   }
 
+  for (const prim of splines) {
+    if (!prim.controlPoints) continue;
+    const [p0, p1, p2, p3] = prim.controlPoints;
+    auxPoints.push(
+      { label: splines.length === 1 ? 'P₁' : `P`, point: p1, kind: 'aux' },
+      { label: splines.length === 1 ? 'P₂' : `P`, point: p2, kind: 'aux' }
+    );
+    if (!ptsClose(p3, prim.end)) {
+      auxPoints.push({ label: 'K', point: p3, kind: 'knot' });
+    }
+    auxLines.push(
+      { from: p0, to: p1, kind: 'tangent' },
+      { from: p1, to: p2, kind: 'construction' },
+      { from: p2, to: p3, kind: 'tangent' }
+    );
+  }
+
   return {
     methodName,
     auxPoints,
@@ -217,7 +237,7 @@ export function resolveElementConstructionGeometry({
   if (compiledItem.primitives.length === 0) return null;
 
   const hasCurvedPrimitive = compiledItem.primitives.some(
-    (p) => p.kind === 'arc' || p.kind === 'ellipse'
+    (p) => p.kind === 'arc' || p.kind === 'ellipse' || p.kind === 'spline'
   );
   if (!hasCurvedPrimitive) return null;
 

@@ -42,12 +42,14 @@ import {
   buildDefaultExportPrimitiveName,
   createImageCoordinateHelpers,
   instantiatePresetSpline,
+  isPrimitiveLibraryItem,
   makeUniqueDatasetKey,
   PRIMITIVE_SPLINE_PRESETS,
   rotateUnderlayAroundPivot,
   scaleUnderlayAroundPivot,
   setUnderlayPositionWithPivot,
   translateUnderlayWithPivot,
+  upsertDatasetEntryAtEnd,
   type UnderlayState,
 } from '../lib/primitive-project';
 import {
@@ -640,6 +642,62 @@ test('Session export naming: generates sequential method-based labels and unique
     assert.equal(validation.dataset[firstKey].section, 'Примитивы');
     assert.equal(firstKey in DEFAULT_PARTS_DATASET, false);
   }
+});
+
+test('Saved primitives classify into Примитивы and upsert at the end of the list', () => {
+  const method = getMethod('three_center_compound_arc');
+  let ds: PartsDataset = { ...DEFAULT_PARTS_DATASET };
+
+  const firstKey = makeUniqueDatasetKey(`${method.name}_${method.id.slice(0, 6)}`, ds);
+  ds = upsertDatasetEntryAtEnd(ds, firstKey, {
+    level: 0,
+    section: 'Примитивы',
+    label: 'Пользовательский примитив 1',
+    methodId: method.id,
+    args: ['width', 'height'],
+    parts: [{ name: 'line', args: { width: 'width', height: 'height' } }],
+  });
+
+  const secondKey = makeUniqueDatasetKey(`${method.name}_${method.id.slice(0, 6)}`, ds);
+  assert.notEqual(secondKey, firstKey);
+  ds = upsertDatasetEntryAtEnd(ds, secondKey, {
+    level: 0,
+    section: 'Примитивы',
+    label: 'Пользовательский примитив 2',
+    methodId: method.id,
+    args: ['width', 'height'],
+    parts: [{ name: 'line', args: { width: 'width', height: 'height' } }],
+  });
+
+  // Re-saving firstKey moves it to the end of custom primitives list
+  ds = upsertDatasetEntryAtEnd(ds, firstKey, {
+    level: 0,
+    section: 'Примитивы',
+    label: 'Пользовательский примитив 1 (обновлён)',
+    methodId: method.id,
+    args: ['width', 'height'],
+    parts: [{ name: 'line', args: { width: 'width', height: 'height' } }],
+  });
+
+  const primitiveKeys = Object.entries(ds)
+    .filter(([, node]) => isPrimitiveLibraryItem(node))
+    .map(([k]) => k);
+  assert.deepEqual(primitiveKeys, [secondKey, firstKey]);
+
+  // Built-in level 0 molding without methodId/primitiveMeta stays out of Примитивы
+  assert.equal(isPrimitiveLibraryItem(DEFAULT_PARTS_DATASET.polochka), false);
+
+  // Legacy PrimitiveBuilder level-0 node without explicit section still routes to Примитивы
+  assert.equal(
+    isPrimitiveLibraryItem({
+      level: 0,
+      label: 'Legacy saved primitive',
+      methodId: method.id,
+      args: ['width', 'height'],
+      parts: [{ name: 'line', args: { width: 'width', height: 'height' } }],
+    }),
+    true
+  );
 });
 
 test('Declarative compass-and-straightedge engine: French treatise 4-arc Scotie achieves C1 continuity, DXF export, and analyzer match', async () => {

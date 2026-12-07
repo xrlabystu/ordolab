@@ -335,3 +335,25 @@ export function buildDefaultExportPrimitiveName(
     seq += 1;
   }
 }
+
+export function isPrimitiveLibraryItem(node: LibraryNode): boolean {
+  return (
+    node.section === 'Примитивы' ||
+    (!node.section &&
+      node.level === 0 &&
+      Boolean(node.methodId || node.primitiveMeta))
+  );
+}
+
+export function upsertDatasetEntryAtEnd(
+  dataset: PartsDataset,
+  key: string,
+  node: LibraryNode
+): PartsDataset {
+  const next: PartsDataset = { ...dataset };
+  if (key in next) {
+    delete next[key];
+  }
+  next[key] = node;
+  return next;
+}

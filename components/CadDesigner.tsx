@@ -144,6 +144,12 @@ import {
   BUILT_IN_CONSTRUCTION_METHODS,
   mergeConstructionMethods,
 } from '@/lib/primitive-methods';
+import { isPrimitiveLibraryItem } from '@/lib/primitive-project';
+import {
+  buildLibraryElementPreview,
+  computeLibraryPreviewBoxPosition,
+  type LibraryPreviewTarget,
+} from '@/lib/library-preview';
 import { resolveElementConstructionGeometry } from '@/lib/element-construction';
 import {
   getDefaultAnchorRef,
@@ -677,6 +683,9 @@ export default function CadDesigner() {
     regions: TagSurfaceRegion[];
   } | null>(null);
   const tagPickerRef = useRef<HTMLDivElement | null>(null);
+  const [libraryPreviewTarget, setLibraryPreviewTarget] =
+    useState<LibraryPreviewTarget | null>(null);
+  const libraryPreviewRef = useRef<HTMLDivElement | null>(null);
   const [batchTagDraft, setBatchTagDraft] = useState<string>('');
 
   const usedTagsInDrawing = useMemo(() => collectUsedTags(elements), [elements]);
@@ -1042,6 +1051,7 @@ export default function CadDesigner() {
         !marqueeState &&
         canvasTool !== 'marquee' &&
         !loupeState &&
+        !libraryPreviewTarget &&
         !editingTagId &&
         !sourceModalTarget &&
         !canvasSettingsOpen &&
@@ -1063,6 +1073,7 @@ export default function CadDesigner() {
     importModalOpen,
     isAnchorSelected,
     isCanvasFullscreen,
+    libraryPreviewTarget,
     loupeState,
     marqueeState,
     sourceModalTarget,
@@ -1618,6 +1629,11 @@ export default function CadDesigner() {
       }
 
       if (e.key === 'Escape') {
+        if (libraryPreviewTarget) {
+          e.preventDefault();
+          setLibraryPreviewTarget(null);
+          return;
+        }
         if (tagPickerMenu) {
           e.preventDefault();
           setTagPickerMenu(null);
@@ -1708,6 +1724,7 @@ export default function CadDesigner() {
     handleUndo,
     importModalOpen,
     isAnchorSelected,
+    libraryPreviewTarget,
     loupeState,
     marqueeState,
     moveAnchorPoint,
@@ -2011,6 +2028,27 @@ export default function CadDesigner() {
       window.removeEventListener('pointerdown', handleOutsidePointerDown);
     };
   }, [tagPickerMenu]);
+
+  useEffect(() => {
+    if (!libraryPreviewTarget) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        libraryPreviewRef.current &&
+        libraryPreviewRef.current.contains(targetEl)
+      ) {
+        return;
+      }
+      if (targetEl?.closest('[data-library-preview-row]')) {
+        return;
+      }
+      setLibraryPreviewTarget(null);
+    };
+    window.addEventListener('pointerdown', handleOutsidePointerDown);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutsidePointerDown);
+    };
+  }, [libraryPreviewTarget]);
 
   useEffect(() => {
     if (!marqueeState || marqueeState.phase !== 'awaiting_second_click') return;
@@ -3046,10 +3084,14 @@ export default function CadDesigner() {
 
   const customPrimitiveEntries = Object.entries(dataset).filter(
     ([key, node]) =>
-      node.section === 'Примитивы' && matchesQuery(key, node.label)
+      isPrimitiveLibraryItem(node) && matchesQuery(key, node.label)
   );
   const level0Entries = Object.entries(dataset).filter(
-    ([key, node]) => !node.section && node.level === 0 && matchesQuery(key, node.label)
+    ([key, node]) =>
+      !isPrimitiveLibraryItem(node) &&
+      !node.section &&
+      node.level === 0 &&
+      matchesQuery(key, node.label)
   );
   const level1Entries = Object.entries(dataset).filter(
     ([key, node]) => !node.section && node.level === 1 && matchesQuery(key, node.label)
@@ -3298,6 +3340,35 @@ export default function CadDesigner() {
     elements,
     showConstructionLines,
   ]);
+
+  const libraryPreviewData = useMemo(() => {
+    if (!libraryPreviewTarget) return null;
+    return buildLibraryElementPreview({
+      kind: libraryPreviewTarget.kind,
+      key: libraryPreviewTarget.key,
+      dataset,
+      allMethods: allConstructionMethods,
+    });
+  }, [allConstructionMethods, dataset, libraryPreviewTarget]);
+
+  const handleLibraryItemRowClick = (
+    e: React.MouseEvent<HTMLDivElement>,
+    kind: 'base' | 'dataset',
+    key: string
+  ) => {
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('button, a')) return;
+    const { left, top } = computeLibraryPreviewBoxPosition(
+      e.clientX,
+      e.clientY,
+      { w: window.innerWidth, h: window.innerHeight }
+    );
+    setLibraryPreviewTarget((prev) =>
+      prev && prev.kind === kind && prev.key === key
+        ? null
+        : { kind, key, left, top }
+    );
+  };
 
   const majorStepPx = gridConfig.majorStepMm * zoom;
   const hrMajorLabelStride = majorStepPx < 22 ? 5 : majorStepPx < 44 ? 2 : 1;
@@ -4355,7 +4426,10 @@ export default function CadDesigner() {
           </div>
 
           <div
-            onScroll={() => setTermTooltip(null)}
+            onScroll={() => {
+              setTermTooltip(null);
+              setLibraryPreviewTarget(null);
+            }}
             className="flex-1 overflow-y-auto p-3 space-y-4"
           >
             {/* Base Primitives */}
@@ -4368,7 +4442,9 @@ export default function CadDesigner() {
               {filteredPrimitives.map((prim) => (
                 <div
                   key={prim.name}
-                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-neutral-800/60 transition-colors"
+                  data-library-preview-row
+                  onClick={(e) => handleLibraryItemRowClick(e, 'base', prim.name)}
+                  className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-neutral-800/60 transition-colors cursor-pointer"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -4399,8 +4475,10 @@ export default function CadDesigner() {
                 return (
                   <div
                     key={key}
+                    data-library-preview-row
+                    onClick={(e) => handleLibraryItemRowClick(e, 'dataset', key)}
                     title={isUserNode ? 'Элемент создан пользователем' : undefined}
-                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                       isUserNode
                         ? 'bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50 border-l-2 border-l-emerald-500 dark:border-l-emerald-400'
                         : 'hover:bg-slate-50 dark:hover:bg-neutral-800/60'
@@ -4472,8 +4550,10 @@ export default function CadDesigner() {
                 return (
                   <div
                     key={key}
+                    data-library-preview-row
+                    onClick={(e) => handleLibraryItemRowClick(e, 'dataset', key)}
                     title={isUserNode ? 'Элемент создан пользователем' : undefined}
-                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                       isUserNode
                         ? 'bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50 border-l-2 border-l-emerald-500 dark:border-l-emerald-400'
                         : 'hover:bg-slate-50 dark:hover:bg-neutral-800/60'
@@ -4545,8 +4625,10 @@ export default function CadDesigner() {
                 return (
                   <div
                     key={key}
+                    data-library-preview-row
+                    onClick={(e) => handleLibraryItemRowClick(e, 'dataset', key)}
                     title={isUserNode ? 'Элемент создан пользователем' : undefined}
-                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                       isUserNode
                         ? 'bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50 border-l-2 border-l-emerald-500 dark:border-l-emerald-400'
                         : 'hover:bg-slate-50 dark:hover:bg-neutral-800/60'
@@ -4609,8 +4691,10 @@ export default function CadDesigner() {
                 return (
                   <div
                     key={key}
+                    data-library-preview-row
+                    onClick={(e) => handleLibraryItemRowClick(e, 'dataset', key)}
                     title={isUserNode ? 'Элемент создан пользователем' : undefined}
-                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                    className={`p-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                       isUserNode
                         ? 'bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50 border-l-2 border-l-emerald-500 dark:border-l-emerald-400'
                         : 'hover:bg-slate-50 dark:hover:bg-neutral-800/60'
@@ -4677,8 +4761,10 @@ export default function CadDesigner() {
                     return (
                       <div
                         key={key}
+                        data-library-preview-row
+                        onClick={(e) => handleLibraryItemRowClick(e, 'dataset', key)}
                         title={isUserNode ? 'Элемент создан пользователем' : undefined}
-                        className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                        className={`p-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                           isUserNode
                             ? 'bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50 border-l-2 border-l-emerald-500 dark:border-l-emerald-400'
                             : 'hover:bg-slate-50 dark:hover:bg-neutral-800/60'
@@ -8928,6 +9014,170 @@ export default function CadDesigner() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Library Element Preview (Loupe-sized) */}
+      {libraryPreviewTarget && libraryPreviewData && (
+        <div
+          ref={libraryPreviewRef}
+          style={{
+            left: `${libraryPreviewTarget.left}px`,
+            top: `${libraryPreviewTarget.top}px`,
+            width: `${LOUPE_SIZE_PX}px`,
+            height: `${LOUPE_SIZE_PX}px`,
+          }}
+          className={`fixed z-50 rounded-lg overflow-hidden border-2 shadow-2xl ${
+            isDarkCanvas
+              ? 'bg-neutral-950 border-amber-400/90 shadow-black/70'
+              : 'bg-white border-amber-500 shadow-slate-900/20'
+          }`}
+        >
+          <svg
+            width={LOUPE_SIZE_PX}
+            height={LOUPE_SIZE_PX}
+            className="block w-full h-full select-none"
+          >
+            <g
+              transform={`translate(${libraryPreviewData.translateX}, ${libraryPreviewData.translateY}) scale(${libraryPreviewData.zoom})`}
+            >
+              {libraryPreviewData.construction && (
+                <g className="pointer-events-none">
+                  {libraryPreviewData.construction.auxCircles.map((c, idx) => (
+                    <circle
+                      key={`lib-prev-aux-c-${idx}`}
+                      cx={c.center.x}
+                      cy={-c.center.y}
+                      r={c.radius}
+                      fill="none"
+                      stroke={isDarkCanvas ? '#38BDF8' : '#0284C7'}
+                      strokeOpacity={isDarkCanvas ? 0.35 : 0.4}
+                      strokeDasharray={`${3 / libraryPreviewData.zoom} ${4 / libraryPreviewData.zoom}`}
+                      strokeWidth={1 / libraryPreviewData.zoom}
+                    />
+                  ))}
+                  {libraryPreviewData.construction.auxLines.map((l, idx) => (
+                    <line
+                      key={`lib-prev-aux-l-${idx}`}
+                      x1={l.from.x}
+                      y1={-l.from.y}
+                      x2={l.to.x}
+                      y2={-l.to.y}
+                      stroke={
+                        l.kind === 'radius'
+                          ? isDarkCanvas
+                            ? '#38BDF8'
+                            : '#0284C7'
+                          : l.kind === 'tangent'
+                            ? isDarkCanvas
+                              ? '#A78BFA'
+                              : '#7C3AED'
+                            : isDarkCanvas
+                              ? '#94A3B8'
+                              : '#64748B'
+                      }
+                      strokeOpacity={isDarkCanvas ? 0.78 : 0.82}
+                      strokeDasharray={`${3 / libraryPreviewData.zoom} ${3 / libraryPreviewData.zoom}`}
+                      strokeWidth={1.15 / libraryPreviewData.zoom}
+                    />
+                  ))}
+                </g>
+              )}
+
+              <path
+                d={libraryPreviewData.svgPath}
+                fill="none"
+                stroke={isDarkCanvas ? '#F5F5F5' : '#0F172A'}
+                strokeWidth={2.2 / libraryPreviewData.zoom}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+
+              {libraryPreviewData.points.map((pt, idx) => (
+                <circle
+                  key={`lib-prev-pt-${idx}`}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={(pt.kind === 'endpoint' ? 3.5 : 2.6) / libraryPreviewData.zoom}
+                  fill={pt.kind === 'endpoint' ? '#EF4444' : '#22C55E'}
+                  stroke={isDarkCanvas ? '#0A0A0A' : '#F8FAFC'}
+                  strokeWidth={1.1 / libraryPreviewData.zoom}
+                />
+              ))}
+
+              {libraryPreviewData.construction &&
+                libraryPreviewData.construction.auxPoints.map((pt, idx) => (
+                  <g
+                    key={`lib-prev-aux-p-${idx}`}
+                    className="pointer-events-none"
+                  >
+                    <circle
+                      cx={pt.point.x}
+                      cy={-pt.point.y}
+                      r={(pt.kind === 'center' ? 3.8 : 2.8) / libraryPreviewData.zoom}
+                      fill={pt.kind === 'center' ? '#38BDF8' : '#10B981'}
+                      stroke={isDarkCanvas ? '#0A0A0A' : '#FFFFFF'}
+                      strokeWidth={1 / libraryPreviewData.zoom}
+                    />
+                    <text
+                      x={pt.point.x + 5 / libraryPreviewData.zoom}
+                      y={-pt.point.y - 4 / libraryPreviewData.zoom}
+                      fill={
+                        pt.kind === 'center'
+                          ? isDarkCanvas
+                            ? '#7DD3FC'
+                            : '#0284C7'
+                          : isDarkCanvas
+                            ? '#6EE7B7'
+                            : '#059669'
+                      }
+                      fontSize={10 / libraryPreviewData.zoom}
+                      fontFamily="var(--font-mono), monospace"
+                    >
+                      {pt.label}
+                    </text>
+                  </g>
+                ))}
+            </g>
+          </svg>
+
+          <div
+            className={`absolute top-1.5 left-1.5 right-1.5 flex items-center justify-between gap-1 px-2 py-1 rounded border text-[10px] backdrop-blur-xs ${
+              isDarkCanvas
+                ? 'bg-neutral-900/90 border-neutral-700 text-neutral-200'
+                : 'bg-white/90 border-slate-200 text-slate-700 shadow-xs'
+            }`}
+          >
+            <div
+              className="min-w-0 truncate"
+              title={
+                libraryPreviewData.methodName
+                  ? `${libraryPreviewData.label} · ${libraryPreviewData.methodName}`
+                  : libraryPreviewData.label
+              }
+            >
+              <span className="font-semibold">{libraryPreviewData.label}</span>
+              {libraryPreviewData.methodName && (
+                <span className="opacity-75">
+                  {' '}
+                  · {libraryPreviewData.methodName}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              title="Закрыть предпросмотр (Esc)"
+              aria-label="Закрыть предпросмотр"
+              onClick={() => setLibraryPreviewTarget(null)}
+              className={`p-0.5 rounded shrink-0 cursor-pointer ${
+                isDarkCanvas
+                  ? 'hover:bg-neutral-800 text-neutral-400 hover:text-neutral-100'
+                  : 'hover:bg-slate-100 text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <X className="w-3 h-3" />
+            </button>
           </div>
         </div>
       )}

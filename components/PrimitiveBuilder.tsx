@@ -733,6 +733,41 @@ export default function PrimitiveBuilder() {
     });
   }, [commitSplineChange, nodes.length, setPrimitiveReport]);
 
+  const handleStartNewPrimitive = useCallback(() => {
+    if (analysisAbortRef.current) {
+      analysisAbortRef.current.abort();
+      analysisAbortRef.current = null;
+    }
+    setIsAnalyzing(false);
+    setAnalysisError(null);
+    setSplinePast([]);
+    setSplineFuture([]);
+    setNodesDirect([]);
+    setPrimitiveReport(null);
+    setSelectedMethodId(null);
+    setManualParams(null);
+    setSelectedNodeIdx(null);
+    setSelectedSegIdx(null);
+    setWholeCurveSelected(false);
+    setPrimitiveUnderlay(null);
+    setPlacingUnderlayPivot(false);
+    setPivotSelected(false);
+    setToolMode('draw');
+    setEmptyHintDismissed(false);
+    setRightTab((tab) => (tab === 'results' ? 'params' : tab));
+    setSaveModalOpen(false);
+    setQuickExportModalOpen(false);
+    setSaveLabel('');
+    setSaveKey('');
+    setSaveDiffFeature('');
+    setSaveTermId('');
+    setSaveDescription('');
+    setSaveUrls([]);
+    setSavePrinted({});
+    setQuickExportLabel('');
+    setStatusMessage(null);
+  }, [setNodesDirect, setPrimitiveReport, setPrimitiveUnderlay]);
+
   const handleBuildCurveByMethod = useCallback(
     (method: ConstructionMethodSpec) => {
       if (nodes.length < 2) return;
@@ -2050,22 +2085,12 @@ export default function PrimitiveBuilder() {
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => {
-              commitSplineChange(() => []);
-              setPrimitiveReport(null);
-              setSelectedMethodId(null);
-              setManualParams(null);
-              setSelectedNodeIdx(null);
-              setSelectedSegIdx(null);
-              setPrimitiveUnderlay(null);
-              setPlacingUnderlayPivot(false);
-              setPivotSelected(false);
-              setToolMode('draw');
-            }}
+            onClick={handleStartNewPrimitive}
+            title="Начать построение нового примитива в этом разделе (данные раздела «Чертеж» не сбрасываются)"
             className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 rounded-md flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
           >
             <FilePlus2 className="w-3.5 h-3.5" />
-            <span>Новый проект</span>
+            <span>Новый примитив</span>
           </button>
 
           <button

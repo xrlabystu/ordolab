@@ -1,17 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { ConstructorElement } from '../lib/cad-engine';
+import { DXFBuilder, type ConstructorElement } from '../lib/cad-engine';
 import {
   applyTagToSelectedElements,
+  collectSelectedEndpointMarkers,
   collectUsedTags,
   deepCloneElement,
   elementOrDescendantMatchesTag,
+  flattenCompiledLeaves,
   groupSiblingsInTree,
   serializeElementsToPartsJson,
   serializeGroupForLibrary,
 } from '../lib/element-tree';
 import {
   DEFAULT_ELEMENT_TAGS,
+  DEFAULT_PARTS_DATASET,
   sanitizeTag,
   validatePartsDatasetInput,
 } from '../lib/parts-library';
@@ -183,3 +186,48 @@ test('Tags: grouping elements across level 0/1/2 and naming + tagging the group 
     assert.equal(tagged[1]?.tag, 'Фриз');
   }
 });
+
+test('Selection markers: hides start/end dots when nothing is selected and renders start/end points for selected elements or groups without duplicates', () => {
+  const tree: ConstructorElement[] = [
+    { id: 'el-1', name: 'polochka', args: { length: ['part', '*', 2] } },
+    {
+      id: 'grp-1',
+      name: 'g1',
+      label: 'Группа',
+      args: { part: 'part' },
+      isGroup: true,
+      groupLevel: 1,
+      children: [
+        { id: 'el-2', name: 'quarter_val_top', args: { height: ['part', '*', 3] } },
+        { id: 'el-3', name: 'polochka', args: { length: ['part', '*', 4] } },
+      ],
+    },
+    { id: 'el-4', name: 'polochka', args: { length: ['part', '*', 5] } },
+  ];
+
+  const compiled = new DXFBuilder(DEFAULT_PARTS_DATASET).compileProfile(tree, {
+    partMm: 10,
+    startXParts: 10,
+    close: false,
+  });
+  const leaves = flattenCompiledLeaves(compiled.items);
+
+  // Unselected -> strict drawing with 0 start/end dots
+  assert.deepEqual(collectSelectedEndpointMarkers(leaves, null, []), []);
+
+  // Single middle element selected -> both its start and end markers
+  const singleMiddle = collectSelectedEndpointMarkers(leaves, 'el-2', []);
+  assert.equal(singleMiddle.length, 2);
+  assert.equal(singleMiddle[0].kind, 'start');
+  assert.deepEqual({ x: singleMiddle[0].x, y: singleMiddle[0].y }, leaves[1].leaf.start);
+  assert.equal(singleMiddle[1].kind, 'end');
+  assert.deepEqual({ x: singleMiddle[1].x, y: singleMiddle[1].y }, leaves[1].leaf.end);
+
+  // Group selected -> start of first child + ends of both children (no duplicate at shared junction)
+  const groupMarkers = collectSelectedEndpointMarkers(leaves, 'grp-1', []);
+  assert.equal(groupMarkers.length, 3);
+  assert.equal(groupMarkers[0].key, 'start-el-2');
+  assert.equal(groupMarkers[1].key, 'end-el-2');
+  assert.equal(groupMarkers[2].key, 'end-el-3');
+});
+

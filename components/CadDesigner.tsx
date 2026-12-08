@@ -107,6 +107,7 @@ import {
   applyTagToSelectedElements,
   areAllGroupsCollapsed,
   buildDefaultArgsForLibraryNode,
+  collectSelectedEndpointMarkers,
   collectUsedTags,
   countLeafElements,
   duplicateElementInList,
@@ -6764,57 +6765,48 @@ export default function CadDesigner() {
                         );
                       })}
 
-                      {/* Junction Node Markers */}
-                      {leaves.map(({ leaf }, idx) => {
-                        const ptX = leaf.end.x;
-                        const ptY = -leaf.end.y;
-                        const isStep = leaf.isHorizontalStep;
-                        const isLast = idx === leaves.length - 1;
+                      {/* Start/End Markers for Selected Element(s) Only */}
+                      {collectSelectedEndpointMarkers(
+                        leaves,
+                        selectedId,
+                        selectedGroupIds
+                      ).map((marker) => {
+                        const fillColor = marker.isBoundary
+                          ? '#EF4444'
+                          : marker.kind === 'end' && marker.isHorizontalStep
+                            ? '#F59E0B'
+                            : '#22C55E';
+                        const radius = (marker.isBoundary ? 4.2 : 3.4) / zoom;
+                        const label =
+                          marker.kind === 'start' && marker.isBoundary
+                            ? `Старт (${formatNum(marker.x / partMm)}, ${formatNum(marker.y / partMm)}) п.`
+                            : marker.kind === 'start'
+                              ? `Начало узла ${marker.leafIndex + 1}: (${formatNum(marker.x / partMm)}, ${formatNum(marker.y / partMm)}) п. · ${formatNum(marker.x)} мм`
+                              : `Узел ${marker.leafIndex + 1}: (${formatNum(marker.x / partMm)}, ${formatNum(marker.y / partMm)}) п. · ${formatNum(marker.x)} мм`;
                         return (
-                          <g
-                            key={`node-${leaf.instanceId}`}
+                          <circle
+                            key={`node-${marker.key}`}
+                            cx={marker.x}
+                            cy={-marker.y}
+                            r={radius}
+                            fill={fillColor}
+                            stroke={isDarkCanvas ? '#0A0A0A' : '#F8FAFC'}
+                            strokeWidth={(marker.isBoundary ? 1.5 : 1.2) / zoom}
                             style={{
                               pointerEvents:
                                 marqueeState || canvasTool === 'marquee'
                                   ? 'none'
                                   : undefined,
                             }}
-                          >
-                            {idx === 0 && (
-                              <circle
-                                cx={leaf.start.x}
-                                cy={-leaf.start.y}
-                                r={4.2 / zoom}
-                                fill="#EF4444"
-                                stroke={isDarkCanvas ? '#0A0A0A' : '#F8FAFC'}
-                                strokeWidth={1.5 / zoom}
-                                onMouseEnter={() =>
-                                  setHoveredJunction({
-                                    x: leaf.start.x,
-                                    y: leaf.start.y,
-                                    label: `Старт (${formatNum(leaf.start.x / partMm)}, ${formatNum(leaf.start.y / partMm)}) п.`,
-                                  })
-                                }
-                                onMouseLeave={() => setHoveredJunction(null)}
-                              />
-                            )}
-                            <circle
-                              cx={ptX}
-                              cy={ptY}
-                              r={(isLast ? 4.2 : 3.4) / zoom}
-                              fill={isLast ? '#EF4444' : isStep ? '#F59E0B' : '#22C55E'}
-                              stroke={isDarkCanvas ? '#0A0A0A' : '#F8FAFC'}
-                              strokeWidth={1.2 / zoom}
-                              onMouseEnter={() =>
-                                setHoveredJunction({
-                                  x: leaf.end.x,
-                                  y: leaf.end.y,
-                                  label: `Узел ${idx + 1}: (${formatNum(leaf.end.x / partMm)}, ${formatNum(leaf.end.y / partMm)}) п. · ${formatNum(leaf.end.x)} мм`,
-                                })
-                              }
-                              onMouseLeave={() => setHoveredJunction(null)}
-                            />
-                          </g>
+                            onMouseEnter={() =>
+                              setHoveredJunction({
+                                x: marker.x,
+                                y: marker.y,
+                                label,
+                              })
+                            }
+                            onMouseLeave={() => setHoveredJunction(null)}
+                          />
                         );
                       })}
 
@@ -7710,41 +7702,29 @@ export default function CadDesigner() {
                         );
                       })}
 
-                      {leaves.map(({ leaf }, idx) => {
-                        const ptX = leaf.end.x;
-                        const ptY = -leaf.end.y;
-                        const isStep = leaf.isHorizontalStep;
-                        const isLast = idx === leaves.length - 1;
+                      {collectSelectedEndpointMarkers(
+                        leaves,
+                        selectedId,
+                        selectedGroupIds
+                      ).map((marker) => {
+                        const fillColor = marker.isBoundary
+                          ? '#EF4444'
+                          : marker.kind === 'end' && marker.isHorizontalStep
+                            ? '#F59E0B'
+                            : '#22C55E';
                         return (
-                          <g
-                            key={`loupe-node-${leaf.instanceId}`}
+                          <circle
+                            key={`loupe-node-${marker.key}`}
+                            cx={marker.x}
+                            cy={-marker.y}
+                            r={(marker.isBoundary ? 3.8 : 3) / tf.loupeZoom}
+                            fill={fillColor}
+                            stroke={isDarkCanvas ? '#0A0A0A' : '#F8FAFC'}
+                            strokeWidth={
+                              (marker.isBoundary ? 1.3 : 1.1) / tf.loupeZoom
+                            }
                             className="pointer-events-none"
-                          >
-                            {idx === 0 && (
-                              <circle
-                                cx={leaf.start.x}
-                                cy={-leaf.start.y}
-                                r={3.8 / tf.loupeZoom}
-                                fill="#EF4444"
-                                stroke={isDarkCanvas ? '#0A0A0A' : '#F8FAFC'}
-                                strokeWidth={1.3 / tf.loupeZoom}
-                              />
-                            )}
-                            <circle
-                              cx={ptX}
-                              cy={ptY}
-                              r={(isLast ? 3.8 : 3) / tf.loupeZoom}
-                              fill={
-                                isLast
-                                  ? '#EF4444'
-                                  : isStep
-                                    ? '#F59E0B'
-                                    : '#22C55E'
-                              }
-                              stroke={isDarkCanvas ? '#0A0A0A' : '#F8FAFC'}
-                              strokeWidth={1.1 / tf.loupeZoom}
-                            />
-                          </g>
+                          />
                         );
                       })}
 

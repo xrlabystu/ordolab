@@ -1028,4 +1028,69 @@ export function instantiateLibraryNodeElement(
   };
 }
 
+export interface SelectedEndpointMarker {
+  key: string;
+  x: number;
+  y: number;
+  kind: 'start' | 'end';
+  leafIndex: number;
+  isBoundary: boolean;
+  isHorizontalStep: boolean;
+}
+
+export function collectSelectedEndpointMarkers(
+  leaves: readonly FlattenedCompiledLeaf[],
+  selectedId: string | null,
+  selectedGroupIds: readonly string[]
+): SelectedEndpointMarker[] {
+  if (!selectedId && selectedGroupIds.length === 0) return [];
+  const selectedSet = new Set<string>(selectedGroupIds);
+  if (selectedId) selectedSet.add(selectedId);
+
+  const isLeafSelected = (entry: FlattenedCompiledLeaf): boolean =>
+    selectedSet.has(entry.leaf.instanceId) ||
+    entry.ancestorIds.some((gid) => selectedSet.has(gid));
+
+  const markers: SelectedEndpointMarker[] = [];
+  for (let idx = 0; idx < leaves.length; idx++) {
+    const entry = leaves[idx];
+    if (!isLeafSelected(entry)) continue;
+
+    const { leaf } = entry;
+    const prevEntry = idx > 0 ? leaves[idx - 1] : null;
+    const prevSelected = prevEntry ? isLeafSelected(prevEntry) : false;
+    const coincidesWithPrevEnd =
+      Boolean(prevEntry) &&
+      Math.hypot(
+        prevEntry!.leaf.end.x - leaf.start.x,
+        prevEntry!.leaf.end.y - leaf.start.y
+      ) < 1e-6;
+
+    if (!prevSelected || !coincidesWithPrevEnd) {
+      markers.push({
+        key: `start-${leaf.instanceId}`,
+        x: leaf.start.x,
+        y: leaf.start.y,
+        kind: 'start',
+        leafIndex: idx,
+        isBoundary: idx === 0,
+        isHorizontalStep: leaf.isHorizontalStep,
+      });
+    }
+
+    markers.push({
+      key: `end-${leaf.instanceId}`,
+      x: leaf.end.x,
+      y: leaf.end.y,
+      kind: 'end',
+      leafIndex: idx,
+      isBoundary: idx === leaves.length - 1,
+      isHorizontalStep: leaf.isHorizontalStep,
+    });
+  }
+
+  return markers;
+}
+
+
 

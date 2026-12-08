@@ -157,6 +157,7 @@ import {
 } from '@/lib/library-preview';
 import { resolveElementConstructionGeometry } from '@/lib/element-construction';
 import {
+  computePanForStationaryAnchor,
   getDefaultAnchorRef,
   resolveAnchorAfterRemoval,
   resolveAnchorRefForElements,
@@ -1412,6 +1413,9 @@ export default function CadDesigner() {
     (delta: -1 | 1) => {
       const nextStop = stepAnchorStop(compiled.items, resolvedAnchorRef, delta);
       if (!nextStop) return;
+      const nextStartXParts = Number((nextStop.point.x / partMm).toFixed(4));
+      const nextAnchorX = nextStartXParts * partMm;
+      const prevAnchorPoint = compiled.anchorPoint;
       commitDrawingChange(
         (curr) => ({
           ...curr,
@@ -1423,12 +1427,24 @@ export default function CadDesigner() {
         }),
         'anchorMove'
       );
-      setPan((prev) => ({
-        x: prev.x,
-        y: prev.y - nextStop.point.y * zoom,
-      }));
+      setPan((prev) =>
+        computePanForStationaryAnchor({
+          pan: prev,
+          zoom,
+          prevAnchorPoint,
+          nextAnchorX,
+        })
+      );
     },
-    [commitDrawingChange, compiled.items, resolvedAnchorRef, setPan, zoom]
+    [
+      commitDrawingChange,
+      compiled.anchorPoint,
+      compiled.items,
+      partMm,
+      resolvedAnchorRef,
+      setPan,
+      zoom,
+    ]
   );
 
   const fitSelectedOrAllToScreen = useCallback(() => {

@@ -250,3 +250,21 @@ export function stepAnchorStop(
   }
   return null;
 }
+
+export function computePanForStationaryAnchor({
+  pan,
+  zoom,
+  prevAnchorPoint,
+  nextAnchorX,
+}: {
+  pan: { x: number; y: number };
+  zoom: number;
+  prevAnchorPoint: Point2D;
+  nextAnchorX: number;
+}): { x: number; y: number } {
+  const safeZoom = Math.max(0.01, zoom);
+  return {
+    x: pan.x + (prevAnchorPoint.x - nextAnchorX) * safeZoom,
+    y: pan.y - prevAnchorPoint.y * safeZoom,
+  };
+}

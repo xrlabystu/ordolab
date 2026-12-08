@@ -8,6 +8,7 @@ import {
 import { buildDrawingExportPayload } from '../lib/element-tree';
 import {
   collectAnchorStops,
+  computePanForStationaryAnchor,
   getDefaultAnchorRef,
   resolveAnchorAfterRemoval,
   resolveAnchorRefForElements,
@@ -267,6 +268,86 @@ describe('anchor point (точка привязки)', () => {
       assert.ok('sample_cornice' in validation.dataset);
       assert.equal('drawingSettings' in validation.dataset, false);
     }
+  });
+
+  it('keeps anchor point visually stationary in the viewport while elements shift on ArrowDown/ArrowUp', () => {
+    const elements = makeSampleElements();
+    const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+    const partMm = 10;
+    const zoom = 2;
+    let pan = { x: 250, y: 300 };
+    let anchorRef = getDefaultAnchorRef(elements)!;
+    let startXParts = 12;
+
+    let compiled = builder.compileProfile(elements, {
+      partMm,
+      startXParts,
+      close: false,
+      anchor: anchorRef,
+    });
+
+    const toScreen = (pt: { x: number; y: number }, p: { x: number; y: number }) => ({
+      x: p.x + pt.x * zoom,
+      y: p.y - pt.y * zoom,
+    });
+
+    const initialAnchorScreen = toScreen(compiled.anchorPoint, pan);
+    const initialEl1StartScreen = toScreen(compiled.items[0].start, pan);
+
+    // Step down twice (onto el-2 end, which changes both X and Y)
+    for (let step = 0; step < 2; step++) {
+      const nextStop = stepAnchorStop(compiled.items, anchorRef, 1);
+      assert.ok(nextStop);
+      const nextStartXParts = Number((nextStop.point.x / partMm).toFixed(4));
+      pan = computePanForStationaryAnchor({
+        pan,
+        zoom,
+        prevAnchorPoint: compiled.anchorPoint,
+        nextAnchorX: nextStartXParts * partMm,
+      });
+      startXParts = nextStartXParts;
+      anchorRef = { elementId: nextStop.elementId, edge: nextStop.edge };
+      compiled = builder.compileProfile(elements, {
+        partMm,
+        startXParts,
+        close: false,
+        anchor: anchorRef,
+      });
+
+      const anchorScreen = toScreen(compiled.anchorPoint, pan);
+      assert.ok(Math.abs(anchorScreen.x - initialAnchorScreen.x) < 1e-6);
+      assert.ok(Math.abs(anchorScreen.y - initialAnchorScreen.y) < 1e-6);
+    }
+
+    // Elements shifted up and right on screen so el-2 end sits at the stationary anchor pixel
+    const shiftedEl1StartScreen = toScreen(compiled.items[0].start, pan);
+    const shiftedEl2EndScreen = toScreen(compiled.items[1].end, pan);
+    assert.ok(shiftedEl1StartScreen.y < initialEl1StartScreen.y);
+    assert.ok(shiftedEl1StartScreen.x > initialEl1StartScreen.x);
+    assert.ok(Math.abs(shiftedEl2EndScreen.x - initialAnchorScreen.x) < 1e-6);
+    assert.ok(Math.abs(shiftedEl2EndScreen.y - initialAnchorScreen.y) < 1e-6);
+
+    // Step back up once: anchor still stays at the exact same screen pixel
+    const upStop = stepAnchorStop(compiled.items, anchorRef, -1);
+    assert.ok(upStop);
+    const backStartXParts = Number((upStop.point.x / partMm).toFixed(4));
+    pan = computePanForStationaryAnchor({
+      pan,
+      zoom,
+      prevAnchorPoint: compiled.anchorPoint,
+      nextAnchorX: backStartXParts * partMm,
+    });
+    startXParts = backStartXParts;
+    anchorRef = { elementId: upStop.elementId, edge: upStop.edge };
+    compiled = builder.compileProfile(elements, {
+      partMm,
+      startXParts,
+      close: false,
+      anchor: anchorRef,
+    });
+    const backAnchorScreen = toScreen(compiled.anchorPoint, pan);
+    assert.ok(Math.abs(backAnchorScreen.x - initialAnchorScreen.x) < 1e-6);
+    assert.ok(Math.abs(backAnchorScreen.y - initialAnchorScreen.y) < 1e-6);
   });
 });
 

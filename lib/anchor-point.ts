@@ -1,9 +1,15 @@
-import type {
-  CompiledItemResult,
-  ConstructorElement,
-  Point2D,
+import {
+  DXFBuilder,
+  type CompiledItemResult,
+  type ConstructorElement,
+  type Point2D,
 } from './cad-engine';
-import { findElementById, flattenCompiledLeaves } from './element-tree';
+import {
+  findElementById,
+  flattenCompiledLeaves,
+  flattenElementLeaves,
+} from './element-tree';
+import type { LibraryAnchorSettings, PartsDataset } from './parts-library';
 
 export interface DrawingAnchorRef {
   elementId: string;
@@ -268,3 +274,99 @@ export function computePanForStationaryAnchor({
     y: pan.y - prevAnchorPoint.y * safeZoom,
   };
 }
+
+export function resolveAnchorFromDrawingSettings(
+  elements: readonly ConstructorElement[],
+  dataset: PartsDataset,
+  anchorSettings: LibraryAnchorSettings | null | undefined
+): DrawingAnchorRef | null {
+  if (elements.length === 0) return null;
+  if (!anchorSettings) return getDefaultAnchorRef(elements);
+
+  const leaves = flattenElementLeaves(elements);
+  if (leaves.length === 0) return getDefaultAnchorRef(elements);
+
+  const preferredEdge: 'start' | 'end' =
+    anchorSettings.edge === 'end' ? 'end' : 'start';
+
+  // 1. Exact leafIndex match (+ optional elementName verification)
+  if (
+    typeof anchorSettings.leafIndex === 'number' &&
+    Number.isInteger(anchorSettings.leafIndex) &&
+    anchorSettings.leafIndex >= 0 &&
+    anchorSettings.leafIndex < leaves.length
+  ) {
+    const leaf = leaves[anchorSettings.leafIndex];
+    if (!anchorSettings.elementName || leaf.name === anchorSettings.elementName) {
+      return { elementId: leaf.id, edge: preferredEdge };
+    }
+  }
+
+  // 2. Compile probe at part = 1 to resolve by stopIndex, offsetFromTopParts, or elementName
+  const probe = new DXFBuilder(dataset).compileProfile([...elements], {
+    partMm: 1,
+    startXParts: 0,
+    close: false,
+  });
+  const stops = collectAnchorStops(probe.items);
+  if (stops.length === 0) return getDefaultAnchorRef(elements);
+
+  if (
+    typeof anchorSettings.stopIndex === 'number' &&
+    Number.isInteger(anchorSettings.stopIndex) &&
+    anchorSettings.stopIndex >= 0 &&
+    anchorSettings.stopIndex < stops.length
+  ) {
+    const stop = stops[anchorSettings.stopIndex];
+    if (!anchorSettings.elementName || stop.name === anchorSettings.elementName) {
+      return { elementId: stop.elementId, edge: stop.edge };
+    }
+  }
+
+  if (
+    typeof anchorSettings.offsetFromTopParts === 'number' &&
+    Number.isFinite(anchorSettings.offsetFromTopParts)
+  ) {
+    const targetOffset = anchorSettings.offsetFromTopParts;
+    let bestStop: AnchorStop | null = null;
+    let bestScore = Infinity;
+
+    for (const stop of stops) {
+      const stopOffset = probe.startPoint.y - stop.point.y;
+      const dist = Math.abs(stopOffset - targetOffset);
+      const namePenalty =
+        anchorSettings.elementName && stop.name !== anchorSettings.elementName
+          ? 0.01
+          : 0;
+      const edgePenalty =
+        anchorSettings.edge && stop.edge !== anchorSettings.edge ? 0.005 : 0;
+      const score = dist + namePenalty + edgePenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        bestStop = stop;
+      }
+    }
+
+    if (bestStop) {
+      return { elementId: bestStop.elementId, edge: bestStop.edge };
+    }
+  }
+
+  if (anchorSettings.elementName) {
+    const byNameAndEdge = stops.find(
+      (s) =>
+        s.name === anchorSettings.elementName &&
+        (!anchorSettings.edge || s.edge === anchorSettings.edge)
+    );
+    if (byNameAndEdge) {
+      return { elementId: byNameAndEdge.elementId, edge: byNameAndEdge.edge };
+    }
+    const byLeafName = leaves.find((l) => l.name === anchorSettings.elementName);
+    if (byLeafName) {
+      return { elementId: byLeafName.id, edge: preferredEdge };
+    }
+  }
+
+  return getDefaultAnchorRef(elements);
+}
+

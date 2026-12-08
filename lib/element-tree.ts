@@ -1,13 +1,16 @@
-import type {
-  CompiledItemResult,
-  ConstructorElement,
-  GroupLevel,
+import {
+  decodeParam,
+  type CompiledItemResult,
+  type ConstructorElement,
+  type GroupLevel,
 } from './cad-engine';
 import {
   sanitizeDatasetKey,
   sanitizeSourceInfo,
   sanitizeTag,
+  type ElementSourceInfo,
   type LibraryNode,
+  type ParamExpr,
   type PartCall,
   type PartsDataset,
 } from './parts-library';
@@ -847,4 +850,182 @@ export function applyTagToSelectedElements(
 
   return patch(elements).items;
 }
+
+export function flattenElementLeaves(
+  elements: readonly ConstructorElement[],
+  out: ConstructorElement[] = []
+): ConstructorElement[] {
+  for (const el of elements) {
+    if (el.isGroup && el.children) {
+      flattenElementLeaves(el.children, out);
+    } else {
+      out.push(el);
+    }
+  }
+  return out;
+}
+
+const INSTANTIATE_DIMENSIONLESS_KEYS = new Set(['quarter', 'd', 'left']);
+
+function makeScaledPartExpr(coeff: number): ParamExpr {
+  const rounded = Math.round(coeff * 10000) / 10000;
+  if (rounded === 0) return 0;
+  if (rounded === 1) return 'part';
+  return ['part', '*', rounded];
+}
+
+export function buildDefaultArgsForLibraryNode(
+  node: LibraryNode
+): Record<string, ParamExpr | boolean> {
+  const args: Record<string, ParamExpr | boolean> = {};
+  for (const argName of node.args) {
+    if (argName === 'part') {
+      args[argName] = 'part';
+    } else if (argName === 'height') {
+      const defaultH = node.primitiveMeta?.endOffset?.dy;
+      args[argName] = makeScaledPartExpr(
+        defaultH !== undefined && Math.abs(defaultH) > 1e-3 ? defaultH : 2
+      );
+    } else if (argName === 'length') {
+      args[argName] = makeScaledPartExpr(2);
+    } else if (argName === 'width') {
+      const defaultW = node.primitiveMeta?.endOffset?.dx;
+      args[argName] = makeScaledPartExpr(
+        defaultW !== undefined && Math.abs(defaultW) > 1e-3 ? defaultW : 2
+      );
+    } else {
+      args[argName] = makeScaledPartExpr(1);
+    }
+  }
+  return args;
+}
+
+export function instantiateLibraryNodeElement(
+  key: string,
+  nodeArgs: Record<string, ParamExpr | boolean>,
+  dataset: PartsDataset,
+  makeId: () => string,
+  options?: {
+    tag?: string;
+    source?: ElementSourceInfo;
+    collapsed?: boolean;
+  },
+  visiting: Set<string> = new Set()
+): ConstructorElement {
+  const node = dataset[key];
+  const nodeTag = sanitizeTag(options?.tag ?? node?.tag);
+  const nodeSource = sanitizeSourceInfo(options?.source ?? node?.source);
+
+  if (
+    !node ||
+    node.level < 1 ||
+    node.parts.length === 0 ||
+    visiting.has(key)
+  ) {
+    return {
+      id: makeId(),
+      name: key,
+      args: { ...nodeArgs },
+      ...(nodeTag ? { tag: nodeTag } : {}),
+      ...(nodeSource ? { source: nodeSource } : {}),
+    };
+  }
+
+  const evalScope: Record<string, number | boolean> = { part: 1 };
+  for (const [k, v] of Object.entries(nodeArgs)) {
+    if (typeof v === 'boolean') {
+      evalScope[k] = v;
+    } else {
+      evalScope[k] = decodeParam(v, { part: 1 });
+    }
+  }
+
+  const nextVisiting = new Set(visiting);
+  nextVisiting.add(key);
+
+  const children: ConstructorElement[] = node.parts
+    .filter((sub) => sub.name !== key)
+    .map((sub) => {
+      const scaledArgs: Record<string, ParamExpr | boolean> = {};
+      for (const [k, v] of Object.entries(sub.args)) {
+        if (typeof v === 'boolean') {
+          scaledArgs[k] = v;
+        } else if (
+          typeof v === 'string' &&
+          v in evalScope &&
+          typeof evalScope[v] === 'boolean'
+        ) {
+          scaledArgs[k] = evalScope[v];
+        } else if (INSTANTIATE_DIMENSIONLESS_KEYS.has(k)) {
+          scaledArgs[k] =
+            typeof v === 'string' && v in nodeArgs
+              ? nodeArgs[v]
+              : decodeParam(v, evalScope);
+        } else {
+          scaledArgs[k] = makeScaledPartExpr(decodeParam(v, evalScope));
+        }
+      }
+
+      const subDef = dataset[sub.name];
+      if (
+        subDef &&
+        subDef.level >= 1 &&
+        scaledArgs.part === undefined &&
+        subDef.args.includes('part')
+      ) {
+        scaledArgs.part = makeScaledPartExpr(
+          typeof evalScope.part === 'number' ? evalScope.part : 1
+        );
+      }
+
+      const subTag = sanitizeTag(sub.tag ?? subDef?.tag);
+      const subSource = sanitizeSourceInfo(sub.source ?? subDef?.source);
+
+      if (
+        subDef &&
+        subDef.level >= 1 &&
+        subDef.parts.length > 0 &&
+        !nextVisiting.has(sub.name)
+      ) {
+        return instantiateLibraryNodeElement(
+          sub.name,
+          scaledArgs,
+          dataset,
+          makeId,
+          {
+            tag: subTag,
+            source: subSource,
+            collapsed: false,
+          },
+          nextVisiting
+        );
+      }
+
+      return {
+        id: makeId(),
+        name: sub.name,
+        args: scaledArgs,
+        ...(subTag ? { tag: subTag } : {}),
+        ...(subSource ? { source: subSource } : {}),
+      };
+    });
+
+  const targetGroupLevel: GroupLevel =
+    node.level >= 2 ? 2 : node.level === 1 ? 1 : 0;
+
+  return {
+    id: makeId(),
+    name: key,
+    label: node.label || key,
+    libraryKey: key,
+    args: { ...nodeArgs },
+    isGroup: true,
+    groupLevel: targetGroupLevel,
+    collapsed: options?.collapsed ?? true,
+    ...(nodeTag ? { tag: nodeTag } : {}),
+    ...(nodeSource ? { source: nodeSource } : {}),
+    children,
+  };
+}
+
 

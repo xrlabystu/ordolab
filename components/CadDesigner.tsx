@@ -106,6 +106,7 @@ import {
 import {
   applyTagToSelectedElements,
   areAllGroupsCollapsed,
+  buildDefaultArgsForLibraryNode,
   collectUsedTags,
   countLeafElements,
   duplicateElementInList,
@@ -113,6 +114,7 @@ import {
   findElementById,
   findParentId,
   flattenCompiledLeaves,
+  flattenElementLeaves,
   getAllElementIdsInOrder,
   getRangeSelectionIds,
   getVisibleElementIdsInOrder,
@@ -120,6 +122,7 @@ import {
   groupSiblingsInTree,
   hasAnyGroups,
   insertElementInTree,
+  instantiateLibraryNodeElement,
   moveElementInList,
   removeElementFromTree,
   removeElementsFromTree,
@@ -159,9 +162,11 @@ import {
 } from '@/lib/library-preview';
 import { resolveElementConstructionGeometry } from '@/lib/element-construction';
 import {
+  collectAnchorStops,
   computePanForStationaryAnchor,
   getDefaultAnchorRef,
   resolveAnchorAfterRemoval,
+  resolveAnchorFromDrawingSettings,
   resolveAnchorRefForElements,
   resolveAnchorStop,
   stepAnchorStop,
@@ -788,6 +793,7 @@ export default function CadDesigner() {
   );
 
   const pendingCenterElementIdRef = useRef<string | null>(null);
+  const pendingFitToScreenRef = useRef(false);
 
   const centerViewportOnItem = useCallback(
     (item: CompiledItemResult) => {
@@ -1049,13 +1055,19 @@ export default function CadDesigner() {
   }, [fitToScreen, hasInitialFit, setHasInitialFit]);
 
   useEffect(() => {
+    if (pendingFitToScreenRef.current && compiled.items.length > 0) {
+      pendingFitToScreenRef.current = false;
+      pendingCenterElementIdRef.current = null;
+      fitToScreen();
+      return;
+    }
     const targetId = pendingCenterElementIdRef.current;
     if (!targetId) return;
     const item = findCompiledById(compiled.items, targetId);
     if (!item) return;
     pendingCenterElementIdRef.current = null;
     centerViewportOnItem(item);
-  }, [compiled, centerViewportOnItem]);
+  }, [compiled, centerViewportOnItem, fitToScreen]);
 
   useEffect(() => {
     if (!isCanvasFullscreen) return;
@@ -1255,51 +1267,87 @@ export default function CadDesigner() {
   const addLibraryNode = (name: string) => {
     const node = dataset[name];
     if (!node) return;
-    const args: Record<string, ParamExpr | boolean> = {};
-    for (const argName of node.args) {
-      if (argName === 'part') {
-        args[argName] = 'part';
-      } else if (argName === 'height') {
-        const defaultH = node.primitiveMeta?.endOffset?.dy;
-        args[argName] = makePartExpr(
-          defaultH !== undefined && Math.abs(defaultH) > 1e-3 ? defaultH : 2
-        );
-      } else if (argName === 'length') {
-        args[argName] = makePartExpr(2);
-      } else if (argName === 'width') {
-        const defaultW = node.primitiveMeta?.endOffset?.dx;
-        args[argName] = makePartExpr(
-          defaultW !== undefined && Math.abs(defaultW) > 1e-3 ? defaultW : 2
-        );
-      } else {
-        args[argName] = makePartExpr(1);
-      }
-    }
+    const isFirstElement = elements.length === 0;
+    const savedSettings = isFirstElement ? node.drawingSettings : undefined;
+    const shouldExpandComposite = Boolean(
+      isFirstElement &&
+        savedSettings?.anchorPoint &&
+        node.level >= 1 &&
+        node.parts.length > 0
+    );
+    const args = buildDefaultArgsForLibraryNode(node);
     const nextTag = sanitizeTag(node.tag);
-    const next: ConstructorElement = {
-      id: makeId(),
-      name,
-      args,
-      ...(nextTag ? { tag: nextTag } : {}),
-      ...(node.source ? { source: sanitizeSourceInfo(node.source) } : {}),
-    };
+    const next: ConstructorElement = shouldExpandComposite
+      ? instantiateLibraryNodeElement(name, args, dataset, makeId, {
+          collapsed: true,
+        })
+      : {
+          id: makeId(),
+          name,
+          args,
+          ...(nextTag ? { tag: nextTag } : {}),
+          ...(node.source ? { source: sanitizeSourceInfo(node.source) } : {}),
+        };
+
+    if (savedSettings?.scaleSizeTarget) {
+      setScaleSizeTarget(savedSettings.scaleSizeTarget);
+    }
+
     setHasInitialFit(true);
-    pendingCenterElementIdRef.current = next.id;
+    if (isFirstElement && (savedSettings || node.level >= 1)) {
+      pendingCenterElementIdRef.current = null;
+      pendingFitToScreenRef.current = true;
+    } else {
+      pendingFitToScreenRef.current = false;
+      pendingCenterElementIdRef.current = next.id;
+    }
+
     commitDrawingChange((curr) => {
-      const pinnedAnchor = resolveAnchorRefForElements(
-        curr.elements,
-        curr.anchorPoint
-      );
+      const currIsFirst = curr.elements.length === 0;
+      const currSettings = currIsFirst ? node.drawingSettings : undefined;
+      const pinnedAnchor = currIsFirst
+        ? null
+        : resolveAnchorRefForElements(curr.elements, curr.anchorPoint);
       const nextElements = insertElementInTree(
         curr.elements,
         next,
         insertPosition,
         selectedId
       );
+      const resolvedSavedAnchor = currSettings?.anchorPoint
+        ? resolveAnchorFromDrawingSettings(
+            nextElements,
+            dataset,
+            currSettings.anchorPoint
+          )
+        : null;
+      const savedStartXParts = currSettings?.anchorPoint?.startXParts;
+      const nextStartXParts =
+        currIsFirst &&
+        typeof savedStartXParts === 'number' &&
+        Number.isFinite(savedStartXParts)
+          ? savedStartXParts
+          : curr.startXParts;
+      const shouldRenameProfile =
+        currIsFirst &&
+        currSettings &&
+        (!curr.profileName.trim() ||
+          curr.profileName === 'custom_profile' ||
+          curr.profileName === PRESET_TUSCAN_PEDESTAL.name);
+
       return {
         ...curr,
+        ...(currSettings
+          ? {
+              moduleParts: currSettings.moduleParts,
+              partMm: currSettings.partMm,
+              startXParts: nextStartXParts,
+              ...(shouldRenameProfile ? { profileName: name } : {}),
+            }
+          : {}),
         elements: nextElements,
-        anchorPoint: pinnedAnchor ?? getDefaultAnchorRef(nextElements),
+        anchorPoint:
+          resolvedSavedAnchor ?? pinnedAnchor ?? getDefaultAnchorRef(nextElements),
       };
     });
     setIsAnchorSelected(false);
@@ -2701,6 +2749,56 @@ export default function CadDesigner() {
 
   const handleSaveGroupToLibrary = (group: ConstructorElement) => {
     const { rootKey, entries } = serializeGroupForLibrary(group, dataset);
+    const groupLeaves = flattenElementLeaves([group]);
+    const anchorLeafId =
+      resolvedAnchorStop?.elementId ?? resolvedAnchorRef?.elementId ?? null;
+    const groupLeafIdx = anchorLeafId
+      ? groupLeaves.findIndex((leaf) => leaf.id === anchorLeafId)
+      : -1;
+    if (groupLeafIdx >= 0 && entries[rootKey]) {
+      const roundCoord = (val: number) => {
+        const r = Number(val.toFixed(6));
+        return Object.is(r, -0) ? 0 : r;
+      };
+      const compiledGroup = findCompiledById(compiled.items, group.id);
+      const groupStops = compiledGroup ? collectAnchorStops([compiledGroup]) : [];
+      const groupAnchorEdge: 'start' | 'end' =
+        resolvedAnchorStop?.edge ?? resolvedAnchorRef?.edge ?? 'start';
+      const groupStopIdx = groupStops.findIndex(
+        (s) => s.elementId === anchorLeafId && s.edge === groupAnchorEdge
+      );
+      const matchedStop =
+        groupStopIdx >= 0 ? groupStops[groupStopIdx] : resolvedAnchorStop;
+      const anchorPt = matchedStop?.point ?? compiled.anchorPoint;
+      const topY = compiledGroup ? compiledGroup.start.y : compiled.startPoint.y;
+      const offsetFromTopMm = roundCoord(topY - anchorPt.y);
+      const anchorStartXParts =
+        partMm > 0 ? roundCoord(anchorPt.x / partMm) : roundCoord(startXParts);
+
+      entries[rootKey] = {
+        ...entries[rootKey],
+        drawingSettings: {
+          moduleParts,
+          partMm: roundCoord(partMm),
+          moduleMm: roundCoord(partMm * moduleParts),
+          scaleSizeTarget,
+          anchorPoint: {
+            startXParts: anchorStartXParts,
+            startXMm: roundCoord(anchorStartXParts * partMm),
+            elementName:
+              matchedStop?.name ?? groupLeaves[groupLeafIdx]?.name ?? null,
+            edge: groupAnchorEdge,
+            stopIndex: groupStopIdx >= 0 ? groupStopIdx : null,
+            leafIndex: groupLeafIdx,
+            xMm: roundCoord(anchorPt.x),
+            yMm: roundCoord(anchorPt.y),
+            offsetFromTopMm,
+            offsetFromTopParts:
+              partMm > 0 ? roundCoord(offsetFromTopMm / partMm) : 0,
+          },
+        },
+      };
+    }
     setDataset((prev) => ({ ...prev, ...entries }));
     if (group.libraryKey !== rootKey) {
       replacePresentElements((prev) =>

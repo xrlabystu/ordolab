@@ -37,6 +37,28 @@ export interface PrimitiveLibraryMeta {
   constructionDescription?: string;
 }
 
+export interface LibraryAnchorSettings {
+  startXParts: number;
+  startXMm?: number;
+  elementId?: string | null;
+  elementName?: string | null;
+  edge?: 'start' | 'end' | null;
+  stopIndex?: number | null;
+  leafIndex?: number | null;
+  xMm?: number;
+  yMm?: number;
+  offsetFromTopMm?: number;
+  offsetFromTopParts?: number;
+}
+
+export interface LibraryDrawingSettings {
+  moduleParts: 12 | 18;
+  partMm: number;
+  moduleMm?: number;
+  scaleSizeTarget?: 'part' | 'module';
+  anchorPoint?: LibraryAnchorSettings;
+}
+
 export interface LibraryNode {
   level: number;
   label?: string;
@@ -48,6 +70,7 @@ export interface LibraryNode {
   methodVersion?: string;
   semanticTermId?: string;
   primitiveMeta?: PrimitiveLibraryMeta;
+  drawingSettings?: LibraryDrawingSettings;
   source?: ElementSourceInfo;
   args: string[];
   parts: PartCall[];
@@ -224,12 +247,119 @@ export function sanitizeDatasetKey(raw: string, fallback: string): string {
 
 export const DRAWING_SETTINGS_KEY = 'drawingSettings' as const;
 
+export function sanitizeDrawingSettings(
+  raw: unknown
+): LibraryDrawingSettings | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+
+  const moduleParts: 12 | 18 = obj.moduleParts === 18 ? 18 : 12;
+  const rawPartMm =
+    typeof obj.partMm === 'number' &&
+    Number.isFinite(obj.partMm) &&
+    obj.partMm > 0
+      ? obj.partMm
+      : undefined;
+  const rawModuleMm =
+    typeof obj.moduleMm === 'number' &&
+    Number.isFinite(obj.moduleMm) &&
+    obj.moduleMm > 0
+      ? obj.moduleMm
+      : undefined;
+  const partMm =
+    rawPartMm ??
+    (rawModuleMm !== undefined ? rawModuleMm / moduleParts : undefined);
+  if (partMm === undefined || !(partMm > 0)) return undefined;
+
+  const scaleSizeTarget =
+    obj.scaleSizeTarget === 'module'
+      ? 'module'
+      : obj.scaleSizeTarget === 'part'
+        ? 'part'
+        : undefined;
+
+  let anchorPoint: LibraryAnchorSettings | undefined;
+  if (
+    obj.anchorPoint &&
+    typeof obj.anchorPoint === 'object' &&
+    !Array.isArray(obj.anchorPoint)
+  ) {
+    const ap = obj.anchorPoint as Record<string, unknown>;
+    const startXParts =
+      typeof ap.startXParts === 'number' && Number.isFinite(ap.startXParts)
+        ? ap.startXParts
+        : typeof ap.startXMm === 'number' && Number.isFinite(ap.startXMm)
+          ? ap.startXMm / partMm
+          : 0;
+    const edge =
+      ap.edge === 'start' || ap.edge === 'end' ? ap.edge : null;
+    const stopIndex =
+      typeof ap.stopIndex === 'number' &&
+      Number.isInteger(ap.stopIndex) &&
+      ap.stopIndex >= 0
+        ? ap.stopIndex
+        : null;
+    const leafIndex =
+      typeof ap.leafIndex === 'number' &&
+      Number.isInteger(ap.leafIndex) &&
+      ap.leafIndex >= 0
+        ? ap.leafIndex
+        : null;
+    const elementName =
+      typeof ap.elementName === 'string' && ap.elementName.trim()
+        ? ap.elementName.trim()
+        : null;
+    const elementId =
+      typeof ap.elementId === 'string' && ap.elementId.trim()
+        ? ap.elementId.trim()
+        : null;
+
+    anchorPoint = {
+      startXParts,
+      ...(typeof ap.startXMm === 'number' && Number.isFinite(ap.startXMm)
+        ? { startXMm: ap.startXMm }
+        : {}),
+      ...(elementId !== null ? { elementId } : {}),
+      ...(elementName !== null ? { elementName } : {}),
+      edge,
+      stopIndex,
+      leafIndex,
+      ...(typeof ap.xMm === 'number' && Number.isFinite(ap.xMm)
+        ? { xMm: ap.xMm }
+        : {}),
+      ...(typeof ap.yMm === 'number' && Number.isFinite(ap.yMm)
+        ? { yMm: ap.yMm }
+        : {}),
+      ...(typeof ap.offsetFromTopMm === 'number' &&
+      Number.isFinite(ap.offsetFromTopMm)
+        ? { offsetFromTopMm: ap.offsetFromTopMm }
+        : {}),
+      ...(typeof ap.offsetFromTopParts === 'number' &&
+      Number.isFinite(ap.offsetFromTopParts)
+        ? { offsetFromTopParts: ap.offsetFromTopParts }
+        : {}),
+    };
+  }
+
+  return {
+    moduleParts,
+    partMm,
+    ...(rawModuleMm !== undefined ? { moduleMm: rawModuleMm } : {}),
+    ...(scaleSizeTarget ? { scaleSizeTarget } : {}),
+    ...(anchorPoint ? { anchorPoint } : {}),
+  };
+}
+
 export function validatePartsDatasetInput(
   body: unknown
 ): { ok: true; dataset: PartsDataset } | { ok: false; error: string } {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { ok: false, error: 'Ожидается JSON-объект в формате parts.json' };
   }
+
+  const topLevelSettings = sanitizeDrawingSettings(
+    (body as Record<string, unknown>)[DRAWING_SETTINGS_KEY]
+  );
 
   const validated: PartsDataset = {};
   for (const [key, node] of Object.entries(body)) {
@@ -282,6 +412,8 @@ export function validatePartsDatasetInput(
         ? (candidate.primitiveMeta as PrimitiveLibraryMeta)
         : undefined;
 
+    const nodeDrawingSettings = sanitizeDrawingSettings(candidate.drawingSettings);
+
     validated[key] = {
       level: candidate.level,
       label: typeof candidate.label === 'string' ? candidate.label : key,
@@ -294,6 +426,7 @@ export function validatePartsDatasetInput(
       ...(methodVersion ? { methodVersion } : {}),
       ...(semanticTermId ? { semanticTermId } : {}),
       ...(primitiveMeta ? { primitiveMeta } : {}),
+      ...(nodeDrawingSettings ? { drawingSettings: nodeDrawingSettings } : {}),
       ...(sanitizedSource ? { source: sanitizedSource } : {}),
       args: candidate.args.map(String),
       parts: candidate.parts.map((p) => {
@@ -339,6 +472,28 @@ export function validatePartsDatasetInput(
         ok: false,
         error: `Обнаружена циклическая ссылка в узле "${cycleKey}": элемент не может ссылаться сам на себя`,
       };
+    }
+  }
+
+  if (topLevelSettings) {
+    const referencedKeys = new Set<string>();
+    for (const node of Object.values(validated)) {
+      for (const part of node.parts) {
+        if (part.name && part.name in validated) {
+          referencedKeys.add(part.name);
+        }
+      }
+    }
+    const allKeys = Object.keys(validated);
+    const rootKeys = allKeys.filter((k) => !referencedKeys.has(k));
+    const targets = rootKeys.length > 0 ? rootKeys : allKeys;
+    for (const targetKey of targets) {
+      if (!validated[targetKey].drawingSettings) {
+        validated[targetKey] = {
+          ...validated[targetKey],
+          drawingSettings: topLevelSettings,
+        };
+      }
     }
   }
 
@@ -653,6 +808,24 @@ export const DEFAULT_PARTS_DATASET: PartsDataset = {
     label: 'Тосканский по Виньоле',
     description:
       'Тосканский ордер по Виньоле (1 модуль = 12 парт): антаблемент, капитель, ствол колонны, база и пьедестал',
+    drawingSettings: {
+      moduleParts: 12,
+      partMm: 12,
+      moduleMm: 144,
+      scaleSizeTarget: 'part',
+      anchorPoint: {
+        startXParts: 16.5,
+        startXMm: 198,
+        elementName: 'polochka',
+        edge: 'end',
+        stopIndex: 41,
+        leafIndex: 40,
+        xMm: 198,
+        yMm: 0,
+        offsetFromTopMm: 2520,
+        offsetFromTopParts: 210,
+      },
+    },
     args: ['part'],
     parts: [
       { name: 'quarter_val_top', args: { height: ['part', '*', 4] } },

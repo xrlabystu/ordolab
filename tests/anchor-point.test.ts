@@ -5,12 +5,18 @@ import {
   DEFAULT_PARTS_DATASET,
   validatePartsDatasetInput,
 } from '../lib/parts-library';
-import { buildDrawingExportPayload } from '../lib/element-tree';
+import {
+  buildDefaultArgsForLibraryNode,
+  buildDrawingExportPayload,
+  flattenElementLeaves,
+  instantiateLibraryNodeElement,
+} from '../lib/element-tree';
 import {
   collectAnchorStops,
   computePanForStationaryAnchor,
   getDefaultAnchorRef,
   resolveAnchorAfterRemoval,
+  resolveAnchorFromDrawingSettings,
   resolveAnchorRefForElements,
   resolveAnchorStop,
   stepAnchorStop,
@@ -349,5 +355,181 @@ describe('anchor point (точка привязки)', () => {
     assert.ok(Math.abs(backAnchorScreen.x - initialAnchorScreen.x) < 1e-6);
     assert.ok(Math.abs(backAnchorScreen.y - initialAnchorScreen.y) < 1e-6);
   });
+
+  it('restores anchor point and part/module settings for toskanskiy_po_vinole on first add', () => {
+    const node = DEFAULT_PARTS_DATASET.toskanskiy_po_vinole;
+    assert.ok(node.drawingSettings?.anchorPoint);
+
+    let seq = 0;
+    const makeTestId = () => `vignola-${++seq}`;
+    const instantiated = instantiateLibraryNodeElement(
+      'toskanskiy_po_vinole',
+      buildDefaultArgsForLibraryNode(node),
+      DEFAULT_PARTS_DATASET,
+      makeTestId,
+      { collapsed: true }
+    );
+
+    assert.equal(instantiated.isGroup, true);
+    assert.equal(instantiated.groupLevel, 2);
+    const leaves = flattenElementLeaves([instantiated]);
+    assert.equal(leaves.length, node.parts.length);
+
+    const anchorRef = resolveAnchorFromDrawingSettings(
+      [instantiated],
+      DEFAULT_PARTS_DATASET,
+      node.drawingSettings.anchorPoint
+    );
+    assert.ok(anchorRef);
+    assert.equal(anchorRef.elementId, leaves[40].id);
+    assert.equal(anchorRef.edge, 'end');
+
+    const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+    const compiled = builder.compileProfile([instantiated], {
+      partMm: node.drawingSettings.partMm,
+      startXParts: node.drawingSettings.anchorPoint.startXParts,
+      close: true,
+      anchor: anchorRef,
+    });
+
+    assert.equal(node.drawingSettings.moduleParts, 12);
+    assert.equal(node.drawingSettings.partMm, 12);
+    assert.equal(compiled.anchorPoint.x, 198);
+    assert.equal(compiled.anchorPoint.y, 0);
+    assert.ok(Math.abs(compiled.startPoint.y - 2520) < 1e-6);
+    assert.ok(
+      Math.abs(compiled.startPoint.y / node.drawingSettings.partMm - 210) < 1e-6
+    );
+  });
+
+  it('round-trips drawingSettings and anchor point through exported JSON -> import -> first add instantiation', () => {
+    const nestedElements: ConstructorElement[] = [
+      {
+        id: 'grp-cornice',
+        name: 'cornice_part',
+        label: 'Карниз',
+        isGroup: true,
+        groupLevel: 1,
+        args: { part: 'part' },
+        children: [
+          {
+            id: 'leaf-1',
+            name: 'polochka',
+            args: { length: ['part', '*', 3] },
+          },
+          {
+            id: 'leaf-2',
+            name: 'quarter_val_top',
+            args: { height: ['part', '*', 2] },
+          },
+        ],
+      },
+      {
+        id: 'leaf-3',
+        name: 'polochka',
+        args: { length: ['part', '*', 5] },
+      },
+    ];
+
+    const partMm = 15;
+    const moduleParts = 18 as const;
+    const startXParts = 8.5;
+    const anchorRef = { elementId: 'leaf-2', edge: 'end' as const };
+
+    const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+    const compiled = builder.compileProfile(nestedElements, {
+      partMm,
+      startXParts,
+      close: false,
+      anchor: anchorRef,
+    });
+    const stop = resolveAnchorStop(compiled.items, anchorRef);
+    assert.ok(stop);
+
+    const payload = buildDrawingExportPayload(
+      nestedElements,
+      'ionic_custom',
+      'Ионический образец',
+      DEFAULT_PARTS_DATASET,
+      {
+        moduleParts,
+        partMm,
+        moduleMm: partMm * moduleParts,
+        scaleSizeTarget: 'module',
+        anchorPoint: {
+          startXParts,
+          startXMm: startXParts * partMm,
+          elementId: stop.elementId,
+          elementName: stop.name,
+          edge: stop.edge,
+          stopIndex: stop.index,
+          leafIndex: stop.leafIndex,
+          xMm: compiled.anchorPoint.x,
+          yMm: compiled.anchorPoint.y,
+          offsetFromTopMm: compiled.startPoint.y - compiled.anchorPoint.y,
+          offsetFromTopParts:
+            (compiled.startPoint.y - compiled.anchorPoint.y) / partMm,
+        },
+      }
+    );
+
+    const imported = validatePartsDatasetInput(
+      JSON.parse(JSON.stringify(payload))
+    );
+    assert.equal(imported.ok, true);
+    if (!imported.ok) return;
+
+    const rootNode = imported.dataset.ionic_custom;
+    assert.ok(rootNode?.drawingSettings);
+    assert.equal(rootNode.drawingSettings.moduleParts, 18);
+    assert.equal(rootNode.drawingSettings.partMm, 15);
+    assert.equal(rootNode.drawingSettings.scaleSizeTarget, 'module');
+    // Nested helper node should not steal root drawingSettings
+    assert.equal(imported.dataset.karniz?.drawingSettings, undefined);
+
+    const mergedDataset = { ...DEFAULT_PARTS_DATASET, ...imported.dataset };
+    let seq = 0;
+    const instantiated = instantiateLibraryNodeElement(
+      'ionic_custom',
+      buildDefaultArgsForLibraryNode(rootNode),
+      mergedDataset,
+      () => `imp-${++seq}`,
+      { collapsed: true }
+    );
+
+    const restoredAnchor = resolveAnchorFromDrawingSettings(
+      [instantiated],
+      mergedDataset,
+      rootNode.drawingSettings.anchorPoint
+    );
+    assert.ok(restoredAnchor);
+
+    // Also test fallback by offsetFromTopParts when leafIndex/stopIndex are omitted
+    const fallbackAnchor = resolveAnchorFromDrawingSettings(
+      [instantiated],
+      mergedDataset,
+      {
+        startXParts: rootNode.drawingSettings.anchorPoint!.startXParts,
+        elementName: rootNode.drawingSettings.anchorPoint!.elementName,
+        edge: rootNode.drawingSettings.anchorPoint!.edge,
+        offsetFromTopParts:
+          rootNode.drawingSettings.anchorPoint!.offsetFromTopParts,
+      }
+    );
+    assert.deepEqual(fallbackAnchor, restoredAnchor);
+
+    const recompiled = new DXFBuilder(mergedDataset).compileProfile(
+      [instantiated],
+      {
+        partMm: rootNode.drawingSettings.partMm,
+        startXParts: rootNode.drawingSettings.anchorPoint!.startXParts,
+        close: false,
+        anchor: restoredAnchor,
+      }
+    );
+    assert.deepEqual(recompiled.anchorPoint, { x: 127.5, y: 0 });
+    assert.ok(Math.abs(recompiled.startPoint.y - 75) < 1e-6);
+  });
 });
+
 

@@ -3,7 +3,11 @@
 import React, { createContext, useContext, useMemo, useState } from 'react';
 import type { ConstructorElement } from '@/lib/cad-engine';
 import type { InsertPositionMode } from '@/lib/element-tree';
-import type { GridStepMode, GridUnit } from '@/lib/grid';
+import {
+  DEFAULT_CANVAS_FONT_SCALE,
+  type GridStepMode,
+  type GridUnit,
+} from '@/lib/grid';
 import {
   DEFAULT_PARTS_DATASET,
   type ElementSourceInfo,
@@ -94,6 +98,8 @@ interface CadSessionContextValue {
   setGridCustomStep: React.Dispatch<React.SetStateAction<number>>;
   gridBrightness: number;
   setGridBrightness: React.Dispatch<React.SetStateAction<number>>;
+  canvasFontScale: number;
+  setCanvasFontScale: React.Dispatch<React.SetStateAction<number>>;
   showRulers: boolean;
   setShowRulers: React.Dispatch<React.SetStateAction<boolean>>;
   showChessboard: boolean;
@@ -163,6 +169,9 @@ export default function CadSessionProvider({
   const [gridStepMode, setGridStepMode] = useState<GridStepMode>('auto');
   const [gridCustomStep, setGridCustomStep] = useState<number>(1);
   const [gridBrightness, setGridBrightness] = useState<number>(100);
+  const [canvasFontScale, setCanvasFontScale] = useState<number>(
+    DEFAULT_CANVAS_FONT_SCALE
+  );
   const [showRulers, setShowRulers] = useState<boolean>(true);
   const [showChessboard, setShowChessboard] = useState<boolean>(false);
   const [zoom, setZoom] = useState<number>(1);
@@ -217,6 +226,8 @@ export default function CadSessionProvider({
       setGridCustomStep,
       gridBrightness,
       setGridBrightness,
+      canvasFontScale,
+      setCanvasFontScale,
       showRulers,
       setShowRulers,
       showChessboard,
@@ -259,6 +270,7 @@ export default function CadSessionProvider({
       gridStepMode,
       gridCustomStep,
       gridBrightness,
+      canvasFontScale,
       showRulers,
       showChessboard,
       zoom,

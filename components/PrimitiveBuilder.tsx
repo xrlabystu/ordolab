@@ -77,12 +77,17 @@ import {
   type SplineNode,
 } from '@/lib/bezier-spline';
 import {
+  CANVAS_FONT_SCALE_PRESETS,
+  MAX_CANVAS_FONT_SCALE,
+  MIN_CANVAS_FONT_SCALE,
+  clampCanvasFontScale,
   computeChessboardConfig,
   computeCurveRulerBounds,
   computeGridConfig,
   formatGridAxisLabel,
   formatGridNum,
   formatRulerSpanLabel,
+  scaleCanvasFontPx,
   snapPointToGridNode,
   type GridUnit,
 } from '@/lib/grid';
@@ -363,6 +368,8 @@ export default function PrimitiveBuilder() {
     setGridCustomStep,
     gridBrightness,
     setGridBrightness,
+    canvasFontScale,
+    setCanvasFontScale,
     showRulers,
     setShowRulers,
     showChessboard,
@@ -1589,9 +1596,13 @@ export default function PrimitiveBuilder() {
         label: '#475569',
         zero: '#DC2626',
       };
+  const textScale = clampCanvasFontScale(canvasFontScale) / 100;
   const majorStepPx = gridConfig.majorStepMm * zoom;
-  const hrMajorLabelStride = majorStepPx < 22 ? 5 : majorStepPx < 44 ? 2 : 1;
-  const vrMajorLabelStride = majorStepPx < 14 ? 5 : majorStepPx < 24 ? 2 : 1;
+  const effectiveLabelStepPx = majorStepPx / Math.max(1, textScale);
+  const hrMajorLabelStride =
+    effectiveLabelStepPx < 22 ? 5 : effectiveLabelStepPx < 44 ? 2 : 1;
+  const vrMajorLabelStride =
+    effectiveLabelStepPx < 14 ? 5 : effectiveLabelStepPx < 24 ? 2 : 1;
 
   // Save primitive modal handlers
   const openSaveModal = () => {
@@ -3077,7 +3088,10 @@ export default function PrimitiveBuilder() {
                   handleGridUnitChange(unitMode === 'parts' ? 'mm' : 'parts');
                 }}
                 title="Единицы линейки и сетки (нажмите, чтобы переключить п. / мм)"
-                className={`h-[32px] w-[84px] border-r border-b flex items-center justify-center text-[11px] font-mono font-semibold cursor-pointer transition-colors select-none ${
+                style={{
+                  fontSize: `${Math.round(11 * Math.min(1.4, Math.max(0.7, textScale)))}px`,
+                }}
+                className={`h-[32px] w-[84px] border-r border-b flex items-center justify-center font-mono font-semibold cursor-pointer transition-colors select-none ${
                   isDarkCanvas
                     ? 'bg-neutral-900 border-neutral-800 text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800'
                     : 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
@@ -3182,7 +3196,7 @@ export default function PrimitiveBuilder() {
                             x={sx + 4}
                             y={11}
                             fill={rulerColors.label}
-                            fontSize={10}
+                            fontSize={scaleCanvasFontPx(10, canvasFontScale)}
                             fontFamily="monospace"
                             dominantBaseline="central"
                           >
@@ -3228,7 +3242,7 @@ export default function PrimitiveBuilder() {
                         x={pan.x + 4}
                         y={11}
                         fill={rulerColors.zero}
-                        fontSize={10}
+                        fontSize={scaleCanvasFontPx(10, canvasFontScale)}
                         fontWeight={700}
                         fontFamily="monospace"
                         dominantBaseline="central"
@@ -3259,8 +3273,11 @@ export default function PrimitiveBuilder() {
                   );
                   return (
                     <div
-                      style={{ left: `${badgeX}px` }}
-                      className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 px-2 py-0.5 rounded bg-amber-500 text-neutral-950 border border-amber-300/80 shadow-sm text-[13px] font-mono font-bold tabular-nums leading-none whitespace-nowrap"
+                      style={{
+                        left: `${badgeX}px`,
+                        fontSize: `${Math.round(scaleCanvasFontPx(13, canvasFontScale))}px`,
+                      }}
+                      className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 px-2 py-0.5 rounded bg-amber-500 text-neutral-950 border border-amber-300/80 shadow-sm font-mono font-bold tabular-nums leading-none whitespace-nowrap"
                     >
                       {label}
                     </div>
@@ -3367,7 +3384,7 @@ export default function PrimitiveBuilder() {
                             textAnchor="end"
                             dominantBaseline="central"
                             fill={rulerColors.label}
-                            fontSize={10}
+                            fontSize={scaleCanvasFontPx(10, canvasFontScale)}
                             fontFamily="monospace"
                           >
                             {formatGridAxisLabel(
@@ -3412,7 +3429,7 @@ export default function PrimitiveBuilder() {
                         x={67}
                         y={pan.y}
                         fill={rulerColors.zero}
-                        fontSize={10}
+                        fontSize={scaleCanvasFontPx(10, canvasFontScale)}
                         fontWeight={700}
                         fontFamily="monospace"
                         textAnchor="end"
@@ -3444,8 +3461,11 @@ export default function PrimitiveBuilder() {
                   );
                   return (
                     <div
-                      style={{ top: `${badgeY}px` }}
-                      className="pointer-events-none absolute left-1/2 -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-amber-500 text-neutral-950 border border-amber-300/80 shadow-sm text-[13px] font-mono font-bold tabular-nums leading-none whitespace-nowrap"
+                      style={{
+                        top: `${badgeY}px`,
+                        fontSize: `${Math.round(13 * Math.min(1.35, textScale))}px`,
+                      }}
+                      className="pointer-events-none absolute left-1/2 -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-amber-500 text-neutral-950 border border-amber-300/80 shadow-sm font-mono font-bold tabular-nums leading-none whitespace-nowrap"
                     >
                       {label}
                     </div>
@@ -3658,16 +3678,16 @@ export default function PrimitiveBuilder() {
                   {gridPalette.labelOpacity > 0 &&
                     gridBounds.majorXs
                       .filter((_, idx) =>
-                        gridConfig.majorStepMm * zoom < 48 ? idx % 2 === 0 : true
+                        effectiveLabelStepPx < 48 ? idx % 2 === 0 : true
                       )
                       .map((gx) => (
                         <text
                           key={`tx-${gx}`}
-                          x={gx + 3 / zoom}
-                          y={-5 / zoom}
+                          x={gx + (3 * Math.max(1, textScale)) / zoom}
+                          y={(-5 * Math.max(1, textScale)) / zoom}
                           fill={gridPalette.label}
                           fillOpacity={gridPalette.labelOpacity}
-                          fontSize={10 / zoom}
+                          fontSize={scaleCanvasFontPx(10, canvasFontScale) / zoom}
                           fontFamily="monospace"
                           style={{ pointerEvents: 'none' }}
                         >
@@ -3685,17 +3705,17 @@ export default function PrimitiveBuilder() {
                     gridBounds.majorYs
                       .filter((gy) => Math.abs(gy) > 1e-5)
                       .filter((_, idx) =>
-                        gridConfig.majorStepMm * zoom < 32 ? idx % 2 === 0 : true
+                        effectiveLabelStepPx < 32 ? idx % 2 === 0 : true
                       )
                       .map((gy) => (
                         <text
                           key={`ty-${gy}`}
-                          x={-6 / zoom}
-                          y={gy + 3 / zoom}
+                          x={(-6 * Math.max(1, textScale)) / zoom}
+                          y={gy + (3 * textScale) / zoom}
                           textAnchor="end"
                           fill={gridPalette.label}
                           fillOpacity={gridPalette.labelOpacity}
-                          fontSize={10 / zoom}
+                          fontSize={scaleCanvasFontPx(10, canvasFontScale) / zoom}
                           fontFamily="monospace"
                           style={{ pointerEvents: 'none' }}
                         >
@@ -3784,10 +3804,10 @@ export default function PrimitiveBuilder() {
                               strokeWidth={1 / zoom}
                             />
                             <text
-                              x={pt.point.x + 6 / zoom}
-                              y={-pt.point.y - 5 / zoom}
+                              x={pt.point.x + (6 * Math.max(1, textScale)) / zoom}
+                              y={-pt.point.y - (5 * Math.max(1, textScale)) / zoom}
                               fill={pt.kind === 'center' ? '#7DD3FC' : '#6EE7B7'}
-                              fontSize={11 / zoom}
+                              fontSize={scaleCanvasFontPx(11, canvasFontScale) / zoom}
                               fontFamily="var(--font-mono), monospace"
                             >
                               {pt.label}
@@ -4053,10 +4073,10 @@ export default function PrimitiveBuilder() {
                         return (
                           <text
                             key={`len-${n.id}`}
-                            x={mx + 6 / zoom}
+                            x={mx + (6 * Math.max(1, textScale)) / zoom}
                             y={my}
                             fill={isDarkCanvas ? '#FDE68A' : '#92400E'}
-                            fontSize={10 / zoom}
+                            fontSize={scaleCanvasFontPx(10, canvasFontScale) / zoom}
                             fontFamily="var(--font-mono), monospace"
                           >
                             {unitMode === 'parts'
@@ -4213,10 +4233,19 @@ export default function PrimitiveBuilder() {
                               : isEnd
                                 ? `${idx + 1} · Финиш`
                                 : `${idx + 1}`;
+                            const badgeH = 16 * textScale;
                             const badgeW =
                               isStart || isEnd
-                                ? Math.max(60, badgeText.length * 6.4 + 10)
-                                : Math.max(20, badgeText.length * 7 + 10);
+                                ? Math.max(
+                                    60 * textScale,
+                                    badgeText.length * 6.4 * textScale +
+                                      10 * textScale
+                                  )
+                                : Math.max(
+                                    20 * textScale,
+                                    badgeText.length * 7 * textScale +
+                                      10 * textScale
+                                  );
                             const bgFill = isStart
                               ? '#065F46'
                               : isEnd
@@ -4249,10 +4278,10 @@ export default function PrimitiveBuilder() {
                               >
                                 <rect
                                   x={8}
-                                  y={-22}
+                                  y={-6 - badgeH}
                                   width={badgeW}
-                                  height={16}
-                                  rx={3}
+                                  height={badgeH}
+                                  rx={3 * textScale}
                                   fill={bgFill}
                                   fillOpacity={0.92}
                                   stroke={strokeCol}
@@ -4260,10 +4289,10 @@ export default function PrimitiveBuilder() {
                                 />
                                 <text
                                   x={8 + badgeW / 2}
-                                  y={-10.5}
+                                  y={-6 - badgeH * 0.28}
                                   textAnchor="middle"
                                   fill={textCol}
-                                  fontSize={10}
+                                  fontSize={scaleCanvasFontPx(10, canvasFontScale)}
                                   fontWeight={600}
                                   fontFamily="var(--font-mono), monospace"
                                 >
@@ -4416,8 +4445,8 @@ export default function PrimitiveBuilder() {
                             />
                           )}
                           <text
-                            x={10 / zoom}
-                            y={-9 / zoom}
+                            x={(10 * Math.max(1, textScale)) / zoom}
+                            y={(-9 * Math.max(1, textScale)) / zoom}
                             fill={
                               primitiveUnderlay.pivotLocked
                                 ? '#CBD5E1'
@@ -4425,7 +4454,7 @@ export default function PrimitiveBuilder() {
                                   ? '#FDE68A'
                                   : '#67E8F9'
                             }
-                            fontSize={10.5 / zoom}
+                            fontSize={scaleCanvasFontPx(10.5, canvasFontScale) / zoom}
                             fontFamily="var(--font-mono), monospace"
                             style={{ pointerEvents: 'none' }}
                           >
@@ -4494,7 +4523,10 @@ export default function PrimitiveBuilder() {
               {/* Axis & Grid Legend */}
               <div className="absolute top-3 left-3 z-10 flex flex-col gap-1.5 pointer-events-none">
                 <div
-                  className={`px-2.5 py-1 rounded text-[11px] font-mono tabular-nums ${
+                  style={{
+                    fontSize: `${Math.round(scaleCanvasFontPx(11, canvasFontScale))}px`,
+                  }}
+                  className={`px-2.5 py-1 rounded font-mono tabular-nums ${
                     isDarkCanvas
                       ? 'bg-neutral-900/90 text-neutral-300 border border-neutral-800'
                       : 'bg-white/90 text-slate-700 border border-slate-200'
@@ -4794,6 +4826,50 @@ export default function PrimitiveBuilder() {
                             onClick={() => setGridBrightness(preset.value)}
                             className={`py-1 text-[11px] rounded border transition-colors cursor-pointer ${
                               gridBrightness === preset.value
+                                ? 'bg-amber-500 text-neutral-950 border-amber-500 font-semibold'
+                                : isDarkCanvas
+                                  ? 'bg-neutral-800 text-neutral-300 border-neutral-700 hover:border-neutral-500'
+                                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Canvas Typography / Label Size */}
+                    <div
+                      className={`space-y-1.5 pt-2 border-t ${
+                        isDarkCanvas ? 'border-neutral-800' : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className={isDarkCanvas ? 'text-neutral-400' : 'text-slate-600'}>
+                          Размер цифр и букв
+                        </span>
+                        <span className="font-mono tabular-nums text-[11px] font-semibold">
+                          {canvasFontScale}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={MIN_CANVAS_FONT_SCALE}
+                        max={MAX_CANVAS_FONT_SCALE}
+                        step={5}
+                        value={canvasFontScale}
+                        onChange={(e) => setCanvasFontScale(Number(e.target.value))}
+                        aria-label="Размер цифр и букв"
+                        className="w-full accent-amber-500 cursor-pointer"
+                      />
+                      <div className="grid grid-cols-4 gap-1">
+                        {CANVAS_FONT_SCALE_PRESETS.map((preset) => (
+                          <button
+                            key={preset.value}
+                            type="button"
+                            onClick={() => setCanvasFontScale(preset.value)}
+                            className={`py-1 text-[11px] rounded border transition-colors cursor-pointer ${
+                              canvasFontScale === preset.value
                                 ? 'bg-amber-500 text-neutral-950 border-amber-500 font-semibold'
                                 : isDarkCanvas
                                   ? 'bg-neutral-800 text-neutral-300 border-neutral-700 hover:border-neutral-500'

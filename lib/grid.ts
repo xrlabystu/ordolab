@@ -1,6 +1,35 @@
 export type GridUnit = 'parts' | 'mm';
 export type GridStepMode = 'auto' | 'manual';
 
+export const DEFAULT_CANVAS_FONT_SCALE = 100;
+export const MIN_CANVAS_FONT_SCALE = 65;
+export const MAX_CANVAS_FONT_SCALE = 180;
+
+export const CANVAS_FONT_SCALE_PRESETS: ReadonlyArray<{
+  label: string;
+  value: number;
+}> = [
+  { label: 'Мельче', value: 75 },
+  { label: 'Норма', value: 100 },
+  { label: 'Крупнее', value: 130 },
+  { label: 'Макс', value: 165 },
+];
+
+export function clampCanvasFontScale(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_CANVAS_FONT_SCALE;
+  return Math.round(
+    Math.min(MAX_CANVAS_FONT_SCALE, Math.max(MIN_CANVAS_FONT_SCALE, value))
+  );
+}
+
+export function scaleCanvasFontPx(
+  basePx: number,
+  fontScalePercent: number
+): number {
+  const safeBase = Number.isFinite(basePx) ? basePx : 10;
+  return (safeBase * clampCanvasFontScale(fontScalePercent)) / 100;
+}
+
 export interface GridLevelConfig {
   minorStepMm: number;
   majorStepMm: number;

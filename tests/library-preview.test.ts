@@ -5,7 +5,11 @@ import {
   buildLibraryElementPreview,
   computeLibraryPreviewBoxPosition,
 } from '../lib/library-preview';
-import { DEFAULT_PARTS_DATASET, type PartsDataset } from '../lib/parts-library';
+import {
+  DEFAULT_PARTS_DATASET,
+  validatePartsDatasetInput,
+  type PartsDataset,
+} from '../lib/parts-library';
 import { BUILT_IN_CONSTRUCTION_METHODS } from '../lib/primitive-methods';
 
 test('computeLibraryPreviewBoxPosition places loupe-sized window top-right of click and clamps to viewport', () => {
@@ -118,4 +122,32 @@ test('buildLibraryElementPreview fits straight, column, curved, and user-created
   assert.ok(customPrev);
   assert.ok(customPrev.construction);
   assert.ok(customPrev.construction.auxCircles.length >= 1);
+});
+
+test('DEFAULT_PARTS_DATASET level 2 includes toskanskiy_po_vinole instead of tuskanskiy_pyedestal and previews cleanly', () => {
+  assert.equal('tuskanskiy_pyedestal' in DEFAULT_PARTS_DATASET, false);
+  const vignola = DEFAULT_PARTS_DATASET.toskanskiy_po_vinole;
+  assert.ok(vignola);
+  assert.equal(vignola.level, 2);
+  assert.equal(vignola.label, 'Тосканский по Виньоле');
+  assert.equal(vignola.parts.length, 51);
+
+  const level2Keys = Object.entries(DEFAULT_PARTS_DATASET)
+    .filter(([, node]) => !node.section && node.level >= 2)
+    .map(([key]) => key);
+  assert.deepEqual(level2Keys, ['toskanskiy_po_vinole']);
+
+  const validated = validatePartsDatasetInput(DEFAULT_PARTS_DATASET);
+  assert.equal(validated.ok, true);
+
+  const preview = buildLibraryElementPreview({
+    kind: 'dataset',
+    key: 'toskanskiy_po_vinole',
+    dataset: DEFAULT_PARTS_DATASET,
+    allMethods: BUILT_IN_CONSTRUCTION_METHODS,
+  });
+  assert.ok(preview);
+  assert.equal(preview.label, 'Тосканский по Виньоле');
+  assert.ok(preview.zoom > 0 && Number.isFinite(preview.zoom));
+  assert.ok(preview.svgPath.startsWith('M '));
 });

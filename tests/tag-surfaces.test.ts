@@ -2,9 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DXFBuilder, type ConstructorElement } from '../lib/cad-engine';
 import { DEFAULT_PARTS_DATASET } from '../lib/parts-library';
+import type { HudRect } from '../lib/dimension-lines';
 import {
   buildTagColorMap,
   buildTagSurfaceRegions,
+  computeTagSurfaceLabelLayout,
   findTagSurfacesAtPoint,
   getTagSurfaceBoundsSvg,
   stripLeadingMoveTo,
@@ -251,5 +253,82 @@ describe('tag surfaces geometry', () => {
     assert.equal(bounds.maxY, 50);
 
     assert.equal(getTagSurfaceBoundsSvg(regions, 'Несуществующий'), null);
+  });
+
+  it('positions active tag label inside visible surface and keeps it visible until surface leaves viewport', () => {
+    const elements: ConstructorElement[] = [
+      {
+        id: 'cornice',
+        name: 'polochka',
+        args: { length: ['part', '*', 6] },
+        tag: 'Карниз',
+      },
+    ];
+    const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+    const compiled = builder.compileProfile(elements, {
+      partMm: 10,
+      startXParts: 10,
+      close: false,
+    });
+    const [region] = buildTagSurfaceRegions(compiled.items, elements, ['Карниз']);
+    assert.ok(region);
+
+    const viewportSize = { w: 1000, h: 600 };
+    const labelWidthPx = 48;
+    const labelHeightPx = 16;
+
+    // 1. Fully visible in viewport -> centered inside colored region (x=0..100, y=0..60)
+    const centered = computeTagSurfaceLabelLayout({
+      region,
+      labelWidthPx,
+      labelHeightPx,
+      pan: { x: 300, y: 200 },
+      zoom: 2,
+      viewportSize,
+    });
+    assert.ok(centered);
+    assert.ok(Math.abs(centered.labelX - 50) < 1e-6);
+    assert.ok(Math.abs(centered.labelCenterY - 30) < 1e-6);
+
+    // 2. Zoomed deep inside the surface (no polygon vertices inside viewport!) -> still visible in center
+    const deepZoom = computeTagSurfaceLabelLayout({
+      region,
+      labelWidthPx,
+      labelHeightPx,
+      pan: { x: -100, y: -100 },
+      zoom: 20,
+      viewportSize,
+    });
+    assert.ok(deepZoom);
+    const deepScreenX = -100 + deepZoom.labelX * 20;
+    const deepScreenY = -100 + deepZoom.labelCenterY * 20;
+    assert.ok(deepScreenX >= 0 && deepScreenX <= viewportSize.w);
+    assert.ok(deepScreenY >= 0 && deepScreenY <= viewportSize.h);
+
+    // 3. Partially panned off top-left with top-left HUD obstacle -> slides clear of obstacle inside visible strip
+    const topLeftHud: HudRect = { left: 12, top: 12, right: 260, bottom: 44 };
+    const partialTop = computeTagSurfaceLabelLayout({
+      region,
+      labelWidthPx,
+      labelHeightPx,
+      pan: { x: 100, y: -270 },
+      zoom: 5,
+      viewportSize,
+      obstacles: [topLeftHud],
+    });
+    assert.ok(partialTop);
+    const partialScreenX = 100 + partialTop.labelX * 5;
+    assert.ok(partialScreenX - labelWidthPx / 2 >= topLeftHud.right + 5);
+
+    // 4. Completely panned off viewport -> returns null (label hidden)
+    const offscreen = computeTagSurfaceLabelLayout({
+      region,
+      labelWidthPx,
+      labelHeightPx,
+      pan: { x: 100, y: -400 },
+      zoom: 5,
+      viewportSize,
+    });
+    assert.equal(offscreen, null);
   });
 });

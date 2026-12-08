@@ -139,7 +139,7 @@ export function computeEndpointDimensionLines({
   ];
 }
 
-function subtractBlockedIntervals(
+export function subtractBlockedIntervals(
   rangeStart: number,
   rangeEnd: number,
   blocked: ReadonlyArray<[number, number]>
@@ -177,7 +177,7 @@ function subtractBlockedIntervals(
   return free;
 }
 
-function pickNearestHorizontalCenter(
+export function pickNearestHorizontalCenter(
   rangeStart: number,
   rangeEnd: number,
   pillWidth: number,

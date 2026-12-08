@@ -1,4 +1,5 @@
 import type { CompiledItemResult, ConstructorElement, Point2D } from './cad-engine';
+import { pickNearestHorizontalCenter, type HudRect } from './dimension-lines';
 import { flattenCompiledLeaves } from './element-tree';
 import { samplePrimitivePointsSvg } from './marquee-selection';
 import { sanitizeTag } from './parts-library';
@@ -334,5 +335,286 @@ export function getTagSurfaceBoundsSvg(
     maxX: normZero(maxX),
     minY: normZero(minY),
     maxY: normZero(maxY),
+  };
+}
+
+export interface TagSurfaceLabelLayout {
+  labelX: number;
+  labelCenterY: number;
+  textAnchor: 'middle';
+  isVisibleInViewport: boolean;
+}
+
+function getPolygonHorizontalSpanAtY(
+  polygon: readonly Point2D[],
+  targetY: number
+): [number, number] | null {
+  const n = polygon.length;
+  if (n < 3) return null;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  const eps = 1e-6;
+
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const a = polygon[j];
+    const b = polygon[i];
+    const minEdgeY = Math.min(a.y, b.y);
+    const maxEdgeY = Math.max(a.y, b.y);
+    if (targetY < minEdgeY - eps || targetY > maxEdgeY + eps) continue;
+
+    if (Math.abs(b.y - a.y) < 1e-9) {
+      minX = Math.min(minX, a.x, b.x);
+      maxX = Math.max(maxX, a.x, b.x);
+    } else {
+      const t = Math.min(1, Math.max(0, (targetY - a.y) / (b.y - a.y)));
+      const ix = a.x + t * (b.x - a.x);
+      minX = Math.min(minX, ix);
+      maxX = Math.max(maxX, ix);
+    }
+  }
+
+  return Number.isFinite(minX) ? [minX, maxX] : null;
+}
+
+function getPolygonVisibleBoundsInViewport(
+  polygon: readonly Point2D[],
+  pan: { x: number; y: number },
+  safeZoom: number,
+  viewportSize: { w: number; h: number }
+): { minX: number; maxX: number; minY: number; maxY: number } | null {
+  if (polygon.length < 3 || viewportSize.w <= 0 || viewportSize.h <= 0) {
+    return null;
+  }
+
+  const vLeft = -pan.x / safeZoom;
+  const vRight = (viewportSize.w - pan.x) / safeZoom;
+  const vTop = -pan.y / safeZoom;
+  const vBottom = (viewportSize.h - pan.y) / safeZoom;
+  const eps = 1e-6;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let found = false;
+
+  const include = (x: number, y: number) => {
+    found = true;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+
+  for (const pt of polygon) {
+    if (
+      pt.x >= vLeft - eps &&
+      pt.x <= vRight + eps &&
+      pt.y >= vTop - eps &&
+      pt.y <= vBottom + eps
+    ) {
+      include(
+        Math.min(vRight, Math.max(vLeft, pt.x)),
+        Math.min(vBottom, Math.max(vTop, pt.y))
+      );
+    }
+  }
+
+  const corners: Point2D[] = [
+    { x: vLeft, y: vTop },
+    { x: vRight, y: vTop },
+    { x: vRight, y: vBottom },
+    { x: vLeft, y: vBottom },
+  ];
+  for (const corner of corners) {
+    if (isPointInPolygonEvenOdd(corner, polygon)) {
+      include(corner.x, corner.y);
+    }
+  }
+
+  const n = polygon.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const a = polygon[j];
+    const b = polygon[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+
+    if (Math.abs(dx) > 1e-9) {
+      for (const vx of [vLeft, vRight]) {
+        const t = (vx - a.x) / dx;
+        if (t >= -eps && t <= 1 + eps) {
+          const iy = a.y + t * dy;
+          if (iy >= vTop - eps && iy <= vBottom + eps) {
+            include(vx, Math.min(vBottom, Math.max(vTop, iy)));
+          }
+        }
+      }
+    }
+
+    if (Math.abs(dy) > 1e-9) {
+      for (const vy of [vTop, vBottom]) {
+        const t = (vy - a.y) / dy;
+        if (t >= -eps && t <= 1 + eps) {
+          const ix = a.x + t * dx;
+          if (ix >= vLeft - eps && ix <= vRight + eps) {
+            include(Math.min(vRight, Math.max(vLeft, ix)), vy);
+          }
+        }
+      }
+    }
+  }
+
+  if (!found) return null;
+  return { minX, maxX, minY, maxY };
+}
+
+export function computeTagSurfaceLabelLayout({
+  region,
+  labelWidthPx,
+  labelHeightPx = 16,
+  pan,
+  zoom,
+  viewportSize,
+  obstacles = [],
+}: {
+  region: Pick<TagSurfaceRegion, 'polygonSvg' | 'tag'>;
+  labelWidthPx: number;
+  labelHeightPx?: number;
+  pan: { x: number; y: number };
+  zoom: number;
+  viewportSize: { w: number; h: number };
+  obstacles?: ReadonlyArray<HudRect>;
+}): TagSurfaceLabelLayout | null {
+  const safeZoom = Math.max(0.01, zoom);
+  const visibleBounds = getPolygonVisibleBoundsInViewport(
+    region.polygonSvg,
+    pan,
+    safeZoom,
+    viewportSize
+  );
+  if (!visibleBounds) return null;
+
+  const visLeftPx = pan.x + visibleBounds.minX * safeZoom;
+  const visRightPx = pan.x + visibleBounds.maxX * safeZoom;
+  const visTopPx = pan.y + visibleBounds.minY * safeZoom;
+  const visBottomPx = pan.y + visibleBounds.maxY * safeZoom;
+
+  const padX = 8;
+  const padY = 6;
+  const viewMinC = Math.min(viewportSize.w / 2, padX + labelWidthPx / 2);
+  const viewMaxC = Math.max(
+    viewMinC,
+    viewportSize.w - padX - labelWidthPx / 2
+  );
+  const clampX = (x: number) => Math.min(viewMaxC, Math.max(viewMinC, x));
+
+  const viewMinY = Math.min(viewportSize.h / 2, padY + labelHeightPx / 2);
+  const viewMaxY = Math.max(
+    viewMinY,
+    viewportSize.h - padY - labelHeightPx / 2
+  );
+  const clampY = (y: number) => Math.min(viewMaxY, Math.max(viewMinY, y));
+
+  const yCandidates: number[] = [];
+  const pushY = (y: number) => {
+    const cy = clampY(y);
+    if (!yCandidates.some((existing) => Math.abs(existing - cy) < 1)) {
+      yCandidates.push(cy);
+    }
+  };
+
+  const visSpanY = visBottomPx - visTopPx;
+  pushY((visTopPx + visBottomPx) / 2);
+  if (visSpanY > labelHeightPx * 1.5) {
+    pushY(visTopPx + visSpanY * 0.25);
+    pushY(visTopPx + visSpanY * 0.75);
+    pushY(visTopPx + labelHeightPx / 2 + 4);
+    pushY(visBottomPx - labelHeightPx / 2 - 4);
+  }
+  for (const obs of obstacles) {
+    pushY(obs.top - 6 - labelHeightPx / 2);
+    pushY(obs.bottom + 6 + labelHeightPx / 2);
+  }
+
+  const getRowContext = (candY: number) => {
+    const candSvgY = (candY - pan.y) / safeZoom;
+    const spanSvg = getPolygonHorizontalSpanAtY(region.polygonSvg, candSvgY);
+    const rowLeftPx = spanSvg ? pan.x + spanSvg[0] * safeZoom : visLeftPx;
+    const rowRightPx = spanSvg ? pan.x + spanSvg[1] * safeZoom : visRightPx;
+    const rowVisLeft = Math.max(padX, rowLeftPx);
+    const rowVisRight = Math.min(viewportSize.w - padX, rowRightPx);
+    const rowVisSpan = rowVisRight - rowVisLeft;
+
+    let idealX: number;
+    if (rowVisSpan >= labelWidthPx) {
+      idealX = (rowVisLeft + rowVisRight) / 2;
+    } else if (rowRightPx + 10 + labelWidthPx / 2 <= viewMaxC) {
+      idealX = Math.max(viewMinC, rowRightPx + 10 + labelWidthPx / 2);
+    } else if (rowLeftPx - 10 - labelWidthPx / 2 >= viewMinC) {
+      idealX = Math.min(viewMaxC, rowLeftPx - 10 - labelWidthPx / 2);
+    } else {
+      idealX = clampX((rowVisLeft + rowVisRight) / 2);
+    }
+
+    const top = candY - labelHeightPx / 2;
+    const bottom = candY + labelHeightPx / 2;
+    const blockedX = obstacles
+      .filter((o) => o.bottom + 6 > top && o.top - 6 < bottom)
+      .map((o) => [o.left - 6, o.right + 6] as [number, number]);
+
+    return { rowVisLeft, rowVisRight, rowVisSpan, idealX, blockedX };
+  };
+
+  let chosenCenterX: number | null = null;
+  let chosenCenterY = yCandidates[0] ?? clampY((visTopPx + visBottomPx) / 2);
+
+  // Pass 1: Prefer placing strictly inside the visible surface slice, avoiding obstacles
+  for (const candY of yCandidates) {
+    if (candY < visTopPx - 2 || candY > visBottomPx + 2) continue;
+    const ctx = getRowContext(candY);
+    if (ctx.rowVisSpan < labelWidthPx) continue;
+    const insideX = pickNearestHorizontalCenter(
+      ctx.rowVisLeft,
+      ctx.rowVisRight,
+      labelWidthPx,
+      ctx.idealX,
+      ctx.blockedX
+    );
+    if (insideX !== null) {
+      chosenCenterX = insideX;
+      chosenCenterY = candY;
+      break;
+    }
+  }
+
+  // Pass 2: Narrow or obstacle-crowded surface — place anywhere unblocked in viewport near ideal X/Y
+  if (chosenCenterX === null) {
+    for (const candY of yCandidates) {
+      const ctx = getRowContext(candY);
+      const inViewX = pickNearestHorizontalCenter(
+        padX,
+        viewportSize.w - padX,
+        labelWidthPx,
+        ctx.idealX,
+        ctx.blockedX
+      );
+      if (inViewX !== null) {
+        chosenCenterX = inViewX;
+        chosenCenterY = candY;
+        break;
+      }
+    }
+  }
+
+  if (chosenCenterX === null) {
+    chosenCenterX = getRowContext(chosenCenterY).idealX;
+  }
+
+  return {
+    labelX: (chosenCenterX - pan.x) / safeZoom,
+    labelCenterY: (chosenCenterY - pan.y) / safeZoom,
+    textAnchor: 'middle',
+    isVisibleInViewport: true,
   };
 }

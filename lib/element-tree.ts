@@ -794,26 +794,6 @@ export function serializeGroupForLibrary(
   return { rootKey, entries };
 }
 
-function clearTagsRecursively(node: ConstructorElement): ConstructorElement {
-  const copy: ConstructorElement = { ...node };
-  delete copy.tag;
-  if (copy.isGroup && copy.children) {
-    copy.children = copy.children.map(clearTagsRecursively);
-  }
-  return copy;
-}
-
-function isSubtreeFullyTargeted(
-  node: ConstructorElement,
-  targetSet: ReadonlySet<string>
-): boolean {
-  if (targetSet.has(node.id)) return true;
-  if (node.isGroup && node.children && node.children.length > 0) {
-    return node.children.every((child) => isSubtreeFullyTargeted(child, targetSet));
-  }
-  return false;
-}
-
 export function applyTagToSelectedElements(
   elements: readonly ConstructorElement[],
   selectedIds: readonly string[],
@@ -823,41 +803,48 @@ export function applyTagToSelectedElements(
   const targetSet = new Set(selectedIds);
   const cleaned = sanitizeTag(rawTag);
 
-  const patch = (list: readonly ConstructorElement[]): ConstructorElement[] =>
-    list.map((item) => {
+  const patch = (
+    list: readonly ConstructorElement[]
+  ): { items: ConstructorElement[]; changed: boolean } => {
+    let listChanged = false;
+    const items = list.map((item) => {
+      let nextChildren = item.children;
+      let childrenChanged = false;
+      if (item.isGroup && item.children) {
+        const childResult = patch(item.children);
+        if (childResult.changed) {
+          nextChildren = childResult.items;
+          childrenChanged = true;
+        }
+      }
+
       if (targetSet.has(item.id)) {
-        const copy: ConstructorElement = { ...item };
+        listChanged = true;
+        const copy: ConstructorElement = {
+          ...item,
+          ...(nextChildren !== undefined ? { children: nextChildren } : {}),
+        };
         if (cleaned) {
           copy.tag = cleaned;
         } else {
           delete copy.tag;
         }
-        if (copy.isGroup && copy.children) {
-          copy.children = copy.children.map(clearTagsRecursively);
-        }
         return copy;
       }
 
-      if (item.isGroup && item.children) {
-        const nextChildren = patch(item.children);
-        const copy: ConstructorElement = {
+      if (childrenChanged) {
+        listChanged = true;
+        return {
           ...item,
           children: nextChildren,
         };
-        if (
-          copy.tag &&
-          item.children.length > 0 &&
-          item.children.every((child) => isSubtreeFullyTargeted(child, targetSet)) &&
-          sanitizeTag(copy.tag) !== cleaned
-        ) {
-          delete copy.tag;
-        }
-        return copy;
       }
 
       return item;
     });
+    return { items, changed: listChanged };
+  };
 
-  return patch(elements);
+  return patch(elements).items;
 }
 

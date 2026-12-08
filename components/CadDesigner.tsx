@@ -68,6 +68,7 @@ import {
 import {
   buildTagColorMap,
   buildTagSurfaceRegions,
+  computeTagSurfaceLabelLayout,
   findTagSurfacesAtPoint,
   getTagSurfaceBoundsSvg,
   type TagSurfaceRegion,
@@ -6823,9 +6824,8 @@ export default function CadDesigner() {
                         </g>
                       )}
 
-                      {/* Distance-to-Axis Dimension Lines for Single Selected Element */}
-                      {singleSelectedDimensionLines && (() => {
-                        const dimStroke = isDarkCanvas ? '#38BDF8' : '#0369A1';
+                      {/* Shared HUD & Loupe Obstacles + Active Tag Surface Label + Dimension Lines */}
+                      {(() => {
                         const allObstacles: HudRect[] = loupeState
                           ? [
                               ...hudObstacles,
@@ -6864,9 +6864,71 @@ export default function CadDesigner() {
                             ]
                           : hudObstacles;
 
+                        const activeRegions = activeStatusTag
+                          ? tagSurfaceRegions.filter(
+                              (r) =>
+                                resolvedCanvasTag === r.tag ||
+                                resolvedTagFilter === r.tag
+                            )
+                          : [];
+
+                        const dimStroke = isDarkCanvas ? '#38BDF8' : '#0369A1';
+
                         return (
-                          <g className="pointer-events-none">
-                            {singleSelectedDimensionLines.map((dim) => {
+                          <>
+                            {activeRegions.length > 0 && (
+                              <g className="pointer-events-none">
+                                {activeRegions.map((region) => {
+                                  const tagLabelWidthPx =
+                                    region.tag.length * (6.2 * textScale) +
+                                    10 * textScale;
+                                  const tagLabelHeightPx = Math.round(
+                                    16 * textScale
+                                  );
+                                  const layout = computeTagSurfaceLabelLayout({
+                                    region,
+                                    labelWidthPx: tagLabelWidthPx,
+                                    labelHeightPx: tagLabelHeightPx,
+                                    pan,
+                                    zoom,
+                                    viewportSize,
+                                    obstacles: allObstacles,
+                                  });
+                                  if (!layout) return null;
+                                  return (
+                                    <text
+                                      key={`active-tag-label-${region.id}`}
+                                      x={layout.labelX}
+                                      y={layout.labelCenterY}
+                                      textAnchor={layout.textAnchor}
+                                      dominantBaseline="central"
+                                      fill={isDarkCanvas ? '#F8FAFC' : '#0F172A'}
+                                      stroke={
+                                        isDarkCanvas
+                                          ? 'rgba(10, 10, 10, 0.86)'
+                                          : 'rgba(248, 250, 252, 0.90)'
+                                      }
+                                      strokeWidth={2.8 / zoom}
+                                      strokeLinejoin="round"
+                                      paintOrder="stroke"
+                                      fontSize={
+                                        scaleCanvasFontPx(10, canvasFontScale) /
+                                        zoom
+                                      }
+                                      fontWeight={600}
+                                      fontFamily="monospace"
+                                    >
+                                      {region.tag}
+                                    </text>
+                                  );
+                                })}
+                              </g>
+                            )}
+
+                            {/* Distance-to-Axis Dimension Lines for Single Selected Element */}
+                            {singleSelectedDimensionLines && (
+                              <g className="pointer-events-none">
+                                {singleSelectedDimensionLines.map((dim) => {
                               const spanPx = Math.abs(dim.pointX) * zoom;
                               const dir = dim.pointX >= 0 ? 1 : -1;
                               const arrowLen = Math.min(
@@ -6956,9 +7018,11 @@ export default function CadDesigner() {
                                     {fullLabel}
                                   </text>
                                 </g>
-                              );
-                            })}
-                          </g>
+                                );
+                              })}
+                            </g>
+                            )}
+                          </>
                         );
                       })()}
                     </>

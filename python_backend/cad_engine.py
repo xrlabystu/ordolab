@@ -300,6 +300,8 @@ def parse_dataset(raw: Dict[str, Any]) -> Dict[str, Any]:
     """Валидирует и нормализует словарь узлов из parts.json."""
     parsed: Dict[str, Any] = {}
     for name, node in raw.items():
+        if name == "drawingSettings":
+            continue
         if not isinstance(node, dict):
             continue
         if "level" not in node or "args" not in node or "parts" not in node:

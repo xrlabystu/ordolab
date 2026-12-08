@@ -1,7 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DXFBuilder, type ConstructorElement } from '../lib/cad-engine';
-import { DEFAULT_PARTS_DATASET } from '../lib/parts-library';
+import {
+  DEFAULT_PARTS_DATASET,
+  validatePartsDatasetInput,
+} from '../lib/parts-library';
+import { buildDrawingExportPayload } from '../lib/element-tree';
 import {
   collectAnchorStops,
   getDefaultAnchorRef,
@@ -192,4 +196,77 @@ describe('anchor point (точка привязки)', () => {
 
     assert.equal(resolveAnchorAfterRemoval(elements, [], { elementId: 'el-1', edge: 'start' }), null);
   });
+
+  it('exports drawingSettings (moduleParts, partMm/moduleMm, and anchorPoint) into drawing JSON and remains valid for import', () => {
+    const elements = makeSampleElements();
+    const anchorRef = { elementId: 'el-2', edge: 'end' as const };
+    const partMm = 12.5;
+    const moduleParts = 18 as const;
+    const startXParts = 14;
+
+    const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+    const compiled = builder.compileProfile(elements, {
+      partMm,
+      startXParts,
+      close: false,
+      anchor: anchorRef,
+    });
+    const stop = resolveAnchorStop(compiled.items, anchorRef);
+    assert.ok(stop);
+
+    const payload = buildDrawingExportPayload(
+      elements,
+      'sample_cornice',
+      'Образец карниза',
+      DEFAULT_PARTS_DATASET,
+      {
+        moduleParts,
+        partMm,
+        moduleMm: partMm * moduleParts,
+        scaleSizeTarget: 'module',
+        anchorPoint: {
+          startXParts,
+          startXMm: startXParts * partMm,
+          elementId: stop.elementId,
+          elementName: stop.name,
+          edge: stop.edge,
+          stopIndex: stop.index,
+          leafIndex: stop.leafIndex,
+          xMm: compiled.anchorPoint.x,
+          yMm: compiled.anchorPoint.y,
+          offsetFromTopMm: compiled.startPoint.y - compiled.anchorPoint.y,
+          offsetFromTopParts:
+            (compiled.startPoint.y - compiled.anchorPoint.y) / partMm,
+        },
+      }
+    );
+
+    assert.equal(payload.drawingSettings?.moduleParts, 18);
+    assert.equal(payload.drawingSettings?.partMm, 12.5);
+    assert.equal(payload.drawingSettings?.moduleMm, 225);
+    assert.equal(payload.drawingSettings?.scaleSizeTarget, 'module');
+    assert.deepEqual(payload.drawingSettings?.anchorPoint, {
+      startXParts: 14,
+      startXMm: 175,
+      elementId: 'el-2',
+      elementName: 'quarter_val_top',
+      edge: 'end',
+      stopIndex: 2,
+      leafIndex: 1,
+      xMm: 175,
+      yMm: 0,
+      offsetFromTopMm: 62.5,
+      offsetFromTopParts: 5,
+    });
+
+    const validation = validatePartsDatasetInput(
+      JSON.parse(JSON.stringify(payload))
+    );
+    assert.equal(validation.ok, true);
+    if (validation.ok) {
+      assert.ok('sample_cornice' in validation.dataset);
+      assert.equal('drawingSettings' in validation.dataset, false);
+    }
+  });
 });
+

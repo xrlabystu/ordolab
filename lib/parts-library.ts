@@ -222,6 +222,8 @@ export function sanitizeDatasetKey(raw: string, fallback: string): string {
   return cleaned || fallback;
 }
 
+export const DRAWING_SETTINGS_KEY = 'drawingSettings' as const;
+
 export function validatePartsDatasetInput(
   body: unknown
 ): { ok: true; dataset: PartsDataset } | { ok: false; error: string } {
@@ -232,6 +234,7 @@ export function validatePartsDatasetInput(
   const validated: PartsDataset = {};
   for (const [key, node] of Object.entries(body)) {
     if (!key || typeof node !== 'object' || node === null) continue;
+    if (key === DRAWING_SETTINGS_KEY && !Array.isArray(node)) continue;
     const candidate = node as Record<string, unknown>;
     if (
       typeof candidate.level !== 'number' ||

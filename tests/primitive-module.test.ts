@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DXFBuilder, Shape, type Point2D } from '../lib/cad-engine';
+import {
+  DXFBuilder,
+  Shape,
+  type ConstructorElement,
+  type Point2D,
+} from '../lib/cad-engine';
 import {
   BASE_PRIMITIVES,
   DEFAULT_PARTS_DATASET,
@@ -1210,7 +1215,7 @@ test('Built-in method & primitive: arc_center_perp_bisector_horizontal_end evalu
   assert.ok(Math.abs(rA - rB) < 1e-4);
 
   const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
-  const el = {
+  const el: ConstructorElement = {
     id: 'builtin-arc-test',
     name: 'arc_center_perp_bisector_horizontal_end',
     args: {
@@ -1267,6 +1272,8 @@ test('Built-in method & primitive: arc_center_perp_bisector_horizontal_end evalu
   ];
   const report = await analyzeSplineAgainstMethods(spline, BUILT_IN_CONSTRUCTION_METHODS, {
     partMm: 10,
+    sampleCount: 100,
+    weights: DEFAULT_ANALYSIS_WEIGHTS,
   });
   assert.equal(report.results[0]?.method.id, 'arc_center_perp_bisector_horizontal_end');
 });

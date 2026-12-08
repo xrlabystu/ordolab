@@ -693,6 +693,62 @@ export function serializeElementsToPartsJson(
   return nodes;
 }
 
+export interface DrawingAnchorExportSettings {
+  startXParts: number;
+  startXMm: number;
+  elementId: string | null;
+  elementName: string | null;
+  edge: 'start' | 'end' | null;
+  stopIndex: number | null;
+  leafIndex: number | null;
+  xMm: number;
+  yMm: number;
+  offsetFromTopMm: number;
+  offsetFromTopParts: number;
+}
+
+export interface DrawingExportSettings {
+  moduleParts: 12 | 18;
+  partMm: number;
+  moduleMm: number;
+  scaleSizeTarget: 'part' | 'module';
+  anchorPoint: DrawingAnchorExportSettings;
+}
+
+export type DrawingExportPayload = PartsDataset & {
+  drawingSettings?: DrawingExportSettings;
+};
+
+export function buildDrawingExportPayload(
+  elements: ConstructorElement[],
+  rootKey: string,
+  rootLabel: string | undefined,
+  dataset: PartsDataset | undefined,
+  settings: DrawingExportSettings,
+  options?: {
+    skipSingleGroupWrapper?: boolean;
+    reservedKeys?: Iterable<string>;
+    reuseExistingLibraryKeys?: boolean;
+  }
+): DrawingExportPayload {
+  const safeRootKey = rootKey === 'drawingSettings' ? 'custom_profile' : rootKey;
+  const reservedKeys = ['drawingSettings', ...(options?.reservedKeys ?? [])];
+  const nodes = serializeElementsToPartsJson(
+    elements,
+    safeRootKey,
+    rootLabel,
+    dataset,
+    {
+      ...options,
+      reservedKeys,
+    }
+  );
+  return {
+    drawingSettings: settings,
+    ...nodes,
+  } as DrawingExportPayload;
+}
+
 export function serializeGroupForLibrary(
   group: ConstructorElement,
   existingDataset: PartsDataset

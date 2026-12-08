@@ -117,8 +117,8 @@ import {
   removeElementFromTree,
   removeElementsFromTree,
   reorderInList,
+  buildDrawingExportPayload,
   sanitizeDatasetKey,
-  serializeElementsToPartsJson,
   serializeGroupForLibrary,
   setAllGroupsCollapsed,
   ungroupInTree,
@@ -2672,7 +2672,7 @@ export default function CadDesigner() {
     setSelectedGroupIds([]);
   };
 
-  // JSON Export payload matching parts.json schema
+  // JSON Export payload matching parts.json schema + drawing settings
   const generatedPartsJson = useMemo(() => {
     const cleanKey = sanitizeDatasetKey(profileName, 'custom_profile');
     const trimmedProfile = profileName.trim();
@@ -2687,15 +2687,62 @@ export default function CadDesigner() {
         cleanKey === 'tuskanskiy_pyedestal' ||
         (singleGroupKey !== '' && singleGroupKey === cleanKey));
 
-    const payload = serializeElementsToPartsJson(
+    const roundCoord = (val: number) => {
+      const r = Number(val.toFixed(6));
+      return Object.is(r, -0) ? 0 : r;
+    };
+
+    const payload = buildDrawingExportPayload(
       elements,
       cleanKey,
       trimmedProfile || undefined,
       dataset,
+      {
+        moduleParts,
+        partMm: roundCoord(partMm),
+        moduleMm: roundCoord(partMm * moduleParts),
+        scaleSizeTarget,
+        anchorPoint: {
+          startXParts: roundCoord(startXParts),
+          startXMm: roundCoord(startXParts * partMm),
+          elementId:
+            resolvedAnchorStop?.elementId ??
+            resolvedAnchorRef?.elementId ??
+            null,
+          elementName: resolvedAnchorStop?.name ?? null,
+          edge: resolvedAnchorStop?.edge ?? resolvedAnchorRef?.edge ?? null,
+          stopIndex: resolvedAnchorStop?.index ?? null,
+          leafIndex: resolvedAnchorStop?.leafIndex ?? null,
+          xMm: roundCoord(compiled.anchorPoint.x),
+          yMm: roundCoord(compiled.anchorPoint.y),
+          offsetFromTopMm: roundCoord(
+            compiled.startPoint.y - compiled.anchorPoint.y
+          ),
+          offsetFromTopParts:
+            partMm > 0
+              ? roundCoord(
+                  (compiled.startPoint.y - compiled.anchorPoint.y) / partMm
+                )
+              : 0,
+        },
+      },
       { skipSingleGroupWrapper }
     );
     return JSON.stringify(payload, null, 2);
-  }, [dataset, elements, profileName]);
+  }, [
+    compiled.anchorPoint.x,
+    compiled.anchorPoint.y,
+    compiled.startPoint.y,
+    dataset,
+    elements,
+    moduleParts,
+    partMm,
+    profileName,
+    resolvedAnchorRef,
+    resolvedAnchorStop,
+    scaleSizeTarget,
+    startXParts,
+  ]);
 
   // Batch export of all user-created / custom elements & groups
   const userCreatedDataset = useMemo(() => {

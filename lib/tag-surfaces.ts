@@ -338,6 +338,52 @@ export function getTagSurfaceBoundsSvg(
   };
 }
 
+export function getTagNavigationOrder(
+  regions: readonly TagSurfaceRegion[]
+): string[] {
+  if (regions.length === 0) return [];
+  const sorted = [...regions].sort((a, b) => {
+    const startA = a.polygonSvg[0]?.y ?? 0;
+    const startB = b.polygonSvg[0]?.y ?? 0;
+    if (Math.abs(startA - startB) > 1e-6) {
+      return startA - startB;
+    }
+    if (a.depth !== b.depth) {
+      return a.depth - b.depth;
+    }
+    if (Math.abs(a.heightMm - b.heightMm) > 1e-6) {
+      return b.heightMm - a.heightMm;
+    }
+    return a.tag.localeCompare(b.tag, 'ru');
+  });
+
+  const order: string[] = [];
+  const seen = new Set<string>();
+  for (const region of sorted) {
+    if (!seen.has(region.tag)) {
+      seen.add(region.tag);
+      order.push(region.tag);
+    }
+  }
+  return order;
+}
+
+export function getAdjacentTagSurface(
+  regions: readonly TagSurfaceRegion[],
+  currentTag: string | null | undefined,
+  delta: -1 | 1
+): string | null {
+  if (!currentTag) return null;
+  const cleaned = sanitizeTag(currentTag);
+  if (!cleaned) return null;
+  const order = getTagNavigationOrder(regions);
+  const idx = order.indexOf(cleaned);
+  if (idx === -1) return null;
+  const nextIdx = idx + delta;
+  if (nextIdx < 0 || nextIdx >= order.length) return null;
+  return order[nextIdx];
+}
+
 export interface TagSurfaceLabelLayout {
   labelX: number;
   labelCenterY: number;

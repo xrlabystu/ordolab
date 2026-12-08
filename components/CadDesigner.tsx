@@ -70,6 +70,7 @@ import {
   buildTagSurfaceRegions,
   computeTagSurfaceLabelLayout,
   findTagSurfacesAtPoint,
+  getAdjacentTagSurface,
   getTagSurfaceBoundsSvg,
   type TagSurfaceRegion,
 } from '@/lib/tag-surfaces';
@@ -929,11 +930,8 @@ export default function CadDesigner() {
     [fitBoundsToScreen]
   );
 
-  const ensureItemInViewAtCurrentZoom = useCallback(
-    (item: CompiledItemResult) => {
-      const bounds = getCompiledItemBoundsSvg(item);
-      if (!bounds) return;
-
+  const ensureBoundsInViewAtCurrentZoom = useCallback(
+    (bounds: { minX: number; maxX: number; minY: number; maxY: number }) => {
       const viewW = Math.max(300, viewportSize.w);
       const viewH = Math.max(300, viewportSize.h);
       const x1 = pan.x + bounds.minX * zoom;
@@ -957,6 +955,15 @@ export default function CadDesigner() {
       });
     },
     [pan.x, pan.y, setPan, viewportSize.h, viewportSize.w, zoom]
+  );
+
+  const ensureItemInViewAtCurrentZoom = useCallback(
+    (item: CompiledItemResult) => {
+      const bounds = getCompiledItemBoundsSvg(item);
+      if (!bounds) return;
+      ensureBoundsInViewAtCurrentZoom(bounds);
+    },
+    [ensureBoundsInViewAtCurrentZoom]
   );
 
   // Fit profile to SVG viewport
@@ -1456,14 +1463,17 @@ export default function CadDesigner() {
         .filter((item): item is CompiledItemResult => Boolean(item));
       const bounds = getCompiledItemsBoundsSvg(selectedItems);
       if (bounds) {
+        setSelectionMode('fit');
         fitBoundsToScreen(bounds, true);
         return;
       }
     }
     if (activeTagSurfaceBounds) {
+      setSelectionMode('fit');
       fitBoundsToScreen(activeTagSurfaceBounds, false);
       return;
     }
+    setSelectionMode('simple');
     fitToScreen();
   }, [
     activeSelectionIds,
@@ -1630,6 +1640,42 @@ export default function CadDesigner() {
     ]
   );
 
+  const navigateTagSurface = useCallback(
+    (delta: -1 | 1) => {
+      if (!activeStatusTag) return;
+      const nextTag = getAdjacentTagSurface(
+        tagSurfaceRegions,
+        activeStatusTag,
+        delta
+      );
+      if (!nextTag) return;
+
+      setTagPickerMenu(null);
+      if (resolvedCanvasTag) {
+        setActiveCanvasTag(nextTag);
+      } else {
+        setActiveTagFilter(nextTag);
+      }
+
+      const nextBounds = getTagSurfaceBoundsSvg(tagSurfaceRegions, nextTag);
+      if (nextBounds) {
+        if (selectionMode === 'fit') {
+          fitBoundsToScreen(nextBounds, false);
+        } else {
+          ensureBoundsInViewAtCurrentZoom(nextBounds);
+        }
+      }
+    },
+    [
+      activeStatusTag,
+      ensureBoundsInViewAtCurrentZoom,
+      fitBoundsToScreen,
+      resolvedCanvasTag,
+      selectionMode,
+      tagSurfaceRegions,
+    ]
+  );
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (sourceModalTarget) {
@@ -1718,15 +1764,21 @@ export default function CadDesigner() {
         !e.altKey &&
         !isCtrlOrMeta
       ) {
+        const delta: -1 | 1 = e.key === 'ArrowDown' ? 1 : -1;
         if (isAnchorSelected) {
           e.preventDefault();
-          moveAnchorPoint(e.key === 'ArrowDown' ? 1 : -1);
+          moveAnchorPoint(delta);
           return;
         }
         const currentId = selectedId ?? activeSelectionIds[0] ?? null;
         if (currentId) {
           e.preventDefault();
-          navigateSelectedElement(e.key === 'ArrowDown' ? 1 : -1);
+          navigateSelectedElement(delta);
+          return;
+        }
+        if (activeStatusTag) {
+          e.preventDefault();
+          navigateTagSurface(delta);
         }
         return;
       }
@@ -1741,6 +1793,7 @@ export default function CadDesigner() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     activeSelectionIds,
+    activeStatusTag,
     canvasTool,
     editingTagId,
     exportJsonModalOpen,
@@ -1753,6 +1806,7 @@ export default function CadDesigner() {
     marqueeState,
     moveAnchorPoint,
     navigateSelectedElement,
+    navigateTagSurface,
     pan,
     removeSelectedElements,
     selectedId,
@@ -8661,6 +8715,7 @@ export default function CadDesigner() {
                       aria-label="Сбросить выделение тега"
                       onClick={() => {
                         setActiveCanvasTag(null);
+                        setSelectionMode('simple');
                         if (activeTagFilter === activeStatusTag) {
                           setActiveTagFilter(null);
                         }

@@ -8,6 +8,8 @@ import {
   buildTagSurfaceRegions,
   computeTagSurfaceLabelLayout,
   findTagSurfacesAtPoint,
+  getAdjacentTagSurface,
+  getTagNavigationOrder,
   getTagSurfaceBoundsSvg,
   stripLeadingMoveTo,
 } from '../lib/tag-surfaces';
@@ -330,5 +332,81 @@ describe('tag surfaces geometry', () => {
       viewportSize,
     });
     assert.equal(offscreen, null);
+  });
+
+  it('orders tag surfaces top-to-bottom for ArrowUp/ArrowDown navigation including nested groups', () => {
+    const elements: ConstructorElement[] = [
+      {
+        id: 'entablature',
+        name: 'entablature_group',
+        label: 'Антаблемент',
+        args: { part: 'part' },
+        isGroup: true,
+        groupLevel: 2,
+        tag: 'Антаблемент',
+        children: [
+          {
+            id: 'cornice',
+            name: 'polochka',
+            args: { length: ['part', '*', 3] },
+            tag: 'Карниз',
+          },
+          {
+            id: 'frieze',
+            name: 'polochka',
+            args: { length: ['part', '*', 4] },
+            tag: 'Фриз',
+          },
+          {
+            id: 'architrave',
+            name: 'polochka',
+            args: { length: ['part', '*', 3] },
+            tag: 'Архитрав',
+          },
+        ],
+      },
+      {
+        id: 'capital',
+        name: 'polochka',
+        args: { length: ['part', '*', 2] },
+        tag: 'Капитель',
+      },
+      {
+        id: 'cornice-repeat',
+        name: 'polochka',
+        args: { length: ['part', '*', 1] },
+        tag: 'Карниз',
+      },
+    ];
+
+    const builder = new DXFBuilder(DEFAULT_PARTS_DATASET);
+    const compiled = builder.compileProfile(elements, {
+      partMm: 10,
+      startXParts: 10,
+      close: false,
+    });
+
+    const regions = buildTagSurfaceRegions(compiled.items, elements, [
+      'Антаблемент',
+      'Карниз',
+      'Фриз',
+      'Архитрав',
+      'Капитель',
+    ]);
+
+    assert.deepEqual(getTagNavigationOrder(regions), [
+      'Антаблемент',
+      'Карниз',
+      'Фриз',
+      'Архитрав',
+      'Капитель',
+    ]);
+
+    assert.equal(getAdjacentTagSurface(regions, 'Антаблемент', -1), null);
+    assert.equal(getAdjacentTagSurface(regions, 'Антаблемент', 1), 'Карниз');
+    assert.equal(getAdjacentTagSurface(regions, 'Карниз', 1), 'Фриз');
+    assert.equal(getAdjacentTagSurface(regions, 'Фриз', -1), 'Карниз');
+    assert.equal(getAdjacentTagSurface(regions, 'Архитрав', 1), 'Капитель');
+    assert.equal(getAdjacentTagSurface(regions, 'Капитель', 1), null);
   });
 });

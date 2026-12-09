@@ -2,7 +2,7 @@
 
 import React, { useMemo } from 'react';
 import Link from 'next/link';
-import { ArrowRight, BookOpen, Compass, Layers, Ruler } from 'lucide-react';
+import { ArrowRight, BookOpen, Box, Compass, Layers, Ruler } from 'lucide-react';
 import { DXFBuilder } from '@/lib/cad-engine';
 import { DEFAULT_PARTS_DATASET } from '@/lib/parts-library';
 import UiThemeToggle from '@/components/UiThemeToggle';
@@ -97,6 +97,13 @@ export default function AboutPage() {
             className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
           >
             Словарь терминов
+          </Link>
+          <Link
+            href="/3d"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+          >
+            <Box className="w-3.5 h-3.5" />
+            <span>3D</span>
           </Link>
         </nav>
 

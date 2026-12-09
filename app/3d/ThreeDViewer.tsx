@@ -1,0 +1,2870 @@
+'use client';
+
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import Link from 'next/link';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Axis3d,
+  Box,
+  Camera,
+  CheckCircle2,
+  Compass,
+  Download,
+  Expand,
+  Eye,
+  Grid3x3,
+  Layers,
+  Lightbulb,
+  Loader2,
+  Maximize2,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  Save,
+  Shrink,
+  Sliders,
+  Sparkles,
+  SunMedium,
+  Trash2,
+  Zap,
+} from 'lucide-react';
+import { animate } from 'motion/react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { SAOPass } from 'three/examples/jsm/postprocessing/SAOPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import UiThemeToggle, { type UiTheme } from '@/components/UiThemeToggle';
+import {
+  useCadSession,
+  type LightPreset,
+  type LightingMode,
+  type ThreeDCameraPose,
+  type ThreeDOperator,
+} from '@/components/CadSessionProvider';
+import {
+  compileElementsToProfile2D,
+  compileLibraryNodeToProfile2D,
+  formatMmInUnit,
+  type Profile2D,
+} from '@/lib/three-d/profile';
+import {
+  AutoLodMonitor,
+  downgradeLodLevel,
+  estimatePxPerMm,
+  selectLodWithHysteresis,
+  type LodLevel,
+} from '@/lib/three-d/lod';
+import type {
+  ElementTriangleRange,
+  TessellationMeta,
+  TessellationResult,
+} from '@/lib/three-d/tessellate';
+import {
+  TessellationWorkerClient,
+  type TessellateJobPayload,
+} from '@/lib/three-d/worker-client';
+import {
+  downloadBinaryFile,
+  exportObjectToGlb,
+  exportObjectToStl,
+} from '@/lib/three-d/exporters';
+import SweepSketchPad from './SweepSketchPad';
+
+const THEME_EVENT = 'ordolab-ui-theme-change';
+
+function subscribeUiTheme(cb: () => void): () => void {
+  window.addEventListener(THEME_EVENT, cb);
+  window.addEventListener('storage', cb);
+  return () => {
+    window.removeEventListener(THEME_EVENT, cb);
+    window.removeEventListener('storage', cb);
+  };
+}
+
+function getClientUiTheme(): UiTheme {
+  if (typeof document === 'undefined') return 'dark';
+  return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+}
+
+function getServerUiTheme(): UiTheme {
+  return 'dark';
+}
+
+function subscribeNoop(): () => void {
+  return () => {};
+}
+
+function getClientWebGpuSupport(): boolean {
+  return typeof navigator !== 'undefined' && 'gpu' in navigator;
+}
+
+function getServerWebGpuSupport(): boolean {
+  return false;
+}
+
+const LIGHT_PRESET_VALUES: Record<
+  LightPreset,
+  {
+    label: string;
+    intensity: number;
+    azimuthDeg: number;
+    elevationDeg: number;
+    shadowSoftness: number;
+    exposure: number;
+    ambient: number;
+    keyColor: string;
+    fillColor: string;
+  }
+> = {
+  daylight: {
+    label: 'Дневной свет',
+    intensity: 2.2,
+    azimuthDeg: 42,
+    elevationDeg: 52,
+    shadowSoftness: 2.0,
+    exposure: 1.05,
+    ambient: 0.45,
+    keyColor: '#fff9ef',
+    fillColor: '#dbeafe',
+  },
+  studio: {
+    label: 'Студия',
+    intensity: 1.85,
+    azimuthDeg: -35,
+    elevationDeg: 40,
+    shadowSoftness: 3.0,
+    exposure: 1.15,
+    ambient: 0.65,
+    keyColor: '#ffffff',
+    fillColor: '#e2e8f0',
+  },
+  antique: {
+    label: 'Античный интерьер',
+    intensity: 1.9,
+    azimuthDeg: 65,
+    elevationDeg: 28,
+    shadowSoftness: 2.5,
+    exposure: 1.0,
+    ambient: 0.35,
+    keyColor: '#ffd9a8',
+    fillColor: '#fcd34d',
+  },
+  shadow_study: {
+    label: 'Анализ теней',
+    intensity: 2.8,
+    azimuthDeg: 25,
+    elevationDeg: 22,
+    shadowSoftness: 1.0,
+    exposure: 0.95,
+    ambient: 0.2,
+    keyColor: '#fffbeb',
+    fillColor: '#94a3b8',
+  },
+};
+
+function detectIsSoftwareWebGL(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
+  try {
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    if (!ext) return false;
+    const rendererStr = String(
+      gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || ''
+    );
+    return /SwiftShader|llvmpipe|Microsoft Basic Render Driver/i.test(rendererStr);
+  } catch {
+    return false;
+  }
+}
+
+export interface ThreeDViewerProps {
+  initialAssemblyId?: string;
+}
+
+export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
+  const {
+    dataset,
+    history,
+    threeDState,
+    setThreeDState,
+  } = useCadSession();
+
+  const uiTheme = useSyncExternalStore(
+    subscribeUiTheme,
+    getClientUiTheme,
+    getServerUiTheme
+  );
+  const isDarkUi = uiTheme === 'dark';
+
+  const present = history.present;
+  const activeAssemblyKey = initialAssemblyId ?? threeDState.selectedAssemblyId;
+
+  // Detect WebGPU availability strictly on client via useSyncExternalStore
+  const webGpuSupported = useSyncExternalStore(
+    subscribeNoop,
+    getClientWebGpuSupport,
+    getServerWebGpuSupport
+  );
+
+  // Resizable side panels (persisted locally for ergonomic CAD split)
+  const [leftPanelW, setLeftPanelW] = useState(310);
+  const [rightPanelW, setRightPanelW] = useState(310);
+  const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!resizingSide) return;
+    const onMove = (ev: MouseEvent) => {
+      const container = workspaceRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (resizingSide === 'left') {
+        setLeftPanelW(Math.max(250, Math.min(440, ev.clientX - rect.left)));
+      } else {
+        setRightPanelW(Math.max(250, Math.min(440, rect.right - ev.clientX)));
+      }
+    };
+    const onUp = () => setResizingSide(null);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [resizingSide]);
+
+  // Mobile breakpoint detection -> defaults lighting to Draft when first entering mobile
+  const mobileInitRef = useRef(false);
+  useEffect(() => {
+    if (mobileInitRef.current) return;
+    mobileInitRef.current = true;
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setThreeDState((prev) => ({
+        ...prev,
+        mobileMode: true,
+        lightingMode: prev.lightingMode === 'realistic' ? 'draft' : prev.lightingMode,
+      }));
+    }
+  }, [setThreeDState]);
+
+  // Compile active 2D profile (either from CadSessionProvider 2D stack or chosen library node)
+  const activeProfile: Profile2D = useMemo(() => {
+    if (activeAssemblyKey && dataset[activeAssemblyKey]) {
+      const compiledLib = compileLibraryNodeToProfile2D(
+        dataset,
+        activeAssemblyKey,
+        {
+          partMm: present.partMm,
+          moduleParts: present.moduleParts,
+          startXParts: present.startXParts,
+          close: present.closeContour,
+        }
+      );
+      if (compiledLib) return compiledLib;
+    }
+
+    return compileElementsToProfile2D(dataset, present.elements, {
+      id: 'session-profile',
+      name: present.profileName || 'Текущий профиль',
+      partMm: present.partMm,
+      moduleParts: present.moduleParts,
+      startXParts: present.startXParts,
+      close: present.closeContour,
+      anchor: present.anchorPoint ?? null,
+    });
+  }, [
+    activeAssemblyKey,
+    dataset,
+    present.elements,
+    present.profileName,
+    present.partMm,
+    present.moduleParts,
+    present.startXParts,
+    present.closeContour,
+    present.anchorPoint,
+  ]);
+
+  // Additional profiles for Loft operator
+  const loftProfilesList: Profile2D[] = useMemo(() => {
+    const list: Profile2D[] = [activeProfile];
+    for (const key of threeDState.loft.extraProfileKeys) {
+      const p = compileLibraryNodeToProfile2D(dataset, key, {
+        partMm: activeProfile.partMm,
+        moduleParts: activeProfile.moduleParts,
+        startXParts: present.startXParts,
+        close: true,
+      });
+      if (p) list.push(p);
+    }
+    return list;
+  }, [
+    activeProfile,
+    threeDState.loft.extraProfileKeys,
+    dataset,
+    present.startXParts,
+  ]);
+
+  const libraryAssemblies = useMemo(() => {
+    return Object.entries(dataset)
+      .filter(([, node]) => node.level >= 1)
+      .map(([key, node]) => ({
+        key,
+        label: node.label || key,
+        level: node.level,
+      }))
+      .sort((a, b) => b.level - a.level || a.label.localeCompare(b.label, 'ru'));
+  }, [dataset]);
+
+  const allLibraryProfiles = useMemo(() => {
+    return Object.entries(dataset)
+      .map(([key, node]) => ({
+        key,
+        label: node.label || key,
+        level: node.level,
+      }))
+      .sort((a, b) => b.level - a.level || a.label.localeCompare(b.label, 'ru'));
+  }, [dataset]);
+
+  // Tessellation state & worker
+  const workerClientRef = useRef<TessellationWorkerClient | null>(null);
+  const [tessResultState, setTessResult] = useState<TessellationResult | null>(null);
+  const [isTessellatingState, setIsTessellating] = useState(false);
+  const tessResult = activeProfile.validation.isValid ? tessResultState : null;
+  const isTessellating = activeProfile.validation.isValid && isTessellatingState;
+  const [tessDurationMs, setTessDurationMs] = useState(0);
+  const [currentLod, setCurrentLod] = useState<LodLevel>('mid');
+  const [pxPerMm, setPxPerMm] = useState<number>(3.5);
+  const [autoLodTriggered, setAutoLodTriggered] = useState(false);
+
+  // Mesh interaction & telemetry
+  const [selectedElementRange, setSelectedElementRange] =
+    useState<ElementTriangleRange | null>(null);
+  const [fps, setFps] = useState(60);
+  const [gpuMemoryInfo, setGpuMemoryInfo] = useState({ geometries: 0, textures: 0 });
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
+  const [contextLost, setContextLost] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Path tracing state
+  const [pathTracePaused, setPathTracePaused] = useState(false);
+  const [pathTraceSamples, setPathTraceSamples] = useState(0);
+  const [pathTraceStatus, setPathTraceStatus] = useState<string | null>(null);
+
+  const effectiveLod: LodLevel =
+    threeDState.manualLod === 'auto' ? currentLod : threeDState.manualLod;
+
+  // Worker lifecycle
+  useEffect(() => {
+    const client = new TessellationWorkerClient();
+    workerClientRef.current = client;
+    return () => {
+      client.dispose();
+      workerClientRef.current = null;
+    };
+  }, []);
+
+  const [workerTessError, setWorkerTessError] = useState<string | null>(null);
+  const tessError = !activeProfile.validation.isValid
+    ? activeProfile.validation.errors[0]?.message ||
+      'Контур профиля некорректен для 3D-построения.'
+    : workerTessError;
+
+  // Reactive tessellation off-main-thread (immediate on initial load, 150ms debounced on edits)
+  const jobSeqRef = useRef(0);
+  const hasTessResultRef = useRef(false);
+  useEffect(() => {
+    hasTessResultRef.current = Boolean(tessResult);
+  }, [tessResult]);
+
+  useEffect(() => {
+    if (!activeProfile.validation.isValid) {
+      return;
+    }
+
+    const seq = ++jobSeqRef.current;
+    const delayMs = hasTessResultRef.current ? 150 : 0;
+    const timer = window.setTimeout(async () => {
+      const client = workerClientRef.current;
+      if (!client) return;
+      setWorkerTessError(null);
+      setIsTessellating(true);
+
+      const commonOpts = {
+        lodLevel: effectiveLod,
+        pxPerMm,
+        mobileMode: threeDState.mobileMode,
+        economyMode: threeDState.economyMode,
+      };
+
+      let payload: TessellateJobPayload;
+      switch (threeDState.operator) {
+        case 'extrude':
+          payload = {
+            operator: 'extrude',
+            profile: activeProfile,
+            params: {
+              ...commonOpts,
+              depth_mm: threeDState.extrude.depthMm,
+              direction: threeDState.extrude.direction,
+            },
+          };
+          break;
+        case 'sweep':
+          payload = {
+            operator: 'sweep',
+            profile: activeProfile,
+            params: {
+              ...commonOpts,
+              path: {
+                kind: threeDState.sweep.pathKind,
+                length_mm: threeDState.sweep.lengthMm,
+                radius_mm: threeDState.sweep.radiusMm,
+                angleDeg: threeDState.sweep.angleDeg,
+                points: threeDState.sweep.customPoints,
+              },
+              orient: threeDState.sweep.orient,
+            },
+          };
+          break;
+        case 'revolve':
+          payload = {
+            operator: 'revolve',
+            profile: activeProfile,
+            params: {
+              ...commonOpts,
+              angleDeg: threeDState.revolve.angleDeg,
+              closed: threeDState.revolve.closed,
+              axisOrigin: {
+                x: threeDState.revolve.axisOffsetMm,
+                y: 0,
+                z: 0,
+              },
+              axisDirection: { x: 0, y: 1, z: 0 },
+            },
+          };
+          break;
+        case 'loft':
+          payload = {
+            operator: 'loft',
+            profiles: loftProfilesList,
+            params: {
+              ...commonOpts,
+              span_mm: threeDState.loft.spanMm,
+              closed: threeDState.loft.closed,
+              smooth: threeDState.loft.smooth,
+              axis: threeDState.loft.axis,
+            },
+          };
+          break;
+      }
+
+      try {
+        const outcome = await client.run(payload);
+        if (seq !== jobSeqRef.current) return;
+        setTessResult(outcome.result);
+        setTessDurationMs(outcome.durationMs);
+        setSelectedElementRange(null);
+      } catch (err) {
+        if (seq !== jobSeqRef.current) return;
+        setWorkerTessError(
+          err instanceof Error ? err.message : 'Ошибка 3D-тесселяции'
+        );
+      } finally {
+        if (seq === jobSeqRef.current) {
+          setIsTessellating(false);
+        }
+      }
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    activeProfile,
+    loftProfilesList,
+    effectiveLod,
+    pxPerMm,
+    threeDState.operator,
+    threeDState.extrude,
+    threeDState.sweep,
+    threeDState.revolve,
+    threeDState.loft,
+    threeDState.mobileMode,
+    threeDState.economyMode,
+  ]);
+
+  // Three.js scene refs
+  const viewportContainerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pathTraceCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const composerRef = useRef<EffectComposer | null>(null);
+  const modelGroupRef = useRef<THREE.Group | null>(null);
+  const mainMeshRef = useRef<THREE.Mesh | null>(null);
+  const highlightMeshRef = useRef<THREE.Mesh | null>(null);
+  const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const ambientLightRef = useRef<THREE.AmbientLight | null>(null);
+  const groundPlaneRef = useRef<THREE.Mesh | null>(null);
+  const axesHelperRef = useRef<THREE.AxesHelper | null>(null);
+  const gridGroupRef = useRef<THREE.Group | null>(null);
+  const pmremEnvRef = useRef<THREE.Texture | null>(null);
+  const cameraAnimStopRef = useRef<(() => void) | null>(null);
+  const tessMetaRef = useRef<TessellationMeta | null>(null);
+  const autoLodMonitorRef = useRef(new AutoLodMonitor(45, 2000));
+  const hasAutoFramedRef = useRef(false);
+
+  const animateCameraTo = useCallback(
+    (nextPos: THREE.Vector3, nextTarget: THREE.Vector3, duration = 0.45) => {
+      const camera = cameraRef.current;
+      const controls = controlsRef.current;
+      if (!camera || !controls) return;
+      cameraAnimStopRef.current?.();
+
+      const startPos = camera.position.clone();
+      const startTarget = controls.target.clone();
+      const ctrl = animate(0, 1, {
+        duration,
+        ease: [0.22, 1, 0.36, 1],
+        onUpdate: (t) => {
+          camera.position.lerpVectors(startPos, nextPos, t);
+          controls.target.lerpVectors(startTarget, nextTarget, t);
+          controls.update();
+        },
+      });
+      cameraAnimStopRef.current = () => ctrl.stop();
+    },
+    []
+  );
+
+  const applyViewPreset = useCallback(
+    (preset: 'iso' | 'front' | 'top' | 'reset') => {
+      const meta = tessMetaRef.current;
+      const min = meta?.boundingBox.min ?? { x: -50, y: 0, z: -50 };
+      const max = meta?.boundingBox.max ?? { x: 150, y: 250, z: 150 };
+      const center = new THREE.Vector3(
+        (min.x + max.x) * 0.5,
+        (min.y + max.y) * 0.5,
+        (min.z + max.z) * 0.5
+      );
+      const size = new THREE.Vector3(
+        Math.max(20, max.x - min.x),
+        Math.max(20, max.y - min.y),
+        Math.max(20, max.z - min.z)
+      );
+      const radius = Math.max(40, size.length() * 0.5);
+      const dist = radius * 2.4;
+
+      let dir = new THREE.Vector3(0.75, 0.52, 0.85).normalize();
+      if (preset === 'front') dir = new THREE.Vector3(0, 0.05, 1).normalize();
+      if (preset === 'top') dir = new THREE.Vector3(0, 1, 0.04).normalize();
+
+      const targetPos = center.clone().addScaledVector(dir, dist);
+      animateCameraTo(targetPos, center, 0.42);
+    },
+    [animateCameraTo]
+  );
+
+  // Initialize Three.js WebGL2 viewport
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const container = viewportContainerRef.current;
+    if (!canvas || !container) return;
+
+    // Graceful WebGL2 availability guard (e.g. jsdom unit tests)
+    let glCtx: WebGL2RenderingContext | WebGLRenderingContext | null = null;
+    try {
+      glCtx =
+        (canvas.getContext('webgl2', {
+          antialias: !threeDState.mobileMode && !threeDState.economyMode,
+          powerPreference: threeDState.mobileMode ? 'low-power' : 'high-performance',
+        }) as WebGL2RenderingContext | null) ||
+        (canvas.getContext('webgl') as WebGLRenderingContext | null);
+    } catch {
+      glCtx = null;
+    }
+
+    const notifyWebglAvailability = (available: boolean) => {
+      queueMicrotask(() => {
+        setWebglUnavailable(!available);
+      });
+    };
+
+    if (!glCtx) {
+      notifyWebglAvailability(false);
+      return;
+    }
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        context: glCtx,
+        antialias: !threeDState.mobileMode && !threeDState.economyMode,
+        powerPreference: threeDState.mobileMode ? 'low-power' : 'high-performance',
+        preserveDrawingBuffer: false,
+      });
+    } catch {
+      notifyWebglAvailability(false);
+      return;
+    }
+    notifyWebglAvailability(true);
+    renderer.setPixelRatio(
+      threeDState.mobileMode ? 1 : Math.min(window.devicePixelRatio || 1, 2)
+    );
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = threeDState.lightParams.exposure;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    rendererRef.current = renderer;
+
+    const scene = new THREE.Scene();
+    sceneRef.current = scene;
+
+    const width = Math.max(320, container.clientWidth);
+    const height = Math.max(240, container.clientHeight);
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 50000);
+    camera.position.set(280, 220, 380);
+    cameraRef.current = camera;
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.zoomToCursor = true;
+    controls.minDistance = 2; // 2 mm minimum zoom
+    controls.maxDistance = 12000;
+    controls.target.set(60, 110, 0);
+    controls.update();
+    controlsRef.current = controls;
+
+    // Lights
+    const ambient = new THREE.AmbientLight('#ffffff', 0.45);
+    scene.add(ambient);
+    ambientLightRef.current = ambient;
+
+    const dirLight = new THREE.DirectionalLight('#fff9ef', 2.2);
+    dirLight.position.set(350, 480, 320);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.set(1024, 1024);
+    dirLight.shadow.camera.near = 10;
+    dirLight.shadow.camera.far = 3000;
+    const d = 450;
+    dirLight.shadow.camera.left = -d;
+    dirLight.shadow.camera.right = d;
+    dirLight.shadow.camera.top = d;
+    dirLight.shadow.camera.bottom = -d;
+    dirLight.shadow.bias = -0.0005;
+    scene.add(dirLight);
+    dirLightRef.current = dirLight;
+
+    const fillLight = new THREE.DirectionalLight('#dbeafe', 0.55);
+    fillLight.position.set(-280, 180, -240);
+    scene.add(fillLight);
+    fillLightRef.current = fillLight;
+
+    // Ground contact shadow plane
+    const groundGeo = new THREE.PlaneGeometry(4000, 4000);
+    groundGeo.rotateX(-Math.PI / 2);
+    const groundMat = new THREE.ShadowMaterial({ opacity: 0.24 });
+    const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+    groundMesh.position.y = -0.15;
+    groundMesh.receiveShadow = true;
+    scene.add(groundMesh);
+    groundPlaneRef.current = groundMesh;
+
+    // Model Group
+    const modelGroup = new THREE.Group();
+    modelGroup.name = 'OrdoLabModelGroup';
+    scene.add(modelGroup);
+    modelGroupRef.current = modelGroup;
+
+    // Axes & Grid
+    const axes = new THREE.AxesHelper(220);
+    scene.add(axes);
+    axesHelperRef.current = axes;
+
+    const gridGroup = new THREE.Group();
+    scene.add(gridGroup);
+    gridGroupRef.current = gridGroup;
+
+    // RoomEnvironment PMREM
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmremEnvRef.current = envTex;
+      pmrem.dispose();
+    } catch {
+      pmremEnvRef.current = null;
+    }
+
+    // ResizeObserver
+    const applySize = () => {
+      if (!container || !rendererRef.current || !cameraRef.current) return;
+      const w = Math.max(100, container.clientWidth);
+      const h = Math.max(100, container.clientHeight);
+      cameraRef.current.aspect = w / h;
+      cameraRef.current.updateProjectionMatrix();
+      rendererRef.current.setSize(w, h, false);
+      composerRef.current?.setSize(w, h);
+    };
+    applySize();
+    const ro = new ResizeObserver(applySize);
+    ro.observe(container);
+
+    // WebGL Context Loss/Restore handlers
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setContextLost(true);
+    };
+    const onContextRestored = () => {
+      setContextLost(false);
+    };
+    canvas.addEventListener('webglcontextlost', onContextLost);
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
+
+    // Controls change -> update LOD distance & pxPerMm
+    let lodDebounce: number | null = null;
+    const onControlsChange = () => {
+      if (lodDebounce) window.clearTimeout(lodDebounce);
+      lodDebounce = window.setTimeout(() => {
+        const cam = cameraRef.current;
+        const ctrl = controlsRef.current;
+        const cont = viewportContainerRef.current;
+        if (!cam || !ctrl || !cont) return;
+        const dist = cam.position.distanceTo(ctrl.target);
+        const bb = tessMetaRef.current?.boundingBox;
+        const radius = bb
+          ? Math.max(
+              40,
+              Math.hypot(
+                bb.max.x - bb.min.x,
+                bb.max.y - bb.min.y,
+                bb.max.z - bb.min.z
+              ) * 0.5
+            )
+          : 180;
+        const nextPxPerMm = estimatePxPerMm(dist, cam.fov, cont.clientHeight);
+        setPxPerMm((prev) =>
+          Math.abs(prev - nextPxPerMm) > 0.4 ? Number(nextPxPerMm.toFixed(2)) : prev
+        );
+        setCurrentLod((prev) => selectLodWithHysteresis(prev, dist, radius));
+      }, 90);
+    };
+    controls.addEventListener('change', onControlsChange);
+
+    // Animation loop (paused when document.hidden is true)
+    let rafId = 0;
+    let frameCount = 0;
+    let lastFpsStamp = performance.now();
+
+    const tick = () => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
+      rafId = window.requestAnimationFrame(tick);
+
+      controls.update();
+      if (composerRef.current) {
+        composerRef.current.render();
+      } else {
+        renderer.render(scene, camera);
+      }
+
+      frameCount++;
+      const now = performance.now();
+      if (now - lastFpsStamp >= 500) {
+        const measuredFps = Math.round((frameCount * 1000) / (now - lastFpsStamp));
+        setFps(measuredFps);
+        setGpuMemoryInfo({
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
+        });
+        frameCount = 0;
+        lastFpsStamp = now;
+
+        if (threeDState.autoLod && threeDState.manualLod === 'auto') {
+          const evalRes = autoLodMonitorRef.current.evaluate(measuredFps, now);
+          if (evalRes.shouldDowngrade) {
+            setCurrentLod((prev) => {
+              const next = downgradeLodLevel(prev);
+              if (next !== prev) setAutoLodTriggered(true);
+              return next;
+            });
+          }
+        }
+      }
+    };
+
+    const startLoop = () => {
+      if (!rafId && !document.hidden) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        lastFpsStamp = performance.now();
+        frameCount = 0;
+        startLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    startLoop();
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (lodDebounce) window.clearTimeout(lodDebounce);
+      document.removeEventListener('visibilitychange', onVisibility);
+      controls.removeEventListener('change', onControlsChange);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      ro.disconnect();
+      cameraAnimStopRef.current?.();
+      composerRef.current?.dispose();
+      composerRef.current = null;
+      pmremEnvRef.current?.dispose();
+      pmremEnvRef.current = null;
+      groundGeo.dispose();
+      groundMat.dispose();
+      axes.dispose();
+      controls.dispose();
+      renderer.dispose();
+      rendererRef.current = null;
+    };
+    // Intentionally initialize renderer once on mount; lighting/mobile flags update dynamically in dedicated effects
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sync pixelRatio when mobileMode changes
+  useEffect(() => {
+    const r = rendererRef.current;
+    if (!r) return;
+    r.setPixelRatio(
+      threeDState.mobileMode ? 1 : Math.min(window.devicePixelRatio || 1, 2)
+    );
+  }, [threeDState.mobileMode]);
+
+  // Sync Scene Background, Grid, Axes with UI theme & toggles
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const axes = axesHelperRef.current;
+    const gridGroup = gridGroupRef.current;
+    if (!scene) return;
+
+    scene.background = new THREE.Color(isDarkUi ? '#0f1115' : '#f1f5f9');
+
+    if (axes) {
+      axes.visible = threeDState.showAxes;
+    }
+
+    if (gridGroup) {
+      while (gridGroup.children.length > 0) {
+        const child = gridGroup.children[0] as THREE.GridHelper;
+        gridGroup.remove(child);
+        child.geometry?.dispose();
+        if (Array.isArray(child.material)) {
+          child.material.forEach((m) => m.dispose());
+        } else {
+          child.material?.dispose();
+        }
+      }
+      if (threeDState.showGrid) {
+        const modMm = Math.max(20, activeProfile.scaleMmPerModule || 120);
+        const span = Math.max(modMm * 12, 1200);
+        const divisions = Math.max(6, Math.round(span / modMm));
+        const fineGrid = new THREE.GridHelper(
+          span,
+          divisions * 4,
+          isDarkUi ? '#262626' : '#cbd5e1',
+          isDarkUi ? '#1c1c1c' : '#e2e8f0'
+        );
+        fineGrid.position.y = -0.2;
+        const majorGrid = new THREE.GridHelper(
+          span,
+          divisions,
+          isDarkUi ? '#525252' : '#64748b',
+          isDarkUi ? '#333333' : '#cbd5e1'
+        );
+        majorGrid.position.y = -0.18;
+        gridGroup.add(fineGrid, majorGrid);
+      }
+    }
+  }, [
+    isDarkUi,
+    threeDState.showAxes,
+    threeDState.showGrid,
+    activeProfile.scaleMmPerModule,
+  ]);
+
+  // Sync Lighting Modes, Presets, Postprocessing (GTAO/SAO) & Materials
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const renderer = rendererRef.current;
+    const camera = cameraRef.current;
+    const dirLight = dirLightRef.current;
+    const fillLight = fillLightRef.current;
+    const ambient = ambientLightRef.current;
+    const ground = groundPlaneRef.current;
+    const mainMesh = mainMeshRef.current;
+    const container = viewportContainerRef.current;
+
+    if (!scene || !renderer || !camera) return;
+
+    const preset = LIGHT_PRESET_VALUES[threeDState.lightPreset];
+    const lp = threeDState.lightParams;
+    const az = (lp.azimuthDeg * Math.PI) / 180;
+    const el = (lp.elevationDeg * Math.PI) / 180;
+    const lightDist = 650;
+
+    if (dirLight) {
+      dirLight.intensity = lp.intensity;
+      dirLight.color.set(preset.keyColor);
+      dirLight.position.set(
+        lightDist * Math.cos(el) * Math.sin(az),
+        lightDist * Math.sin(el),
+        lightDist * Math.cos(el) * Math.cos(az)
+      );
+      dirLight.shadow.radius = lp.shadowSoftness;
+      const shadowSize = threeDState.economyMode || threeDState.mobileMode ? 512 : 2048;
+      if (dirLight.shadow.mapSize.width !== shadowSize) {
+        dirLight.shadow.mapSize.set(shadowSize, shadowSize);
+        dirLight.shadow.map?.dispose();
+        dirLight.shadow.map = null;
+      }
+    }
+
+    if (fillLight) {
+      fillLight.color.set(preset.fillColor);
+      fillLight.intensity = threeDState.lightingMode === 'draft' ? 0.3 : 0.65;
+    }
+
+    if (ambient) {
+      ambient.intensity = lp.ambient;
+    }
+
+    // Environment PMREM only in Realistic (or Path-traced) mode
+    if (threeDState.lightingMode === 'realistic' && !threeDState.economyMode) {
+      scene.environment = pmremEnvRef.current;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = lp.exposure;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    } else if (threeDState.lightingMode === 'analysis') {
+      scene.environment = null;
+      renderer.toneMapping = THREE.NoToneMapping;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    } else {
+      scene.environment = null;
+      renderer.toneMapping = THREE.NoToneMapping;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+    }
+
+    if (ground) {
+      ground.visible =
+        !threeDState.economyMode && threeDState.lightingMode !== 'draft';
+    }
+
+    // Update main mesh material
+    if (mainMesh) {
+      const oldMat = mainMesh.material as THREE.Material;
+      let nextMat: THREE.Material;
+      const baseColor =
+        threeDState.lightingMode === 'analysis' ? '#e2e8f0' : '#e7e0d2';
+
+      if (threeDState.economyMode || threeDState.lightingMode === 'draft') {
+        nextMat = new THREE.MeshLambertMaterial({
+          color: baseColor,
+        });
+      } else {
+        nextMat = new THREE.MeshStandardMaterial({
+          color: baseColor,
+          roughness: threeDState.lightingMode === 'realistic' ? 0.62 : 0.78,
+          metalness: threeDState.lightingMode === 'realistic' ? 0.04 : 0.0,
+          envMapIntensity: threeDState.lightingMode === 'realistic' ? 0.85 : 0.25,
+        });
+      }
+      mainMesh.material = nextMat;
+      oldMat?.dispose();
+    }
+
+    // Post-processing AO for Architectural Analysis mode
+    composerRef.current?.dispose();
+    composerRef.current = null;
+
+    if (
+      threeDState.lightingMode === 'analysis' &&
+      !threeDState.economyMode &&
+      container
+    ) {
+      try {
+        const w = Math.max(100, container.clientWidth);
+        const h = Math.max(100, container.clientHeight);
+        const composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+
+        let aoAdded = false;
+        try {
+          const gtaoPass = new GTAOPass(scene, camera, w, h);
+          gtaoPass.output = GTAOPass.OUTPUT.Default;
+          gtaoPass.blendIntensity = 0.85;
+          composer.addPass(gtaoPass);
+          aoAdded = true;
+        } catch {
+          aoAdded = false;
+        }
+
+        if (!aoAdded) {
+          const saoPass = new SAOPass(scene, camera, new THREE.Vector2(w, h));
+          saoPass.params.saoBias = 0.5;
+          saoPass.params.saoIntensity = 0.025;
+          saoPass.params.saoScale = 25;
+          saoPass.params.saoKernelRadius = 32;
+          composer.addPass(saoPass);
+        }
+
+        composer.addPass(new OutputPass());
+        composerRef.current = composer;
+      } catch {
+        composerRef.current = null;
+      }
+    }
+  }, [
+    threeDState.lightingMode,
+    threeDState.lightPreset,
+    threeDState.lightParams,
+    threeDState.economyMode,
+    threeDState.mobileMode,
+  ]);
+
+  // Upload TessellationResult BufferGeometry into scene
+  useEffect(() => {
+    const group = modelGroupRef.current;
+    if (!group) return;
+
+    // Dispose old meshes
+    while (group.children.length > 0) {
+      const child = group.children[0] as THREE.Mesh;
+      group.remove(child);
+      child.geometry?.dispose();
+      if (Array.isArray(child.material)) {
+        child.material.forEach((m) => m.dispose());
+      } else {
+        child.material?.dispose();
+      }
+    }
+    mainMeshRef.current = null;
+    highlightMeshRef.current = null;
+
+    if (!tessResult || tessResult.indices.length === 0) {
+      tessMetaRef.current = null;
+      return;
+    }
+
+    tessMetaRef.current = tessResult.meta;
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(tessResult.positions, 3)
+    );
+    geo.setAttribute('normal', new THREE.BufferAttribute(tessResult.normals, 3));
+    geo.setIndex(new THREE.BufferAttribute(tessResult.indices, 1));
+    geo.computeBoundingSphere();
+    geo.computeBoundingBox();
+
+    const baseColor =
+      threeDState.lightingMode === 'analysis' ? '#e2e8f0' : '#e7e0d2';
+    const mat =
+      threeDState.economyMode || threeDState.lightingMode === 'draft'
+        ? new THREE.MeshLambertMaterial({ color: baseColor })
+        : new THREE.MeshStandardMaterial({
+            color: baseColor,
+            roughness: threeDState.lightingMode === 'realistic' ? 0.62 : 0.78,
+            metalness: threeDState.lightingMode === 'realistic' ? 0.04 : 0.0,
+            envMapIntensity: threeDState.lightingMode === 'realistic' ? 0.85 : 0.25,
+          });
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'ProfileSolidMesh';
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    mainMeshRef.current = mesh;
+
+    // Adjust directional shadow camera bounds to fit geometry tightly
+    const dirLight = dirLightRef.current;
+    if (dirLight && geo.boundingSphere) {
+      const r = Math.max(80, geo.boundingSphere.radius * 1.4);
+      dirLight.shadow.camera.left = -r;
+      dirLight.shadow.camera.right = r;
+      dirLight.shadow.camera.top = r;
+      dirLight.shadow.camera.bottom = -r;
+      dirLight.shadow.camera.updateProjectionMatrix();
+    }
+
+    if (!hasAutoFramedRef.current) {
+      hasAutoFramedRef.current = true;
+      applyViewPreset('iso');
+    }
+  }, [tessResult, threeDState.lightingMode, threeDState.economyMode, applyViewPreset]);
+
+  // Element selection highlight mesh overlay
+  useEffect(() => {
+    const group = modelGroupRef.current;
+    const mainMesh = mainMeshRef.current;
+    if (!group || !mainMesh || !tessResult) return;
+
+    if (highlightMeshRef.current) {
+      group.remove(highlightMeshRef.current);
+      highlightMeshRef.current.geometry.dispose();
+      (highlightMeshRef.current.material as THREE.Material).dispose();
+      highlightMeshRef.current = null;
+    }
+
+    if (!selectedElementRange || selectedElementRange.count <= 0) return;
+
+    const subIndices = tessResult.indices.slice(
+      selectedElementRange.startIndex,
+      selectedElementRange.startIndex + selectedElementRange.count
+    );
+    const hlGeo = new THREE.BufferGeometry();
+    hlGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(tessResult.positions, 3)
+    );
+    hlGeo.setAttribute('normal', new THREE.BufferAttribute(tessResult.normals, 3));
+    hlGeo.setIndex(new THREE.BufferAttribute(subIndices, 1));
+
+    const hlMat = new THREE.MeshStandardMaterial({
+      color: '#f59e0b',
+      emissive: '#b45309',
+      emissiveIntensity: 0.45,
+      roughness: 0.45,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const hlMesh = new THREE.Mesh(hlGeo, hlMat);
+    hlMesh.name = 'SelectedElementHighlight';
+    group.add(hlMesh);
+    highlightMeshRef.current = hlMesh;
+  }, [selectedElementRange, tessResult]);
+
+  // Experimental WebGPU Path Tracer Effect
+  useEffect(() => {
+    if (threeDState.lightingMode !== 'pathtraced') {
+      return;
+    }
+    if (!webGpuSupported || threeDState.mobileMode) {
+      return;
+    }
+
+    const ptCanvas = pathTraceCanvasRef.current;
+    const sourceGroup = modelGroupRef.current;
+    const mainCamera = cameraRef.current;
+    const controls = controlsRef.current;
+    const container = viewportContainerRef.current;
+    if (!ptCanvas || !sourceGroup || !mainCamera || !container || !tessResult) {
+      return;
+    }
+
+    let cancelled = false;
+    let ptRaf = 0;
+    let tracer: {
+      setScene: (s: THREE.Scene, c: THREE.Camera) => Promise<void>;
+      renderSample: () => void;
+      updateCamera: () => void;
+      reset: () => void;
+      pause: boolean;
+      maxSamples: number;
+      getSampleCountsAsync: () => Promise<{ avg: number }>;
+      dispose: () => void;
+    } | null = null;
+    let gpuRenderer: {
+      init: () => Promise<void>;
+      setSize: (w: number, h: number, updateStyle?: boolean) => void;
+      dispose: () => void;
+    } | null = null;
+
+    const run = async () => {
+      try {
+        setPathTraceStatus('Инициализация WebGPU трассировщика…');
+        const threeWebGpu = (await import('three/webgpu')) as unknown as {
+          WebGPURenderer: new (opts: {
+            canvas: HTMLCanvasElement;
+            antialias?: boolean;
+          }) => typeof gpuRenderer;
+        };
+        const { WebGPUPathTracer } = await import('three-gpu-pathtracer/webgpu');
+
+        if (cancelled) return;
+        const w = Math.max(120, container.clientWidth);
+        const h = Math.max(120, container.clientHeight);
+        ptCanvas.width = w;
+        ptCanvas.height = h;
+
+        const webgpuRenderer = new threeWebGpu.WebGPURenderer({
+          canvas: ptCanvas,
+          antialias: true,
+        });
+        if (!webgpuRenderer) throw new Error('WebGPURenderer unavailable');
+        await webgpuRenderer.init();
+        if (cancelled) {
+          webgpuRenderer.dispose();
+          return;
+        }
+        webgpuRenderer.setSize(w, h, false);
+        gpuRenderer = webgpuRenderer;
+
+        const ptScene = new THREE.Scene();
+        ptScene.background = new THREE.Color(isDarkUi ? '#0f1115' : '#f1f5f9');
+
+        const cloneGeo = new THREE.BufferGeometry();
+        cloneGeo.setAttribute(
+          'position',
+          new THREE.BufferAttribute(tessResult.positions, 3)
+        );
+        cloneGeo.setAttribute(
+          'normal',
+          new THREE.BufferAttribute(tessResult.normals, 3)
+        );
+        cloneGeo.setIndex(new THREE.BufferAttribute(tessResult.indices, 1));
+
+        const ptMat = new THREE.MeshStandardMaterial({
+          color: '#e7e0d2',
+          roughness: 0.65,
+          metalness: 0.05,
+        });
+        const ptMesh = new THREE.Mesh(cloneGeo, ptMat);
+        ptScene.add(ptMesh);
+
+        const ptLight = new THREE.DirectionalLight('#fff9ef', 2.4);
+        if (dirLightRef.current) {
+          ptLight.position.copy(dirLightRef.current.position);
+        } else {
+          ptLight.position.set(300, 450, 300);
+        }
+        ptScene.add(ptLight);
+        ptScene.add(new THREE.AmbientLight('#ffffff', 0.4));
+
+        const pt = new WebGPUPathTracer(
+          webgpuRenderer as unknown as ConstructorParameters<typeof WebGPUPathTracer>[0]
+        );
+        const isSw =
+          rendererRef.current?.getContext()
+            ? detectIsSoftwareWebGL(rendererRef.current.getContext())
+            : false;
+        pt.maxSamples = isSw ? 32 : 128;
+        pt.pause = pathTracePaused;
+        await pt.setScene(ptScene, mainCamera);
+        if (cancelled) {
+          pt.dispose();
+          webgpuRenderer.dispose();
+          return;
+        }
+        tracer = pt;
+        setPathTraceStatus('Активно');
+
+        const onCamMove = () => {
+          if (!tracer) return;
+          tracer.updateCamera();
+          tracer.reset();
+        };
+        controls?.addEventListener('change', onCamMove);
+
+        let sampleTick = 0;
+        const step = async () => {
+          if (cancelled || !tracer) return;
+          if (!document.hidden && !tracer.pause) {
+            tracer.renderSample();
+            sampleTick++;
+            if (sampleTick % 4 === 0) {
+              try {
+                const counts = await tracer.getSampleCountsAsync();
+                if (!cancelled) setPathTraceSamples(Math.round(counts.avg));
+              } catch {
+                // ignore sample polling error
+              }
+            }
+          }
+          ptRaf = window.requestAnimationFrame(() => {
+            void step();
+          });
+        };
+        void step();
+
+        return () => {
+          controls?.removeEventListener('change', onCamMove);
+        };
+      } catch (err) {
+        if (!cancelled) {
+          setPathTraceStatus(
+            err instanceof Error
+              ? `WebGPU недоступен: ${err.message}`
+              : 'Не удалось запустить WebGPU трассировку'
+          );
+        }
+      }
+      return undefined;
+    };
+
+    let cleanupCamListener: (() => void) | undefined;
+    void run().then((fn) => {
+      cleanupCamListener = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      if (ptRaf) window.cancelAnimationFrame(ptRaf);
+      cleanupCamListener?.();
+      tracer?.dispose();
+      gpuRenderer?.dispose();
+    };
+  }, [
+    threeDState.lightingMode,
+    threeDState.mobileMode,
+    webGpuSupported,
+    tessResult,
+    isDarkUi,
+    pathTracePaused,
+  ]);
+
+  // Pointer click (select element) vs double click (smooth zoom)
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+  const handleCanvasPointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    pointerDownPosRef.current = { x: ev.clientX, y: ev.clientY };
+  };
+
+  const raycastHitAtEvent = (
+    clientX: number,
+    clientY: number
+  ): THREE.Intersection | null => {
+    const canvas = canvasRef.current;
+    const camera = cameraRef.current;
+    const mesh = mainMeshRef.current;
+    if (!canvas || !camera || !mesh) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObject(mesh, false);
+    return hits.length > 0 ? hits[0] : null;
+  };
+
+  const handleCanvasClick = (ev: React.MouseEvent<HTMLCanvasElement>) => {
+    const down = pointerDownPosRef.current;
+    if (down && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5) {
+      return; // Ignore OrbitControls drag
+    }
+    const hit = raycastHitAtEvent(ev.clientX, ev.clientY);
+    if (!hit || hit.faceIndex == null || !tessResult) {
+      setSelectedElementRange(null);
+      return;
+    }
+    const triOffset = hit.faceIndex * 3;
+    const range = tessResult.meta.elementRanges.find(
+      (r) => triOffset >= r.startIndex && triOffset < r.startIndex + r.count
+    );
+    setSelectedElementRange(range ?? null);
+  };
+
+  const handleCanvasDoubleClick = (ev: React.MouseEvent<HTMLCanvasElement>) => {
+    const hit = raycastHitAtEvent(ev.clientX, ev.clientY);
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!hit || !camera || !controls) return;
+    const target = hit.point.clone();
+    const dir = camera.position.clone().sub(controls.target).normalize();
+    const currentDist = camera.position.distanceTo(controls.target);
+    const zoomDist = Math.max(15, Math.min(currentDist * 0.45, 220));
+    const nextPos = target.clone().addScaledVector(dir, zoomDist);
+    animateCameraTo(nextPos, target, 0.42);
+  };
+
+  // Camera slots 1-4 (save / load in session state outside Undo/Redo)
+  const handleCameraSlotAction = useCallback(
+    (slotIdx: number, forceSave = false) => {
+      const camera = cameraRef.current;
+      const controls = controlsRef.current;
+      const existing = threeDState.cameraSlots[slotIdx];
+      if (!existing || forceSave) {
+        if (!camera || !controls) return;
+        const pose: ThreeDCameraPose = {
+          position: [camera.position.x, camera.position.y, camera.position.z],
+          target: [controls.target.x, controls.target.y, controls.target.z],
+          label: `Ракурс ${slotIdx + 1}`,
+        };
+        setThreeDState((prev) => {
+          const nextSlots = [...prev.cameraSlots] as typeof prev.cameraSlots;
+          nextSlots[slotIdx] = pose;
+          return { ...prev, cameraSlots: nextSlots, activeCameraSlot: slotIdx };
+        });
+        return;
+      }
+
+      animateCameraTo(
+        new THREE.Vector3(...existing.position),
+        new THREE.Vector3(...existing.target),
+        0.4
+      );
+      setThreeDState((prev) => ({ ...prev, activeCameraSlot: slotIdx }));
+    },
+    [threeDState.cameraSlots, animateCameraTo, setThreeDState]
+  );
+
+  const toggleFullscreen = useCallback(async () => {
+    const el = viewportContainerRef.current;
+    if (!el) return;
+    try {
+      if (!document.fullscreenElement) {
+        await el.requestFullscreen();
+        setIsFullscreen(true);
+      } else {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+      }
+    } catch {
+      setIsFullscreen((v) => !v);
+    }
+  }, []);
+
+  // Keyboard shortcuts (1-4, F, E, L, Space)
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (ev.key >= '1' && ev.key <= '4') {
+        ev.preventDefault();
+        handleCameraSlotAction(Number(ev.key) - 1, ev.shiftKey);
+        return;
+      }
+      const lower = ev.key.toLowerCase();
+      if (lower === 'f') {
+        ev.preventDefault();
+        void toggleFullscreen();
+      } else if (lower === 'e') {
+        ev.preventDefault();
+        setThreeDState((prev) => ({ ...prev, operator: 'extrude' }));
+      } else if (lower === 'l') {
+        ev.preventDefault();
+        setThreeDState((prev) => ({ ...prev, operator: 'loft' }));
+      } else if (ev.code === 'Space' && threeDState.lightingMode === 'pathtraced') {
+        ev.preventDefault();
+        setPathTracePaused((p) => !p);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    handleCameraSlotAction,
+    toggleFullscreen,
+    setThreeDState,
+    threeDState.lightingMode,
+  ]);
+
+  // Exports (.glb and .stl)
+  const [isExporting, setIsExporting] = useState(false);
+  const handleExportGlb = async () => {
+    const group = modelGroupRef.current;
+    if (!group || !tessResult) return;
+    setIsExporting(true);
+    try {
+      const buf = await exportObjectToGlb(group);
+      downloadBinaryFile(
+        buf,
+        `${activeProfile.name || 'ordolab-profile'}.glb`,
+        'model/gltf-binary'
+      );
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportStl = () => {
+    const group = modelGroupRef.current;
+    if (!group || !tessResult) return;
+    const bytes = exportObjectToStl(group);
+    downloadBinaryFile(
+      bytes,
+      `${activeProfile.name || 'ordolab-profile'}.stl`,
+      'model/stl'
+    );
+  };
+
+  const handleSelectLightPreset = (preset: LightPreset) => {
+    const vals = LIGHT_PRESET_VALUES[preset];
+    setThreeDState((prev) => ({
+      ...prev,
+      lightPreset: preset,
+      lightParams: {
+        intensity: vals.intensity,
+        azimuthDeg: vals.azimuthDeg,
+        elevationDeg: vals.elevationDeg,
+        shadowSoftness: vals.shadowSoftness,
+        exposure: vals.exposure,
+        ambient: vals.ambient,
+      },
+    }));
+  };
+
+  const OPERATOR_TABS: Array<{ id: ThreeDOperator; label: string }> = [
+    { id: 'extrude', label: 'Выдавливание' },
+    { id: 'sweep', label: 'Протяжка' },
+    { id: 'revolve', label: 'Вращение' },
+    { id: 'loft', label: 'Лофт' },
+  ];
+
+  return (
+    <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100 overflow-x-hidden">
+      {/* Top Bar (3-zone contract) */}
+      <header className="h-14 shrink-0 bg-white dark:bg-neutral-900 border-b border-slate-200 dark:border-neutral-800 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8">
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 text-base font-bold tracking-tight text-slate-900 dark:text-neutral-50 whitespace-nowrap shrink-0 hover:text-amber-700 dark:hover:text-neutral-300 transition-colors"
+        >
+          <span>OrdoLab</span>
+          <span
+            title="Бета-версия сервиса"
+            className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider leading-none rounded border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300"
+          >
+            beta
+          </span>
+        </Link>
+
+        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 dark:text-neutral-400 overflow-x-auto">
+          <Link
+            href="/about"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            О сервисе
+          </Link>
+          <Link
+            href="/"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            Чертеж
+          </Link>
+          <Link
+            href="/primitive"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            Построение примитива
+          </Link>
+          <Link
+            href="/terms"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            Словарь терминов
+          </Link>
+          <Link
+            href="/3d"
+            className="text-slate-900 dark:text-neutral-50 font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+          >
+            <Box className="w-3.5 h-3.5" />
+            <span>3D</span>
+          </Link>
+        </nav>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <UiThemeToggle />
+          <Link
+            href="/"
+            className="px-3 py-1.5 sm:py-2 text-xs font-semibold bg-slate-900 dark:bg-neutral-50 text-white dark:text-neutral-950 rounded-md hover:bg-slate-800 dark:hover:bg-neutral-200 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Редактировать в 2D</span>
+            <span className="sm:hidden">В 2D</span>
+          </Link>
+        </div>
+      </header>
+
+      {/* Main 3-Column 3D Workspace */}
+      <div
+        ref={workspaceRef}
+        className="flex-1 flex flex-col lg:flex-row min-h-0"
+      >
+        {/* LEFT COLUMN: 3D Operators & Profile Source */}
+        <aside
+          style={{ width: undefined }}
+          className="w-full lg:w-[var(--left-3d-w)] shrink-0 bg-white dark:bg-neutral-900 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-neutral-800 flex flex-col min-h-0 overflow-y-auto"
+          aria-label="Панель 3D-операторов"
+        >
+          <style>{`@media (min-width: 1024px) { aside[aria-label="Панель 3D-операторов"] { width: ${leftPanelW}px; } }`}</style>
+
+          {/* Profile Source & Scale */}
+          <div className="p-4 border-b border-slate-200 dark:border-neutral-800 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold flex items-center gap-2">
+                <Layers className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <span>Источник профиля</span>
+              </h2>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-neutral-400">
+                1M = {activeProfile.scaleMmPerModule.toFixed(0)} мм
+              </span>
+            </div>
+
+            <select
+              aria-label="Выбор профиля из сессии или библиотеки"
+              value={activeAssemblyKey ?? '__session__'}
+              onChange={(e) => {
+                const v = e.target.value;
+                hasAutoFramedRef.current = false;
+                setThreeDState((prev) => ({
+                  ...prev,
+                  selectedAssemblyId: v === '__session__' ? null : v,
+                }));
+              }}
+              className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100"
+            >
+              <option value="__session__">
+                Текущий чертёж 2D ({present.profileName || 'Без имени'})
+              </option>
+              {libraryAssemblies.map((item) => (
+                <option key={item.key} value={item.key}>
+                  [L{item.level}] {item.label}
+                </option>
+              ))}
+            </select>
+
+            <div className="grid grid-cols-3 gap-1 text-[11px]">
+              {(
+                [
+                  ['parts', 'Парты (P)'],
+                  ['modules', 'Модули (M)'],
+                  ['mm', 'Мм'],
+                ] as const
+              ).map(([u, label]) => (
+                <button
+                  key={u}
+                  type="button"
+                  onClick={() =>
+                    setThreeDState((prev) => ({ ...prev, displayUnit: u }))
+                  }
+                  className={`py-1 px-2 rounded border text-center cursor-pointer transition-colors ${
+                    threeDState.displayUnit === u
+                      ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                      : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 text-slate-600 dark:text-neutral-400'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="text-[11px] font-mono text-slate-600 dark:text-neutral-400 flex items-center justify-between">
+              <span>
+                Габарит:{' '}
+                {formatMmInUnit(
+                  activeProfile.bounds.widthMm,
+                  threeDState.displayUnit,
+                  activeProfile.partMm,
+                  activeProfile.moduleParts
+                )}{' '}
+                ×{' '}
+                {formatMmInUnit(
+                  activeProfile.bounds.heightMm,
+                  threeDState.displayUnit,
+                  activeProfile.partMm,
+                  activeProfile.moduleParts
+                )}
+              </span>
+              {activeProfile.hasApproxSplines && (
+                <span
+                  title="Профиль содержит аппроксимированные сплайны энтазиса"
+                  className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px]"
+                >
+                  approx
+                </span>
+              )}
+            </div>
+
+            {/* Validation Status */}
+            {tessError ? (
+              <div
+                role="alert"
+                className="p-2.5 rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-300 text-xs flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{tessError}</span>
+              </div>
+            ) : (
+              <div className="text-[11px] text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Контур замкнут и корректен ({activeProfile.segments.length} сегм.)</span>
+              </div>
+            )}
+          </div>
+
+          {/* 3D Operator Selector */}
+          <div className="p-4 border-b border-slate-200 dark:border-neutral-800 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold flex items-center gap-2">
+                <Sliders className="w-4 h-4 text-slate-500 dark:text-neutral-400" />
+                <span>Оператор 3D</span>
+              </h2>
+              {isTessellating && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-400">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Расчёт…</span>
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {OPERATOR_TABS.map((tab) => {
+                const active = threeDState.operator === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() =>
+                      setThreeDState((prev) => ({ ...prev, operator: tab.id }))
+                    }
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded border cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Operator Parameters */}
+            {threeDState.operator === 'extrude' && (
+              <div className="space-y-3 pt-1">
+                <label className="block space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span>Глубина выдавливания</span>
+                    <span className="font-mono text-slate-500 dark:text-neutral-400">
+                      {formatMmInUnit(
+                        threeDState.extrude.depthMm,
+                        threeDState.displayUnit,
+                        activeProfile.partMm,
+                        activeProfile.moduleParts
+                      )}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={1200}
+                    step={5}
+                    aria-label="Глубина выдавливания"
+                    value={threeDState.extrude.depthMm}
+                    onChange={(e) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        extrude: {
+                          ...prev.extrude,
+                          depthMm: Number(e.target.value),
+                        },
+                      }))
+                    }
+                    className="w-full accent-amber-600"
+                  />
+                </label>
+
+                <div className="space-y-1 text-xs">
+                  <span>Направление</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ['positive', '+Z'],
+                        ['negative', '-Z'],
+                        ['both', 'Оба (±Z)'],
+                      ] as const
+                    ).map(([dir, lbl]) => (
+                      <button
+                        key={dir}
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            extrude: { ...prev.extrude, direction: dir },
+                          }))
+                        }
+                        className={`py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                          threeDState.extrude.direction === dir
+                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {threeDState.operator === 'sweep' && (
+              <div className="space-y-3 pt-1">
+                <div className="space-y-1 text-xs">
+                  <span>Траектория</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ['line', 'Прямая'],
+                        ['arc', 'Дуга'],
+                        ['custom', 'Мышью'],
+                      ] as const
+                    ).map(([kind, lbl]) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: { ...prev.sweep, pathKind: kind },
+                          }))
+                        }
+                        className={`py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                          threeDState.sweep.pathKind === kind
+                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1 text-xs">
+                  <span>Ориентация сечения</span>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        ['tangent', 'По касательной'],
+                        ['fixed', 'Фиксированная'],
+                      ] as const
+                    ).map(([orient, lbl]) => (
+                      <button
+                        key={orient}
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: { ...prev.sweep, orient },
+                          }))
+                        }
+                        className={`py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                          threeDState.sweep.orient === orient
+                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {threeDState.sweep.pathKind === 'line' && (
+                  <label className="block space-y-1 text-xs">
+                    <div className="flex justify-between">
+                      <span>Длина пути</span>
+                      <span className="font-mono">{threeDState.sweep.lengthMm} мм</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={20}
+                      max={1000}
+                      step={10}
+                      value={threeDState.sweep.lengthMm}
+                      onChange={(e) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          sweep: { ...prev.sweep, lengthMm: Number(e.target.value) },
+                        }))
+                      }
+                      className="w-full accent-amber-600"
+                    />
+                  </label>
+                )}
+
+                {threeDState.sweep.pathKind === 'arc' && (
+                  <div className="space-y-2">
+                    <label className="block space-y-1 text-xs">
+                      <div className="flex justify-between">
+                        <span>Радиус дуги</span>
+                        <span className="font-mono">{threeDState.sweep.radiusMm} мм</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={40}
+                        max={800}
+                        step={10}
+                        value={threeDState.sweep.radiusMm}
+                        onChange={(e) =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: { ...prev.sweep, radiusMm: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full accent-amber-600"
+                      />
+                    </label>
+                    <label className="block space-y-1 text-xs">
+                      <div className="flex justify-between">
+                        <span>Угол дуги</span>
+                        <span className="font-mono">{threeDState.sweep.angleDeg}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={15}
+                        max={270}
+                        step={5}
+                        value={threeDState.sweep.angleDeg}
+                        onChange={(e) =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: { ...prev.sweep, angleDeg: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full accent-amber-600"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {threeDState.sweep.pathKind === 'custom' && (
+                  <SweepSketchPad
+                    points={threeDState.sweep.customPoints}
+                    gridStepMm={activeProfile.partMm * 2}
+                    onChange={(pts) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        sweep: { ...prev.sweep, customPoints: pts },
+                      }))
+                    }
+                  />
+                )}
+              </div>
+            )}
+
+            {threeDState.operator === 'revolve' && (
+              <div className="space-y-3 pt-1">
+                <label className="block space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span>Угол вращения</span>
+                    <span className="font-mono">{threeDState.revolve.angleDeg}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={15}
+                    max={360}
+                    step={5}
+                    aria-label="Угол вращения"
+                    value={threeDState.revolve.angleDeg}
+                    onChange={(e) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        revolve: {
+                          ...prev.revolve,
+                          angleDeg: Number(e.target.value),
+                        },
+                      }))
+                    }
+                    className="w-full accent-amber-600"
+                  />
+                </label>
+
+                <label className="block space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span>Смещение оси X</span>
+                    <span className="font-mono">
+                      {threeDState.revolve.axisOffsetMm} мм
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-100}
+                    max={100}
+                    step={5}
+                    value={threeDState.revolve.axisOffsetMm}
+                    onChange={(e) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        revolve: {
+                          ...prev.revolve,
+                          axisOffsetMm: Number(e.target.value),
+                        },
+                      }))
+                    }
+                    className="w-full accent-amber-600"
+                  />
+                </label>
+
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={threeDState.revolve.closed}
+                    onChange={(e) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        revolve: { ...prev.revolve, closed: e.target.checked },
+                      }))
+                    }
+                    className="accent-amber-600"
+                  />
+                  <span>Замкнуть торцы (многообразие)</span>
+                </label>
+              </div>
+            )}
+
+            {threeDState.operator === 'loft' && (
+              <div className="space-y-3 pt-1">
+                <label className="block space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span>Протяжённость лофта</span>
+                    <span className="font-mono">{threeDState.loft.spanMm} мм</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={40}
+                    max={1200}
+                    step={10}
+                    value={threeDState.loft.spanMm}
+                    onChange={(e) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        loft: { ...prev.loft, spanMm: Number(e.target.value) },
+                      }))
+                    }
+                    className="w-full accent-amber-600"
+                  />
+                </label>
+
+                <div className="grid grid-cols-2 gap-1 text-xs">
+                  {(
+                    [
+                      ['z', 'По оси Z'],
+                      ['y', 'По высоте Y'],
+                    ] as const
+                  ).map(([ax, lbl]) => (
+                    <button
+                      key={ax}
+                      type="button"
+                      onClick={() =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          loft: { ...prev.loft, axis: ax },
+                        }))
+                      }
+                      className={`py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                        threeDState.loft.axis === ax
+                          ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                          : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-col gap-1.5 text-xs">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={threeDState.loft.smooth}
+                      onChange={(e) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          loft: { ...prev.loft, smooth: e.target.checked },
+                        }))
+                      }
+                      className="accent-amber-600"
+                    />
+                    <span>Сплайн-сглаживание (Catmull-Rom)</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={threeDState.loft.closed}
+                      onChange={(e) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          loft: { ...prev.loft, closed: e.target.checked },
+                        }))
+                      }
+                      className="accent-amber-600"
+                    />
+                    <span>Замкнуть цикл сечений</span>
+                  </label>
+                </div>
+
+                <div className="space-y-1.5 pt-1 border-t border-slate-200 dark:border-neutral-800">
+                  <div className="flex items-center justify-between text-[11px] font-medium">
+                    <span>Дополнительные сечения ({loftProfilesList.length})</span>
+                  </div>
+                  <div className="flex gap-1">
+                    <select
+                      aria-label="Добавить профиль из библиотеки для лофта"
+                      defaultValue=""
+                      onChange={(e) => {
+                        const key = e.target.value;
+                        if (!key) return;
+                        e.target.value = '';
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          loft: {
+                            ...prev.loft,
+                            extraProfileKeys: [...prev.loft.extraProfileKeys, key],
+                          },
+                        }));
+                      }}
+                      className="flex-1 min-w-0 px-2 py-1 text-[11px] rounded border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950"
+                    >
+                      <option value="">+ Добавить профиль…</option>
+                      {allLibraryProfiles.map((p) => (
+                        <option key={p.key} value={p.key}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {threeDState.loft.extraProfileKeys.length > 0 && (
+                    <ul className="space-y-1 max-h-28 overflow-y-auto">
+                      {threeDState.loft.extraProfileKeys.map((k, idx) => (
+                        <li
+                          key={`${k}-${idx}`}
+                          className="flex items-center justify-between gap-1 px-2 py-1 rounded bg-slate-100 dark:bg-neutral-800 text-[11px]"
+                        >
+                          <span className="truncate">
+                            {idx + 2}. {dataset[k]?.label || k}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Удалить сечение ${idx + 2}`}
+                            onClick={() =>
+                              setThreeDState((prev) => ({
+                                ...prev,
+                                loft: {
+                                  ...prev.loft,
+                                  extraProfileKeys:
+                                    prev.loft.extraProfileKeys.filter(
+                                      (_, i) => i !== idx
+                                    ),
+                                },
+                              }))
+                            }
+                            className="p-0.5 hover:text-red-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Warnings from tessellation */}
+          {tessResult && tessResult.meta.warnings.length > 0 && (
+            <div className="p-4 text-[11px] space-y-1 text-amber-800 dark:text-amber-300">
+              {tessResult.meta.warnings.map((w, i) => (
+                <div key={i} className="flex items-start gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{w}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </aside>
+
+        {/* Left Resize Handle */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          onMouseDown={() => setResizingSide('left')}
+          className="hidden lg:block w-1 shrink-0 cursor-col-resize bg-slate-200 dark:bg-neutral-800 hover:bg-amber-500 transition-colors"
+        />
+
+        {/* CENTER VIEWPORT */}
+        <main
+          ref={viewportContainerRef}
+          className="relative flex-1 min-h-[420px] lg:min-h-0 overflow-hidden bg-slate-100 dark:bg-[#0f1115]"
+        >
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handleCanvasPointerDown}
+            onClick={handleCanvasClick}
+            onDoubleClick={handleCanvasDoubleClick}
+            className={`w-full h-full block outline-none ${
+              threeDState.lightingMode === 'pathtraced' && webGpuSupported && !threeDState.mobileMode
+                ? 'hidden'
+                : 'block'
+            }`}
+          />
+
+          <canvas
+            ref={pathTraceCanvasRef}
+            className={`w-full h-full block outline-none ${
+              threeDState.lightingMode === 'pathtraced' && webGpuSupported && !threeDState.mobileMode
+                ? 'block'
+                : 'hidden'
+            }`}
+          />
+
+          {/* Loading Skeleton before first mesh */}
+          {!tessResult && !tessError && !webglUnavailable && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-100 dark:bg-[#0f1115] pointer-events-none">
+              <div className="w-40 h-40 rounded-lg border border-slate-300 dark:border-neutral-800 bg-slate-200 dark:bg-neutral-900 flex items-center justify-center">
+                <Loader2 className="w-6 h-6 text-amber-600 animate-spin" />
+              </div>
+              <span className="text-xs text-slate-600 dark:text-neutral-400">
+                Построение 3D-геометрии…
+              </span>
+            </div>
+          )}
+
+          {/* Graceful Fallback when WebGL unavailable (e.g. test/headless) */}
+          {webglUnavailable && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center bg-slate-100 dark:bg-[#0f1115]">
+              <Box className="w-8 h-8 text-amber-600" />
+              <p className="text-sm font-medium">
+                WebGL2-вьюпорт недоступен в текущей среде
+              </p>
+              {tessResult && (
+                <p className="text-xs font-mono text-slate-600 dark:text-neutral-400">
+                  Геометрия рассчитана: {tessResult.meta.triangleCount.toLocaleString('ru-RU')} треуг., LOD {tessResult.meta.lodLevel}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Context Lost Banner */}
+          {contextLost && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded bg-red-600 text-white text-xs font-medium">
+              Контекст WebGL временно потерян — восстановление…
+            </div>
+          )}
+
+          {/* Top-Left HUD Telemetry & Selected Element (Solid bg, zero backdrop-blur) */}
+          <div className="absolute top-3 left-3 flex flex-col gap-1.5 pointer-events-none">
+            <div className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-[11px] font-mono text-slate-700 dark:text-neutral-200 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>{fps} FPS</span>
+              <span>
+                {(tessResult?.meta.triangleCount ?? 0).toLocaleString('ru-RU')} треуг.
+              </span>
+              <span>
+                LOD: {tessResult?.meta.lodLevel ?? effectiveLod}
+                {tessResult?.meta.hasApproxSplines ? ' (approx)' : ''}
+              </span>
+              <span>
+                GPU: {gpuMemoryInfo.geometries}G/{gpuMemoryInfo.textures}T
+              </span>
+              <span>{tessDurationMs.toFixed(1)} мс</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(tessResult?.meta.lodDowngraded || autoLodTriggered) && (
+                <span className="px-2 py-0.5 rounded border border-amber-400 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-medium">
+                  LOD понижен
+                </span>
+              )}
+              {selectedElementRange && (
+                <span className="px-2 py-0.5 rounded border border-amber-500 bg-white dark:bg-neutral-900 text-amber-700 dark:text-amber-300 text-[11px] font-medium">
+                  Элемент: {selectedElementRange.elementName}
+                </span>
+              )}
+              {threeDState.lightingMode === 'pathtraced' && pathTraceStatus && (
+                <span className="px-2 py-0.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px] font-mono">
+                  PT: {pathTraceStatus} • {pathTraceSamples} семпл.
+                  {pathTracePaused ? ' (пауза)' : ''}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Top-Right View Presets & Camera Slots 1-4 */}
+          <div className="absolute top-3 right-3 flex flex-wrap items-center justify-end gap-1.5">
+            <div className="flex items-center gap-0.5 p-1 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-xs">
+              {(
+                [
+                  ['iso', 'Изометрия'],
+                  ['front', 'Фронт'],
+                  ['top', 'Сверху'],
+                ] as const
+              ).map(([preset, label]) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => applyViewPreset(preset)}
+                  className="px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                title="Сброс вида"
+                onClick={() => applyViewPreset('reset')}
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-0.5 p-1 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-xs">
+              <Camera className="w-3.5 h-3.5 mx-1 text-slate-400" />
+              {[0, 1, 2, 3].map((idx) => {
+                const filled = Boolean(threeDState.cameraSlots[idx]);
+                const active = threeDState.activeCameraSlot === idx;
+                return (
+                  <div key={idx} className="inline-flex items-center">
+                    <button
+                      type="button"
+                      title={
+                        filled
+                          ? `Перейти к слоту ${idx + 1} (Shift+клик — перезаписать)`
+                          : `Сохранить камеру в слот ${idx + 1}`
+                      }
+                      onClick={(e) => handleCameraSlotAction(idx, e.shiftKey)}
+                      className={`px-1.5 py-0.5 rounded font-mono text-[11px] cursor-pointer ${
+                        active
+                          ? 'bg-amber-600 text-white'
+                          : filled
+                            ? 'bg-slate-100 dark:bg-neutral-800 text-slate-900 dark:text-neutral-100'
+                            : 'text-slate-400 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                      }`}
+                    >
+                      {idx + 1}
+                    </button>
+                    {filled && (
+                      <button
+                        type="button"
+                        aria-label={`Перезаписать слот камеры ${idx + 1}`}
+                        title={`Обновить слот ${idx + 1}`}
+                        onClick={() => handleCameraSlotAction(idx, true)}
+                        className="p-0.5 text-slate-400 hover:text-amber-500 cursor-pointer"
+                      >
+                        <Save className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Bottom-Right Viewport Helpers */}
+          <div className="absolute bottom-3 right-3 flex items-center gap-1 p-1 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-xs">
+            <button
+              type="button"
+              onClick={() =>
+                setThreeDState((prev) => ({ ...prev, showAxes: !prev.showAxes }))
+              }
+              title="Показать/скрыть оси координат"
+              className={`px-2 py-1 rounded inline-flex items-center gap-1 cursor-pointer ${
+                threeDState.showAxes
+                  ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950'
+                  : 'hover:bg-slate-100 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <Axis3d className="w-3.5 h-3.5" />
+              <span>Оси</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setThreeDState((prev) => ({ ...prev, showGrid: !prev.showGrid }))
+              }
+              title="Показать/скрыть модульную сетку"
+              className={`px-2 py-1 rounded inline-flex items-center gap-1 cursor-pointer ${
+                threeDState.showGrid
+                  ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950'
+                  : 'hover:bg-slate-100 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <Grid3x3 className="w-3.5 h-3.5" />
+              <span>Сетка</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => applyViewPreset('iso')}
+              title="Вписать модель в экран"
+              className="px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-neutral-800 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Вписать</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              title="Полноэкранный режим (F)"
+              aria-label="Полноэкранный режим"
+              className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+            >
+              {isFullscreen ? (
+                <Shrink className="w-3.5 h-3.5" />
+              ) : (
+                <Expand className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+        </main>
+
+        {/* Right Resize Handle */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          onMouseDown={() => setResizingSide('right')}
+          className="hidden lg:block w-1 shrink-0 cursor-col-resize bg-slate-200 dark:bg-neutral-800 hover:bg-amber-500 transition-colors"
+        />
+
+        {/* RIGHT COLUMN: Lighting, Performance & Export */}
+        <aside
+          className="w-full lg:w-[var(--right-3d-w)] shrink-0 bg-white dark:bg-neutral-900 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-neutral-800 flex flex-col min-h-0 overflow-y-auto"
+          aria-label="Панель освещения и экспорта"
+        >
+          <style>{`@media (min-width: 1024px) { aside[aria-label="Панель освещения и экспорта"] { width: ${rightPanelW}px; } }`}</style>
+
+          {/* Lighting Modes */}
+          <div className="p-4 border-b border-slate-200 dark:border-neutral-800 space-y-3">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <SunMedium className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              <span>Освещение и рендер</span>
+            </h2>
+
+            <div className="grid grid-cols-1 gap-1.5">
+              {(
+                [
+                  ['draft', 'Черновой (Draft)', 'Быстрый предпросмотр без тяжёлых эффектов'],
+                  [
+                    'analysis',
+                    'Архитектурный анализ',
+                    'Мягкие тени, контактные тени и AO-рельеф',
+                  ],
+                  [
+                    'realistic',
+                    'Реалистичный (PBR)',
+                    'RoomEnvironment IBL + ACES Filmic',
+                  ],
+                ] as Array<[LightingMode, string, string]>
+              ).map(([mode, title, desc]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() =>
+                    setThreeDState((prev) => ({ ...prev, lightingMode: mode }))
+                  }
+                  className={`p-2 text-left rounded border cursor-pointer transition-colors ${
+                    threeDState.lightingMode === mode
+                      ? 'border-amber-600 bg-amber-50/70 dark:bg-amber-950/30'
+                      : 'border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">{title}</div>
+                  <div className="text-[11px] text-slate-500 dark:text-neutral-400">
+                    {desc}
+                  </div>
+                </button>
+              ))}
+
+              {webGpuSupported && (
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={threeDState.mobileMode}
+                    onClick={() =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        lightingMode: 'pathtraced',
+                      }))
+                    }
+                    className={`w-full p-2 text-left rounded border cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                      threeDState.lightingMode === 'pathtraced'
+                        ? 'border-amber-600 bg-amber-50/70 dark:bg-amber-950/30'
+                        : 'border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Трассировка лучей (WebGPU)</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-neutral-400">
+                      Экспериментальный режим; пауза при вращении камеры и по Space
+                    </div>
+                  </button>
+                  {threeDState.lightingMode === 'pathtraced' && (
+                    <button
+                      type="button"
+                      onClick={() => setPathTracePaused((p) => !p)}
+                      className="w-full py-1 px-2 text-xs rounded border border-slate-300 dark:border-neutral-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {pathTracePaused ? (
+                        <>
+                          <Play className="w-3.5 h-3.5" />
+                          <span>Продолжить трассировку</span>
+                        </>
+                      ) : (
+                        <>
+                          <Pause className="w-3.5 h-3.5" />
+                          <span>Пауза трассировки (Space)</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Light Presets */}
+            <div className="space-y-1.5 pt-1">
+              <span className="text-xs font-medium flex items-center gap-1.5">
+                <Lightbulb className="w-3.5 h-3.5 text-slate-400" />
+                <span>Пресет света</span>
+              </span>
+              <div className="grid grid-cols-2 gap-1">
+                {(Object.keys(LIGHT_PRESET_VALUES) as LightPreset[]).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => handleSelectLightPreset(key)}
+                    className={`px-2 py-1 text-[11px] rounded border cursor-pointer ${
+                      threeDState.lightPreset === key
+                        ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                        : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                    }`}
+                  >
+                    {LIGHT_PRESET_VALUES[key].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Light Sliders */}
+            <div className="space-y-2 pt-1 text-xs">
+              <label className="block space-y-0.5">
+                <div className="flex justify-between">
+                  <span>Интенсивность</span>
+                  <span className="font-mono">
+                    {threeDState.lightParams.intensity.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={5}
+                  step={0.1}
+                  value={threeDState.lightParams.intensity}
+                  onChange={(e) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      lightParams: {
+                        ...prev.lightParams,
+                        intensity: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="w-full accent-amber-600"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between">
+                  <span>Азимут света</span>
+                  <span className="font-mono">
+                    {threeDState.lightParams.azimuthDeg}°
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  step={5}
+                  value={threeDState.lightParams.azimuthDeg}
+                  onChange={(e) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      lightParams: {
+                        ...prev.lightParams,
+                        azimuthDeg: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="w-full accent-amber-600"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between">
+                  <span>Высота источника</span>
+                  <span className="font-mono">
+                    {threeDState.lightParams.elevationDeg}°
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={5}
+                  max={88}
+                  step={2}
+                  value={threeDState.lightParams.elevationDeg}
+                  onChange={(e) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      lightParams: {
+                        ...prev.lightParams,
+                        elevationDeg: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="w-full accent-amber-600"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between">
+                  <span>Мягкость теней</span>
+                  <span className="font-mono">
+                    {threeDState.lightParams.shadowSoftness.toFixed(1)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={6}
+                  step={0.5}
+                  value={threeDState.lightParams.shadowSoftness}
+                  onChange={(e) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      lightParams: {
+                        ...prev.lightParams,
+                        shadowSoftness: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="w-full accent-amber-600"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between">
+                  <span>Экспозиция</span>
+                  <span className="font-mono">
+                    {threeDState.lightParams.exposure.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.4}
+                  max={2.2}
+                  step={0.05}
+                  value={threeDState.lightParams.exposure}
+                  onChange={(e) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      lightParams: {
+                        ...prev.lightParams,
+                        exposure: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="w-full accent-amber-600"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between">
+                  <span>Рассеянный свет</span>
+                  <span className="font-mono">
+                    {threeDState.lightParams.ambient.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1.5}
+                  step={0.05}
+                  value={threeDState.lightParams.ambient}
+                  onChange={(e) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      lightParams: {
+                        ...prev.lightParams,
+                        ambient: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="w-full accent-amber-600"
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Performance & LOD */}
+          <div className="p-4 border-b border-slate-200 dark:border-neutral-800 space-y-2.5">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Zap className="w-4 h-4 text-slate-500 dark:text-neutral-400" />
+              <span>Производительность и LOD</span>
+            </h2>
+
+            <div className="space-y-1.5 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={threeDState.economyMode}
+                  onChange={(e) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      economyMode: e.target.checked,
+                    }))
+                  }
+                  className="accent-amber-600"
+                />
+                <span>Режим экономии (Lambert, без AO)</span>
+              </label>
+
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={threeDState.mobileMode}
+                  onChange={(e) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      mobileMode: e.target.checked,
+                      lightingMode:
+                        e.target.checked && prev.lightingMode === 'pathtraced'
+                          ? 'draft'
+                          : prev.lightingMode,
+                    }))
+                  }
+                  className="accent-amber-600"
+                />
+                <span>Мобильный режим (лимит 150k, PR=1)</span>
+              </label>
+
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={threeDState.autoLod}
+                  onChange={(e) => {
+                    setAutoLodTriggered(false);
+                    autoLodMonitorRef.current.reset();
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      autoLod: e.target.checked,
+                    }));
+                  }}
+                  className="accent-amber-600"
+                />
+                <span>Авто-LOD (понижать при FPS &lt; 45)</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1 text-[11px] pt-1">
+              {(
+                [
+                  ['auto', 'Авто'],
+                  ['near', 'Near'],
+                  ['mid', 'Mid'],
+                  ['far', 'Far'],
+                ] as const
+              ).map(([lvl, lbl]) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => {
+                    setAutoLodTriggered(false);
+                    setThreeDState((prev) => ({ ...prev, manualLod: lvl }));
+                  }}
+                  className={`py-1 rounded border cursor-pointer ${
+                    threeDState.manualLod === lvl
+                      ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                      : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 3D Exports */}
+          <div className="p-4 space-y-2.5">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Download className="w-4 h-4 text-slate-500 dark:text-neutral-400" />
+              <span>Экспорт 3D</span>
+            </h2>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={!tessResult || isExporting}
+                onClick={() => void handleExportGlb()}
+                className="px-3 py-2 text-xs font-medium rounded border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
+              >
+                Экспорт .glb
+              </button>
+              <button
+                type="button"
+                disabled={!tessResult || isExporting}
+                onClick={handleExportStl}
+                className="px-3 py-2 text-xs font-medium rounded border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
+              >
+                Экспорт .stl
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled
+                title="Будет добавлено вместе с OCCT-WASM"
+                className="px-3 py-1.5 text-xs rounded border border-slate-200 dark:border-neutral-800 text-slate-400 dark:text-neutral-500 cursor-not-allowed"
+              >
+                STEP (скоро)
+              </button>
+              <button
+                type="button"
+                disabled
+                title="Будет добавлено вместе с OCCT-WASM"
+                className="px-3 py-1.5 text-xs rounded border border-slate-200 dark:border-neutral-800 text-slate-400 dark:text-neutral-500 cursor-not-allowed"
+              >
+                IFC (скоро)
+              </button>
+            </div>
+
+            <div className="text-[10px] text-slate-500 dark:text-neutral-400 pt-1 leading-relaxed">
+              Горячие клавиши: <kbd className="font-mono">1–4</kbd> камеры,{' '}
+              <kbd className="font-mono">E</kbd> выдавливание,{' '}
+              <kbd className="font-mono">L</kbd> лофт,{' '}
+              <kbd className="font-mono">F</kbd> экран.
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

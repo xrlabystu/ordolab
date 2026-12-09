@@ -7,6 +7,7 @@ export interface Point2D {
 
 export interface GeometryPrimitive {
   kind: 'line' | 'arc' | 'ellipse' | 'spline' | 'polyline';
+  op?: 'line' | 'quart_arc' | 'relo_part' | 'spec_arc' | 'chord_arc' | 'column';
   start: Point2D;
   end: Point2D;
   svgPath: string;
@@ -146,6 +147,7 @@ export class Shape {
 
     const prim: GeometryPrimitive = {
       kind: 'line',
+      op: 'line',
       start,
       end,
       svgPath: `M ${start.x.toFixed(4)} ${(-start.y).toFixed(4)} L ${end.x.toFixed(4)} ${(-end.y).toFixed(4)}`,
@@ -247,6 +249,7 @@ export class Shape {
     const isCircular = Math.abs(rx - ry) < 1e-6;
     const prim: GeometryPrimitive = {
       kind: isCircular ? 'arc' : 'ellipse',
+      op: 'quart_arc',
       start,
       end,
       center,
@@ -308,6 +311,7 @@ export class Shape {
 
     const prim: GeometryPrimitive = {
       kind: 'arc',
+      op: 'relo_part',
       start,
       end,
       center,
@@ -363,6 +367,7 @@ export class Shape {
 
     const prim: GeometryPrimitive = {
       kind: 'arc',
+      op: 'spec_arc',
       start,
       end,
       center,
@@ -427,6 +432,7 @@ export class Shape {
 
     const prim: GeometryPrimitive = {
       kind: 'arc',
+      op: 'chord_arc',
       start,
       end,
       center,
@@ -466,6 +472,7 @@ export class Shape {
 
     const prim: GeometryPrimitive = {
       kind: 'spline',
+      op: 'column',
       start,
       end,
       controlPoints: [p0, p1, p2, p3],

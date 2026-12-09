@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
   BookOpen,
+  Box,
   Maximize2,
   Moon,
   Search,
@@ -261,6 +262,13 @@ export default function TermsGlossary() {
             className="text-slate-900 dark:text-neutral-50 font-semibold whitespace-nowrap shrink-0"
           >
             Словарь терминов
+          </Link>
+          <Link
+            href="/3d"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+          >
+            <Box className="w-3.5 h-3.5" />
+            <span>3D</span>
           </Link>
         </nav>
 

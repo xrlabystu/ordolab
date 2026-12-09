@@ -27,6 +27,16 @@ const nextConfig: NextConfig = {
   ...(basePath ? { basePath, assetPrefix: basePath } : {}),
   transpilePackages: ['motion'],
   webpack: (config, {dev}) => {
+    // Allow guarded optional forward-compat properties on namespace imports (e.g. THREE.GPUTimer in three-gpu-pathtracer)
+    config.module = config.module || {};
+    config.module.strictExportPresence = false;
+    config.module.parser = {
+      ...config.module.parser,
+      javascript: {
+        ...config.module.parser?.javascript,
+        exportsPresence: false,
+      },
+    };
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
     // Do not modify—file watching is disabled to prevent flickering during agent edits.
     if (dev && process.env.DISABLE_HMR === 'true') {

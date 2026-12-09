@@ -22,6 +22,122 @@ import type { DrawingAnchorRef } from '@/lib/anchor-point';
 export type UnitMode = 'parts' | 'mm';
 export type ViewportTheme = 'light' | 'dark';
 
+export type ThreeDOperator = 'extrude' | 'sweep' | 'revolve' | 'loft';
+export type LightingMode = 'draft' | 'analysis' | 'realistic' | 'pathtraced';
+export type LightPreset = 'daylight' | 'studio' | 'antique' | 'shadow_study';
+
+export interface ThreeDCameraPose {
+  position: [number, number, number];
+  target: [number, number, number];
+  label?: string;
+}
+
+export interface ThreeDSessionState {
+  operator: ThreeDOperator;
+  selectedAssemblyId: string | null;
+  displayUnit: 'parts' | 'modules' | 'mm';
+  extrude: {
+    depthMm: number;
+    direction: 'positive' | 'negative' | 'both';
+  };
+  sweep: {
+    pathKind: 'line' | 'arc' | 'custom';
+    lengthMm: number;
+    radiusMm: number;
+    angleDeg: number;
+    orient: 'tangent' | 'fixed';
+    customPoints: Array<{ x: number; y: number; z: number }>;
+  };
+  revolve: {
+    angleDeg: number;
+    closed: boolean;
+    axisOffsetMm: number;
+  };
+  loft: {
+    spanMm: number;
+    closed: boolean;
+    smooth: boolean;
+    axis: 'z' | 'y';
+    extraProfileKeys: string[];
+  };
+  lightingMode: LightingMode;
+  lightPreset: LightPreset;
+  lightParams: {
+    intensity: number;
+    azimuthDeg: number;
+    elevationDeg: number;
+    shadowSoftness: number;
+    exposure: number;
+    ambient: number;
+  };
+  economyMode: boolean;
+  mobileMode: boolean;
+  autoLod: boolean;
+  manualLod: 'auto' | 'near' | 'mid' | 'far';
+  showAxes: boolean;
+  showGrid: boolean;
+  cameraSlots: [
+    ThreeDCameraPose | null,
+    ThreeDCameraPose | null,
+    ThreeDCameraPose | null,
+    ThreeDCameraPose | null,
+  ];
+  activeCameraSlot: number | null;
+}
+
+export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
+  operator: 'extrude',
+  selectedAssemblyId: null,
+  displayUnit: 'parts',
+  extrude: {
+    depthMm: 220,
+    direction: 'both',
+  },
+  sweep: {
+    pathKind: 'arc',
+    lengthMm: 240,
+    radiusMm: 220,
+    angleDeg: 90,
+    orient: 'tangent',
+    customPoints: [
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: 120 },
+      { x: 110, y: 0, z: 220 },
+      { x: 240, y: 0, z: 220 },
+    ],
+  },
+  revolve: {
+    angleDeg: 360,
+    closed: true,
+    axisOffsetMm: 0,
+  },
+  loft: {
+    spanMm: 260,
+    closed: false,
+    smooth: true,
+    axis: 'z',
+    extraProfileKeys: [],
+  },
+  lightingMode: 'realistic',
+  lightPreset: 'daylight',
+  lightParams: {
+    intensity: 2.2,
+    azimuthDeg: 42,
+    elevationDeg: 52,
+    shadowSoftness: 2.0,
+    exposure: 1.05,
+    ambient: 0.45,
+  },
+  economyMode: false,
+  mobileMode: false,
+  autoLod: true,
+  manualLod: 'auto',
+  showAxes: true,
+  showGrid: true,
+  cameraSlots: [null, null, null, null],
+  activeCameraSlot: null,
+};
+
 export interface DrawingSnapshot {
   elements: ConstructorElement[];
   profileName: string;
@@ -128,6 +244,8 @@ interface CadSessionContextValue {
   setPrimitiveUnderlay: React.Dispatch<React.SetStateAction<UnderlayState | null>>;
   primitiveReport: AnalysisReport | null;
   setPrimitiveReport: React.Dispatch<React.SetStateAction<AnalysisReport | null>>;
+  threeDState: ThreeDSessionState;
+  setThreeDState: React.Dispatch<React.SetStateAction<ThreeDSessionState>>;
 }
 
 const CadSessionContext = createContext<CadSessionContextValue | null>(null);
@@ -191,6 +309,9 @@ export default function CadSessionProvider({
   const [primitiveReport, setPrimitiveReport] = useState<AnalysisReport | null>(
     null
   );
+  const [threeDState, setThreeDState] = useState<ThreeDSessionState>(
+    DEFAULT_THREE_D_STATE
+  );
 
   const value = useMemo<CadSessionContextValue>(
     () => ({
@@ -252,6 +373,8 @@ export default function CadSessionProvider({
       setPrimitiveUnderlay,
       primitiveReport,
       setPrimitiveReport,
+      threeDState,
+      setThreeDState,
     }),
     [
       dataset,
@@ -283,6 +406,7 @@ export default function CadSessionProvider({
       primitiveSplineNodes,
       primitiveUnderlay,
       primitiveReport,
+      threeDState,
     ]
   );
 

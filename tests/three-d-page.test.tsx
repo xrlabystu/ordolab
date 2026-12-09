@@ -1,0 +1,149 @@
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import React from 'react';
+import { cleanup, fireEvent, render } from '@testing-library/react';
+import CadSessionProvider from '../components/CadSessionProvider';
+import ThreeDViewer from '../app/3d/ThreeDViewer';
+
+let dom: JSDOM | null = null;
+
+describe('/3d ThreeDViewer smoke test', () => {
+  beforeEach(() => {
+    dom = new JSDOM('<!doctype html><html><body class="dark"></body></html>', {
+      url: 'http://localhost:3000/3d',
+    });
+    const win = dom.window;
+    Object.assign(globalThis, {
+      window: win,
+      self: win,
+      document: win.document,
+      HTMLElement: win.HTMLElement,
+      SVGElement: win.SVGElement,
+      Event: win.Event,
+      KeyboardEvent: win.KeyboardEvent,
+      MouseEvent: win.MouseEvent,
+      ResizeObserver: class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+      requestAnimationFrame: (cb: FrameRequestCallback) =>
+        setTimeout(() => cb(Date.now()), 16),
+      cancelAnimationFrame: (id: number) => clearTimeout(id),
+    });
+    win.HTMLCanvasElement.prototype.getContext = (() => null) as typeof win.HTMLCanvasElement.prototype.getContext;
+    if (!('navigator' in globalThis)) {
+      Object.defineProperty(globalThis, 'navigator', {
+        value: win.navigator,
+        configurable: true,
+      });
+    }
+  });
+
+  afterEach(() => {
+    cleanup();
+    dom?.window.close();
+    dom = null;
+  });
+
+  it('renders 3D workspace panels, operators, lighting controls, and disabled STEP/IFC tooltips', () => {
+    const view = render(
+      React.createElement(
+        CadSessionProvider,
+        null,
+        React.createElement(ThreeDViewer, {
+          initialAssemblyId: 'tuskanskiy_vignola',
+        })
+      )
+    );
+
+    // Operator panel buttons
+    assert.ok(view.getByRole('button', { name: 'Выдавливание' }));
+    assert.ok(view.getByRole('button', { name: 'Протяжка' }));
+    assert.ok(view.getByRole('button', { name: 'Вращение' }));
+    assert.ok(view.getByRole('button', { name: 'Лофт' }));
+
+    // Switch operator to Revolve and verify angle slider renders
+    fireEvent.click(view.getByRole('button', { name: 'Вращение' }));
+    assert.ok(view.getByLabelText('Угол вращения'));
+
+    // Lighting & Performance controls
+    assert.ok(view.getByText('Черновой (Draft)'));
+    assert.ok(view.getByText('Архитектурный анализ'));
+    assert.ok(view.getByText('Реалистичный (PBR)'));
+
+    // Exports + disabled STEP/IFC tooltip
+    assert.ok(view.getByRole('button', { name: 'Экспорт .glb' }));
+    assert.ok(view.getByRole('button', { name: 'Экспорт .stl' }));
+    const stepBtn = view.getByRole('button', { name: 'STEP (скоро)' });
+    const ifcBtn = view.getByRole('button', { name: 'IFC (скоро)' });
+    assert.equal(stepBtn.hasAttribute('disabled'), true);
+    assert.equal(ifcBtn.hasAttribute('disabled'), true);
+    assert.equal(
+      stepBtn.getAttribute('title'),
+      'Будет добавлено вместе с OCCT-WASM'
+    );
+    assert.equal(
+      ifcBtn.getAttribute('title'),
+      'Будет добавлено вместе с OCCT-WASM'
+    );
+
+    // Return to 2D navigation link
+    assert.ok(view.getByRole('link', { name: /Редактировать в 2D|В 2D/i }));
+  });
+
+  it('completes tessellation in ThreeDViewer and falls back on hung or broken Web Worker', async () => {
+    const { TessellationWorkerClient } = await import('../lib/three-d/worker-client');
+    const { compileElementsToProfile2D } = await import('../lib/three-d/profile');
+    const { DEFAULT_PARTS_DATASET } = await import('../lib/parts-library');
+    const { PRESET_TUSCAN_PEDESTAL } = await import('../components/CadSessionProvider');
+
+    const profile = compileElementsToProfile2D(
+      DEFAULT_PARTS_DATASET,
+      PRESET_TUSCAN_PEDESTAL.elements,
+      {
+        partMm: 10,
+        moduleParts: 12,
+        startXParts: PRESET_TUSCAN_PEDESTAL.startXParts,
+        close: true,
+      }
+    );
+
+    const origWorker = globalThis.Worker;
+    try {
+      // Simulate a silent dead Worker (never replies, never throws)
+      let terminated = false;
+      class SilentDeadWorker {
+        public onmessage: ((ev: MessageEvent) => void) | null = null;
+        public onerror: (() => void) | null = null;
+        public onmessageerror: (() => void) | null = null;
+        postMessage() {}
+        terminate() {
+          terminated = true;
+        }
+      }
+      globalThis.Worker = SilentDeadWorker as unknown as typeof Worker;
+
+      const client = new TessellationWorkerClient({ timeoutMs: 30 });
+      const outcome = await client.run({
+        operator: 'extrude',
+        profile,
+        params: {
+          depth_mm: 120,
+          direction: 'both',
+          lodLevel: 'mid',
+          pxPerMm: 2,
+          mobileMode: false,
+          economyMode: false,
+        },
+      });
+      assert.equal(terminated, true);
+      assert.equal(outcome.usedWorker, false);
+      assert.ok(outcome.result.meta.triangleCount > 0);
+      client.dispose();
+    } finally {
+      globalThis.Worker = origWorker;
+    }
+  });
+});

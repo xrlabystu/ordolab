@@ -7,6 +7,7 @@ import {
   ArrowUp,
   BookOpen,
   BookmarkPlus,
+  Box,
   Braces,
   ChevronDown,
   ChevronsDownUp,
@@ -4506,6 +4507,13 @@ export default function CadDesigner() {
           >
             Словарь терминов
           </Link>
+          <Link
+            href="/3d"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+          >
+            <Box className="w-3.5 h-3.5" />
+            <span>3D</span>
+          </Link>
         </nav>
 
         <div className="flex items-center gap-2.5 shrink-0">
@@ -8741,6 +8749,14 @@ export default function CadDesigner() {
                   <Expand className="w-4 h-4" />
                 )}
               </button>
+              <Link
+                href="/3d"
+                title="Открыть текущий профиль в 3D-просмотре"
+                className="px-2.5 py-1.5 text-xs font-medium hover:bg-slate-500/15 rounded flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Box className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Открыть в 3D</span>
+              </Link>
             </div>
             </div>
           </div>

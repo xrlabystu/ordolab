@@ -2466,6 +2466,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   <SweepSketchPad
                     points={threeDState.sweep.customPoints}
                     gridStepMm={activeProfile.partMm * 2}
+                    partMm={activeProfile.partMm}
+                    moduleParts={activeProfile.moduleParts}
                     onChange={(pts) =>
                       setThreeDState((prev) => ({
                         ...prev,
@@ -3199,6 +3201,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       allowNegativeZ
                       points={threeDState.hybrid.sweepCustomPoints}
                       gridStepMm={activeProfile.partMm * 2}
+                      partMm={activeProfile.partMm}
+                      moduleParts={activeProfile.moduleParts}
                       onChange={(pts) =>
                         setThreeDState((prev) => ({
                           ...prev,

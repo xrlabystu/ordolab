@@ -218,4 +218,98 @@ describe('/3d ThreeDViewer smoke test', () => {
       globalThis.Worker = origWorker;
     }
   });
+
+  it('supports 2D-canvas controls and node editing in custom trajectory editor (Мышью)', () => {
+    const view = render(
+      React.createElement(
+        CadSessionProvider,
+        null,
+        React.createElement(ThreeDViewer, {
+          initialAssemblyId: 'tuskanskiy_vignola',
+        })
+      )
+    );
+
+    // Switch to Sweep ("Протяжка") and choose custom path ("Мышью")
+    fireEvent.click(view.getByRole('button', { name: 'Протяжка' }));
+    fireEvent.click(view.getByRole('button', { name: 'Мышью' }));
+
+    // Verify 2D-like canvas controls (tools, zoom/fit/fullscreen, grid settings)
+    assert.ok(view.getByRole('button', { name: 'Добавить' }));
+    assert.ok(view.getByRole('button', { name: 'Правка' }));
+    assert.ok(view.getByRole('button', { name: 'Смещение' }));
+    assert.ok(
+      view.getByRole('button', { name: 'Увеличить масштаб траектории' })
+    );
+    assert.ok(
+      view.getByRole('button', { name: 'Уменьшить масштаб траектории' })
+    );
+    assert.ok(
+      view.getByRole('button', { name: 'Вписать траекторию в экран' })
+    );
+
+    // Toggle grid settings popover
+    const settingsBtn = view.getByRole('button', {
+      name: 'Настройки сетки траектории',
+    });
+    fireEvent.click(settingsBtn);
+    assert.ok(
+      view.getByRole('region', { name: 'Настройки экрана траектории' })
+    );
+    fireEvent.click(
+      view.getByRole('button', { name: 'Закрыть настройки траектории' })
+    );
+    assert.equal(
+      view.queryByRole('region', { name: 'Настройки экрана траектории' }),
+      null
+    );
+
+    // Verify nodes list and selected node coordinate editing
+    const nodeList = view.getByRole('list', {
+      name: 'Список узлов траектории',
+    });
+    const initialCount = nodeList.querySelectorAll('li').length;
+    assert.ok(initialCount >= 2);
+
+    const xInput = view.getByLabelText(
+      'Координата X выбранного узла (мм)'
+    ) as HTMLInputElement;
+    const zInput = view.getByLabelText(
+      'Координата Z выбранного узла (мм)'
+    ) as HTMLInputElement;
+    assert.ok(zInput);
+    fireEvent.focus(xInput);
+    fireEvent.change(xInput, { target: { value: '75' } });
+    fireEvent.blur(xInput);
+    assert.equal(xInput.value, '75');
+
+    // Nudge node with step arrow button
+    fireEvent.click(view.getByRole('button', { name: 'Сместить узел вправо' }));
+    assert.notEqual(xInput.value, '75');
+
+    // Insert a node and then delete it
+    fireEvent.click(view.getByRole('button', { name: 'Узел' }));
+    assert.equal(nodeList.querySelectorAll('li').length, initialCount + 1);
+
+    fireEvent.click(view.getByRole('button', { name: 'Удалить выбранный узел' }));
+    assert.equal(nodeList.querySelectorAll('li').length, initialCount);
+
+    // Open fullscreen trajectory drafting window and collapse it back
+    fireEvent.click(
+      view.getByRole('button', { name: 'Открыть редактор траектории на весь экран' })
+    );
+    assert.ok(
+      view.getByRole('dialog', {
+        name: 'Полноэкранный редактор траектории протяжки',
+      })
+    );
+    fireEvent.click(view.getByRole('button', { name: 'Свернуть (Esc)' }));
+    assert.equal(
+      view.queryByRole('dialog', {
+        name: 'Полноэкранный редактор траектории протяжки',
+      }),
+      null
+    );
+  });
 });
+

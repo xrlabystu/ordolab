@@ -63,6 +63,28 @@ describe('3D CAD operators & binary exporters', () => {
     assert.equal(swept.meta.warnings.length, 0);
   });
 
+  it('sweep along a 3D multi-plane custom path (XZ + XY + ZY) builds closed valid geometry', () => {
+    const swept = sweepProfile(sampleProfile, {
+      path: {
+        kind: 'custom',
+        points: [
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: 0, z: 140 },
+          { x: 140, y: 80, z: 140 },
+          { x: 140, y: 180, z: 260 },
+        ],
+      },
+      orient: 'tangent',
+      lodLevel: 'mid',
+    });
+
+    assert.ok(swept.meta.triangleCount > 50);
+    assert.ok(swept.meta.boundingBox.max.x > swept.meta.boundingBox.min.x);
+    assert.ok(swept.meta.boundingBox.max.y > swept.meta.boundingBox.min.y);
+    assert.ok(swept.meta.boundingBox.max.z > swept.meta.boundingBox.min.z);
+    assert.equal(swept.meta.warnings.length, 0);
+  });
+
   it('extractProfileElementsInfo aggregates top-to-bottom profile elements with geometry metadata', () => {
     const info = extractProfileElementsInfo(sampleProfile);
     assert.equal(info.length, 4);
@@ -342,3 +364,5 @@ describe('3D CAD operators & binary exporters', () => {
     }
   });
 });
+
+

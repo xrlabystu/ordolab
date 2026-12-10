@@ -26,16 +26,86 @@ import {
 } from 'lucide-react';
 import type { Vec3 } from '@/lib/three-d/tessellate';
 
+export type SketchPlane = 'XZ' | 'XY' | 'ZY';
+
 interface SweepSketchPadProps {
   points: Vec3[];
   onChange: (points: Vec3[]) => void;
   gridStepMm: number;
   allowNegativeZ?: boolean;
+  allowPlaneSwitch?: boolean;
   partMm?: number;
   moduleParts?: 12 | 18;
 }
 
 type SketchToolMode = 'add' | 'edit' | 'pan';
+type AxisKey = 'x' | 'y' | 'z';
+
+interface PlaneMeta {
+  id: SketchPlane;
+  label: string;
+  shortTitle: string;
+  fullTitle: string;
+  hAxis: AxisKey;
+  vAxis: AxisKey;
+  thirdAxis: AxisKey;
+  vIncreasesDown: boolean;
+  hLabel: string;
+  vLabel: string;
+  thirdLabel: string;
+  hAxisColor: string;
+  vAxisColor: string;
+}
+
+const PLANE_CONFIG: Record<SketchPlane, PlaneMeta> = {
+  XZ: {
+    id: 'XZ',
+    label: 'XZ',
+    shortTitle: 'Сверху',
+    fullTitle: 'XZ (сверху)',
+    hAxis: 'x',
+    vAxis: 'z',
+    thirdAxis: 'y',
+    vIncreasesDown: true,
+    hLabel: 'X',
+    vLabel: 'Z',
+    thirdLabel: 'Y',
+    hAxisColor: '#dc2626',
+    vAxisColor: '#16a34a',
+  },
+  XY: {
+    id: 'XY',
+    label: 'XY',
+    shortTitle: 'Спереди',
+    fullTitle: 'XY (спереди)',
+    hAxis: 'x',
+    vAxis: 'y',
+    thirdAxis: 'z',
+    vIncreasesDown: false,
+    hLabel: 'X',
+    vLabel: 'Y',
+    thirdLabel: 'Z',
+    hAxisColor: '#dc2626',
+    vAxisColor: '#2563eb',
+  },
+  ZY: {
+    id: 'ZY',
+    label: 'ZY',
+    shortTitle: 'Сбоку',
+    fullTitle: 'ZY (сбоку)',
+    hAxis: 'z',
+    vAxis: 'y',
+    thirdAxis: 'x',
+    vIncreasesDown: false,
+    hLabel: 'Z',
+    vLabel: 'Y',
+    thirdLabel: 'X',
+    hAxisColor: '#16a34a',
+    vAxisColor: '#2563eb',
+  },
+};
+
+const PLANE_ORDER: SketchPlane[] = ['XZ', 'XY', 'ZY'];
 
 const DEFAULT_INLINE_SIZE = 220;
 const AUTO_STEP_CANDIDATES = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000];
@@ -57,6 +127,64 @@ function niceTickStep(pxPerMm: number, minLabelPx = 46): number {
 function formatCoord(n: number): string {
   const rounded = Math.round(n * 10) / 10;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function getPlaneUV(pt: Vec3, meta: PlaneMeta): { u: number; v: number } {
+  return { u: pt[meta.hAxis], v: pt[meta.vAxis] };
+}
+
+function buildVec3FromPlane(
+  meta: PlaneMeta,
+  u: number,
+  v: number,
+  thirdVal: number
+): Vec3 {
+  const res: Vec3 = { x: 0, y: 0, z: 0 };
+  res[meta.hAxis] = u;
+  res[meta.vAxis] = v;
+  res[meta.thirdAxis] = thirdVal;
+  return res;
+}
+
+function computeFitParams(
+  pts: Vec3[],
+  meta: PlaneMeta,
+  w: number,
+  h: number,
+  allowNegativeZ: boolean
+): { center: { u: number; v: number }; pxPerMm: number } {
+  let minU = -100;
+  let maxU = 100;
+  let minV = meta.vAxis === 'z' && !allowNegativeZ ? 0 : -100;
+  let maxV = 160;
+
+  if (pts.length > 0) {
+    minU = 0;
+    maxU = 0;
+    minV = 0;
+    maxV = 0;
+    for (const p of pts) {
+      const { u, v } = getPlaneUV(p, meta);
+      minU = Math.min(minU, u);
+      maxU = Math.max(maxU, u);
+      minV = Math.min(minV, v);
+      maxV = Math.max(maxV, v);
+    }
+  }
+  const spanU = Math.max(120, (maxU - minU) * 1.35 + 80);
+  const spanV = Math.max(120, (maxV - minV) * 1.35 + 80);
+  const pxPerMm = Math.max(0.06, Math.min(12, Math.min(w / spanU, h / spanV)));
+  return {
+    center: {
+      u: (minU + maxU) * 0.5,
+      v: (minV + maxV) * 0.5,
+    },
+    pxPerMm,
+  };
 }
 
 interface CoordInputProps {
@@ -83,7 +211,7 @@ function CoordInput({
     const normalized = raw.replace(',', '.').trim();
     const parsed = Number(normalized);
     if (Number.isFinite(parsed)) {
-      onCommit(Math.round(parsed * 100) / 100);
+      onCommit(round2(parsed));
     }
   };
 
@@ -109,7 +237,7 @@ function CoordInput({
         ) {
           const parsed = Number(normalized);
           if (Number.isFinite(parsed)) {
-            onCommit(Math.round(parsed * 100) / 100);
+            onCommit(round2(parsed));
           }
         }
       }}
@@ -128,12 +256,12 @@ function CoordInput({
           e.currentTarget.blur();
         } else if (e.key === 'ArrowUp') {
           e.preventDefault();
-          const next = Math.round((value + step) * 100) / 100;
+          const next = round2(value + step);
           setDraft(formatCoord(next));
           onCommit(next);
         } else if (e.key === 'ArrowDown') {
           e.preventDefault();
-          const next = Math.round((value - step) * 100) / 100;
+          const next = round2(value - step);
           setDraft(formatCoord(next));
           onCommit(next);
         }
@@ -148,11 +276,17 @@ export default function SweepSketchPad({
   onChange,
   gridStepMm,
   allowNegativeZ = false,
+  allowPlaneSwitch = false,
   partMm = 10,
   moduleParts = 12,
 }: SweepSketchPadProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const [activePlane, setActivePlane] = useState<SketchPlane>('XZ');
+  const effectivePlane: SketchPlane = allowPlaneSwitch ? activePlane : 'XZ';
+  const planeMeta = PLANE_CONFIG[effectivePlane];
+  const canNegativeZ = allowNegativeZ || allowPlaneSwitch;
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [toolMode, setToolMode] = useState<SketchToolMode>('add');
@@ -166,13 +300,12 @@ export default function SweepSketchPad({
   const [gridBrightness, setGridBrightness] = useState<number>(85);
   const [showSettings, setShowSettings] = useState(false);
   const [showShiftPopover, setShowShiftPopover] = useState(false);
-  const [shiftDx, setShiftDx] = useState(0);
-  const [shiftDz, setShiftDz] = useState(0);
+  const [shiftDelta, setShiftDelta] = useState<Vec3>({ x: 0, y: 0, z: 0 });
 
   const [selectedIdx, setSelectedIdx] = useState<number | null>(
     points.length > 0 ? 0 : null
   );
-  const [cursorWorld, setCursorWorld] = useState<{ x: number; z: number } | null>(
+  const [cursorWorld, setCursorWorld] = useState<{ u: number; v: number } | null>(
     null
   );
 
@@ -181,12 +314,25 @@ export default function SweepSketchPad({
     h: DEFAULT_INLINE_SIZE,
   });
 
-  // Viewport transform: center in world (mm) + scale (px/mm)
-  const [viewCenter, setViewCenter] = useState<{ x: number; z: number }>(() => ({
-    x: 0,
-    z: allowNegativeZ ? 0 : 180,
-  }));
-  const [pxPerMm, setPxPerMm] = useState<number>(0.42);
+  // Viewport transform in active plane coordinates (u = horizontal, v = vertical)
+  const [viewCenter, setViewCenter] = useState<{ u: number; v: number }>(() =>
+    computeFitParams(
+      points,
+      PLANE_CONFIG.XZ,
+      DEFAULT_INLINE_SIZE,
+      DEFAULT_INLINE_SIZE,
+      canNegativeZ
+    ).center
+  );
+  const [pxPerMm, setPxPerMm] = useState<number>(() =>
+    computeFitParams(
+      points,
+      PLANE_CONFIG.XZ,
+      DEFAULT_INLINE_SIZE,
+      DEFAULT_INLINE_SIZE,
+      canNegativeZ
+    ).pxPerMm
+  );
 
   // Drag state stored in ref to keep pointermove crisp
   const dragRef = useRef<
@@ -202,7 +348,7 @@ export default function SweepSketchPad({
         moved: boolean;
         startClientX: number;
         startClientY: number;
-        startCenter: { x: number; z: number };
+        startCenter: { u: number; v: number };
       }
     | null
   >(null);
@@ -241,39 +387,28 @@ export default function SweepSketchPad({
   }, [isFullscreen]);
 
   const fitToPoints = useCallback(
-    (targetW?: number, targetH?: number) => {
+    (
+      targetPlane: PlaneMeta = planeMeta,
+      targetW?: number,
+      targetH?: number
+    ) => {
       const w = targetW ?? canvasSize.w;
       const h = targetH ?? canvasSize.h;
-      let minX = -100;
-      let maxX = 100;
-      let minZ = allowNegativeZ ? -100 : 0;
-      let maxZ = 160;
-
-      if (points.length > 0) {
-        minX = 0;
-        maxX = 0;
-        minZ = allowNegativeZ ? 0 : 0;
-        maxZ = 0;
-        for (const p of points) {
-          minX = Math.min(minX, p.x);
-          maxX = Math.max(maxX, p.x);
-          minZ = Math.min(minZ, p.z);
-          maxZ = Math.max(maxZ, p.z);
-        }
-      }
-      const spanX = Math.max(120, (maxX - minX) * 1.35 + 80);
-      const spanZ = Math.max(120, (maxZ - minZ) * 1.35 + 80);
-      const nextPx = Math.max(
-        0.06,
-        Math.min(12, Math.min(w / spanX, h / spanZ))
-      );
-      setViewCenter({
-        x: (minX + maxX) * 0.5,
-        z: (minZ + maxZ) * 0.5,
-      });
-      setPxPerMm(nextPx);
+      const fitted = computeFitParams(points, targetPlane, w, h, canNegativeZ);
+      setViewCenter(fitted.center);
+      setPxPerMm(fitted.pxPerMm);
     },
-    [allowNegativeZ, canvasSize.h, canvasSize.w, points]
+    [canNegativeZ, canvasSize.h, canvasSize.w, planeMeta, points]
+  );
+
+  const handleSelectPlane = useCallback(
+    (nextPlane: SketchPlane) => {
+      if (!allowPlaneSwitch) return;
+      setActivePlane(nextPlane);
+      setCursorWorld(null);
+      fitToPoints(PLANE_CONFIG[nextPlane]);
+    },
+    [allowPlaneSwitch, fitToPoints]
   );
 
   // When toggling fullscreen, adapt pxPerMm smoothly after container resizes
@@ -287,11 +422,20 @@ export default function SweepSketchPad({
   }, []);
 
   const worldToScreen = useCallback(
-    (wx: number, wz: number) => ({
-      sx: canvasSize.w / 2 + (wx - viewCenter.x) * pxPerMm,
-      sy: canvasSize.h / 2 - (wz - viewCenter.z) * pxPerMm,
+    (wu: number, wv: number) => ({
+      sx: canvasSize.w / 2 + (wu - viewCenter.u) * pxPerMm,
+      sy: planeMeta.vIncreasesDown
+        ? canvasSize.h / 2 + (wv - viewCenter.v) * pxPerMm
+        : canvasSize.h / 2 - (wv - viewCenter.v) * pxPerMm,
     }),
-    [canvasSize.h, canvasSize.w, pxPerMm, viewCenter.x, viewCenter.z]
+    [
+      canvasSize.h,
+      canvasSize.w,
+      planeMeta.vIncreasesDown,
+      pxPerMm,
+      viewCenter.u,
+      viewCenter.v,
+    ]
   );
 
   const clientToScreen = useCallback(
@@ -310,44 +454,59 @@ export default function SweepSketchPad({
 
   const screenToWorldRaw = useCallback(
     (sx: number, sy: number) => ({
-      x: viewCenter.x + (sx - canvasSize.w / 2) / pxPerMm,
-      z: viewCenter.z + (canvasSize.h / 2 - sy) / pxPerMm,
+      u: viewCenter.u + (sx - canvasSize.w / 2) / pxPerMm,
+      v: planeMeta.vIncreasesDown
+        ? viewCenter.v + (sy - canvasSize.h / 2) / pxPerMm
+        : viewCenter.v - (sy - canvasSize.h / 2) / pxPerMm,
     }),
-    [canvasSize.h, canvasSize.w, pxPerMm, viewCenter.x, viewCenter.z]
+    [
+      canvasSize.h,
+      canvasSize.w,
+      planeMeta.vIncreasesDown,
+      pxPerMm,
+      viewCenter.u,
+      viewCenter.v,
+    ]
   );
 
-  const snapWorld = useCallback(
-    (wx: number, wz: number): Vec3 => {
-      const x = snapToGrid
-        ? Math.round(wx / effectiveStepMm) * effectiveStepMm
-        : Math.round(wx * 10) / 10;
-      const clampedZ = allowNegativeZ ? wz : Math.max(0, wz);
-      const z = snapToGrid
-        ? Math.round(clampedZ / effectiveStepMm) * effectiveStepMm
-        : Math.round(clampedZ * 10) / 10;
+  const snapPlaneCoords = useCallback(
+    (wu: number, wv: number): { u: number; v: number } => {
+      const rawU =
+        planeMeta.hAxis === 'z' && !canNegativeZ ? Math.max(0, wu) : wu;
+      const rawV =
+        planeMeta.vAxis === 'z' && !canNegativeZ ? Math.max(0, wv) : wv;
+      const u = snapToGrid
+        ? Math.round(rawU / effectiveStepMm) * effectiveStepMm
+        : Math.round(rawU * 10) / 10;
+      const v = snapToGrid
+        ? Math.round(rawV / effectiveStepMm) * effectiveStepMm
+        : Math.round(rawV * 10) / 10;
       return {
-        x: Math.round(x * 100) / 100,
-        y: 0,
-        z: allowNegativeZ ? Math.round(z * 100) / 100 : Math.max(0, Math.round(z * 100) / 100),
+        u:
+          planeMeta.hAxis === 'z' && !canNegativeZ
+            ? Math.max(0, round2(u))
+            : round2(u),
+        v:
+          planeMeta.vAxis === 'z' && !canNegativeZ
+            ? Math.max(0, round2(v))
+            : round2(v),
       };
     },
-    [allowNegativeZ, effectiveStepMm, snapToGrid]
+    [canNegativeZ, effectiveStepMm, planeMeta.hAxis, planeMeta.vAxis, snapToGrid]
   );
 
   const updatePointAt = useCallback(
     (idx: number, nextPt: Vec3) => {
       if (idx < 0 || idx >= points.length) return;
       const clamped: Vec3 = {
-        x: Math.round(nextPt.x * 100) / 100,
-        y: 0,
-        z: allowNegativeZ
-          ? Math.round(nextPt.z * 100) / 100
-          : Math.max(0, Math.round(nextPt.z * 100) / 100),
+        x: round2(nextPt.x),
+        y: allowPlaneSwitch ? round2(nextPt.y) : 0,
+        z: canNegativeZ ? round2(nextPt.z) : Math.max(0, round2(nextPt.z)),
       };
       const next = points.map((p, i) => (i === idx ? clamped : p));
       onChange(next);
     },
-    [allowNegativeZ, onChange, points]
+    [allowPlaneSwitch, canNegativeZ, onChange, points]
   );
 
   const deletePointAt = useCallback(
@@ -379,17 +538,33 @@ export default function SweepSketchPad({
       if (clampedIdx < points.length - 1) {
         const b = points[clampedIdx + 1];
         inserted = {
-          x: Math.round(((a.x + b.x) * 0.5) * 100) / 100,
-          y: 0,
-          z: Math.round(((a.z + b.z) * 0.5) * 100) / 100,
+          x: round2((a.x + b.x) * 0.5),
+          y: allowPlaneSwitch ? round2((a.y + b.y) * 0.5) : 0,
+          z: round2((a.z + b.z) * 0.5),
         };
       } else {
         const prev = points[clampedIdx - 1];
-        const dx = prev ? a.x - prev.x : 0;
-        const dz = prev ? a.z - prev.z : 60;
-        const len = Math.hypot(dx, dz) || 1;
+        const aUV = getPlaneUV(a, planeMeta);
+        const prevUV = prev ? getPlaneUV(prev, planeMeta) : null;
+        let du = prevUV ? aUV.u - prevUV.u : 0;
+        let dv = prevUV ? aUV.v - prevUV.v : 60;
+        let len = Math.hypot(du, dv);
+        if (len < 1e-4) {
+          du = 0;
+          dv = 60;
+          len = 60;
+        }
         const ext = Math.max(effectiveStepMm * 2, 40);
-        inserted = snapWorld(a.x + (dx / len) * ext, a.z + (dz / len) * ext);
+        const snapped = snapPlaneCoords(
+          aUV.u + (du / len) * ext,
+          aUV.v + (dv / len) * ext
+        );
+        inserted = buildVec3FromPlane(
+          planeMeta,
+          snapped.u,
+          snapped.v,
+          allowPlaneSwitch ? a[planeMeta.thirdAxis] : 0
+        );
       }
       const next = [
         ...points.slice(0, clampedIdx + 1),
@@ -399,7 +574,14 @@ export default function SweepSketchPad({
       onChange(next);
       setSelectedIdx(clampedIdx + 1);
     },
-    [effectiveStepMm, onChange, points, snapWorld]
+    [
+      allowPlaneSwitch,
+      effectiveStepMm,
+      onChange,
+      planeMeta,
+      points,
+      snapPlaneCoords,
+    ]
   );
 
   const handleReversePath = useCallback(() => {
@@ -412,47 +594,58 @@ export default function SweepSketchPad({
 
   const handleCenterPath = useCallback(() => {
     if (points.length === 0) return;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minV = Infinity;
+    let maxV = -Infinity;
     for (const p of points) {
-      minX = Math.min(minX, p.x);
-      maxX = Math.max(maxX, p.x);
-      minZ = Math.min(minZ, p.z);
-      maxZ = Math.max(maxZ, p.z);
+      const { u, v } = getPlaneUV(p, planeMeta);
+      minU = Math.min(minU, u);
+      maxU = Math.max(maxU, u);
+      minV = Math.min(minV, v);
+      maxV = Math.max(maxV, v);
     }
-    const cx = (minX + maxX) * 0.5;
-    const cz = allowNegativeZ ? (minZ + maxZ) * 0.5 : minZ;
-    const next = points.map((p) => ({
-      x: Math.round((p.x - cx) * 100) / 100,
-      y: 0,
-      z: Math.round((p.z - cz) * 100) / 100,
-    }));
+    const cu = (minU + maxU) * 0.5;
+    const cv =
+      planeMeta.vAxis === 'z' && !canNegativeZ ? minV : (minV + maxV) * 0.5;
+    const next = points.map((p) => {
+      const uv = getPlaneUV(p, planeMeta);
+      return buildVec3FromPlane(
+        planeMeta,
+        round2(uv.u - cu),
+        round2(uv.v - cv),
+        allowPlaneSwitch ? round2(p[planeMeta.thirdAxis]) : 0
+      );
+    });
     onChange(next);
-    setViewCenter({ x: 0, z: allowNegativeZ ? 0 : (maxZ - minZ) * 0.5 });
-  }, [allowNegativeZ, onChange, points]);
+    setViewCenter({
+      u: 0,
+      v:
+        planeMeta.vAxis === 'z' && !canNegativeZ
+          ? (maxV - minV) * 0.5
+          : 0,
+    });
+  }, [allowPlaneSwitch, canNegativeZ, onChange, planeMeta, points]);
 
   const handleApplyShiftAll = useCallback(() => {
-    if (shiftDx === 0 && shiftDz === 0) return;
+    if (shiftDelta.x === 0 && shiftDelta.y === 0 && shiftDelta.z === 0) return;
     const next = points.map((p) => ({
-      x: Math.round((p.x + shiftDx) * 100) / 100,
-      y: 0,
-      z: allowNegativeZ
-        ? Math.round((p.z + shiftDz) * 100) / 100
-        : Math.max(0, Math.round((p.z + shiftDz) * 100) / 100),
+      x: round2(p.x + shiftDelta.x),
+      y: allowPlaneSwitch ? round2(p.y + shiftDelta.y) : 0,
+      z: canNegativeZ
+        ? round2(p.z + shiftDelta.z)
+        : Math.max(0, round2(p.z + shiftDelta.z)),
     }));
     onChange(next);
-    setShiftDx(0);
-    setShiftDz(0);
+    setShiftDelta({ x: 0, y: 0, z: 0 });
     setShowShiftPopover(false);
-  }, [allowNegativeZ, onChange, points, shiftDx, shiftDz]);
+  }, [allowPlaneSwitch, canNegativeZ, onChange, points, shiftDelta]);
 
   const handleReset = useCallback(() => {
-    const initial: Vec3[] = allowNegativeZ
+    const initial: Vec3[] = canNegativeZ
       ? [
-          { x: 0, y: 0, z: -120 },
-          { x: 0, y: 0, z: 120 },
+          buildVec3FromPlane(planeMeta, 0, -120, 0),
+          buildVec3FromPlane(planeMeta, 0, 120, 0),
         ]
       : [
           { x: 0, y: 0, z: 0 },
@@ -460,28 +653,28 @@ export default function SweepSketchPad({
         ];
     onChange(initial);
     setSelectedIdx(0);
-  }, [allowNegativeZ, onChange]);
+  }, [canNegativeZ, onChange, planeMeta]);
 
   const handlePresetCorner = useCallback(() => {
     onChange([
-      { x: 0, y: 0, z: -120 },
-      { x: 0, y: 0, z: 120 },
-      { x: 180, y: 0, z: 120 },
+      buildVec3FromPlane(planeMeta, 0, -120, 0),
+      buildVec3FromPlane(planeMeta, 0, 120, 0),
+      buildVec3FromPlane(planeMeta, 180, 120, 0),
     ]);
     setSelectedIdx(1);
-  }, [onChange]);
+  }, [onChange, planeMeta]);
 
   const handlePresetU = useCallback(() => {
     onChange([
-      { x: -120, y: 0, z: -120 },
-      { x: -120, y: 0, z: 120 },
-      { x: 120, y: 0, z: 120 },
-      { x: 120, y: 0, z: -120 },
+      buildVec3FromPlane(planeMeta, -120, -120, 0),
+      buildVec3FromPlane(planeMeta, -120, 120, 0),
+      buildVec3FromPlane(planeMeta, 120, 120, 0),
+      buildVec3FromPlane(planeMeta, 120, -120, 0),
     ]);
     setSelectedIdx(0);
-  }, [onChange]);
+  }, [onChange, planeMeta]);
 
-  // Keyboard shortcuts when fullscreen modal is open (Escape, Delete/Backspace, Space pan)
+  // Keyboard shortcuts when fullscreen modal is open (Escape, Delete/Backspace, Space pan, Arrows)
   useEffect(() => {
     if (!isFullscreen) return;
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -521,23 +714,29 @@ export default function SweepSketchPad({
           ev.stopPropagation();
           const cur = points[effectiveSelectedIdx];
           if (!cur) return;
-          const dx =
+          const du =
             ev.key === 'ArrowRight'
               ? effectiveStepMm
               : ev.key === 'ArrowLeft'
                 ? -effectiveStepMm
                 : 0;
-          const dz =
+          const vUpSign = planeMeta.vIncreasesDown ? -1 : 1;
+          const dv =
             ev.key === 'ArrowUp'
-              ? effectiveStepMm
+              ? vUpSign * effectiveStepMm
               : ev.key === 'ArrowDown'
-                ? -effectiveStepMm
+                ? -vUpSign * effectiveStepMm
                 : 0;
-          updatePointAt(effectiveSelectedIdx, {
-            x: cur.x + dx,
-            y: 0,
-            z: cur.z + dz,
-          });
+          const curUV = getPlaneUV(cur, planeMeta);
+          updatePointAt(
+            effectiveSelectedIdx,
+            buildVec3FromPlane(
+              planeMeta,
+              curUV.u + du,
+              curUV.v + dv,
+              allowPlaneSwitch ? cur[planeMeta.thirdAxis] : 0
+            )
+          );
         }
       }
     };
@@ -553,17 +752,20 @@ export default function SweepSketchPad({
       window.removeEventListener('keyup', onKeyUp, { capture: true });
     };
   }, [
+    allowPlaneSwitch,
     deletePointAt,
     effectiveSelectedIdx,
     effectiveStepMm,
     isFullscreen,
+    planeMeta,
     points,
     updatePointAt,
   ]);
 
   // SVG Pointer & Wheel handlers
   const handleSvgPointerDown = (ev: React.PointerEvent<SVGSVGElement>) => {
-    const activePan = toolMode === 'pan' || isSpacePanning || ev.button === 1 || ev.altKey;
+    const activePan =
+      toolMode === 'pan' || isSpacePanning || ev.button === 1 || ev.altKey;
     if (activePan) {
       ev.preventDefault();
       try {
@@ -585,7 +787,7 @@ export default function SweepSketchPad({
     const scr = clientToScreen(ev.clientX, ev.clientY);
     if (scr) {
       const raw = screenToWorldRaw(scr.sx, scr.sy);
-      setCursorWorld(snapWorld(raw.x, raw.z));
+      setCursorWorld(snapPlaneCoords(raw.u, raw.v));
     }
 
     const drag = dragRef.current;
@@ -602,13 +804,21 @@ export default function SweepSketchPad({
       const scaleX = rect.width > 0 ? canvasSize.w / rect.width : 1;
       const scaleY = rect.height > 0 ? canvasSize.h / rect.height : 1;
       setViewCenter({
-        x: drag.startCenter.x - (dxPx * scaleX) / pxPerMm,
-        z: drag.startCenter.z + (dyPx * scaleY) / pxPerMm,
+        u: drag.startCenter.u - (dxPx * scaleX) / pxPerMm,
+        v: planeMeta.vIncreasesDown
+          ? drag.startCenter.v - (dyPx * scaleY) / pxPerMm
+          : drag.startCenter.v + (dyPx * scaleY) / pxPerMm,
       });
     } else if (drag.kind === 'node' && scr) {
       const raw = screenToWorldRaw(scr.sx, scr.sy);
-      const snapped = snapWorld(raw.x, raw.z);
-      updatePointAt(drag.nodeIdx, snapped);
+      const snapped = snapPlaneCoords(raw.u, raw.v);
+      const existing = points[drag.nodeIdx];
+      const thirdVal =
+        allowPlaneSwitch && existing ? existing[planeMeta.thirdAxis] : 0;
+      updatePointAt(
+        drag.nodeIdx,
+        buildVec3FromPlane(planeMeta, snapped.u, snapped.v, thirdVal)
+      );
     }
   };
 
@@ -637,9 +847,20 @@ export default function SweepSketchPad({
     const scr = clientToScreen(ev.clientX, ev.clientY);
     if (!scr) return;
     const raw = screenToWorldRaw(scr.sx, scr.sy);
-    const pt = snapWorld(raw.x, raw.z);
+    const snapped = snapPlaneCoords(raw.u, raw.v);
+    const refPoint =
+      (effectiveSelectedIdx !== null ? points[effectiveSelectedIdx] : null) ??
+      points[points.length - 1];
+    const thirdVal =
+      allowPlaneSwitch && refPoint ? refPoint[planeMeta.thirdAxis] : 0;
+    const pt = buildVec3FromPlane(planeMeta, snapped.u, snapped.v, thirdVal);
     const last = points[points.length - 1];
-    if (last && Math.hypot(pt.x - last.x, pt.z - last.z) < 0.5) return;
+    if (
+      last &&
+      Math.hypot(pt.x - last.x, pt.y - last.y, pt.z - last.z) < 0.5
+    ) {
+      return;
+    }
     const next = [...points, pt];
     onChange(next);
     setSelectedIdx(next.length - 1);
@@ -654,83 +875,108 @@ export default function SweepSketchPad({
     const nextPx = Math.max(0.05, Math.min(20, pxPerMm * factor));
     setPxPerMm(nextPx);
     setViewCenter({
-      x: before.x - (scr.sx - canvasSize.w / 2) / nextPx,
-      z: before.z - (canvasSize.h / 2 - scr.sy) / nextPx,
+      u: before.u - (scr.sx - canvasSize.w / 2) / nextPx,
+      v: planeMeta.vIncreasesDown
+        ? before.v - (scr.sy - canvasSize.h / 2) / nextPx
+        : before.v + (scr.sy - canvasSize.h / 2) / nextPx,
     });
   };
 
-  // Visible world bounds & grid lines
+  // Visible world bounds & grid lines in active plane
   const visibleBounds = useMemo(() => {
     const halfW = canvasSize.w / 2 / pxPerMm;
     const halfH = canvasSize.h / 2 / pxPerMm;
     return {
-      minX: viewCenter.x - halfW,
-      maxX: viewCenter.x + halfW,
-      minZ: viewCenter.z - halfH,
-      maxZ: viewCenter.z + halfH,
+      minU: viewCenter.u - halfW,
+      maxU: viewCenter.u + halfW,
+      minV: viewCenter.v - halfH,
+      maxV: viewCenter.v + halfH,
     };
-  }, [canvasSize.h, canvasSize.w, pxPerMm, viewCenter.x, viewCenter.z]);
+  }, [canvasSize.h, canvasSize.w, pxPerMm, viewCenter.u, viewCenter.v]);
 
   const gridLines = useMemo(() => {
     const step = effectiveStepMm;
-    const xLines: Array<{ pos: number; world: number; major: boolean }> = [];
-    const zLines: Array<{ pos: number; world: number; major: boolean }> = [];
+    const uLines: Array<{ pos: number; world: number; major: boolean }> = [];
+    const vLines: Array<{ pos: number; world: number; major: boolean }> = [];
 
-    const startX = Math.floor(visibleBounds.minX / step) * step;
-    const endX = Math.ceil(visibleBounds.maxX / step) * step;
+    const startU = Math.floor(visibleBounds.minU / step) * step;
+    const endU = Math.ceil(visibleBounds.maxU / step) * step;
     const maxCount = 120;
     let count = 0;
-    for (let x = startX; x <= endX && count < maxCount; x += step, count++) {
-      const sx = canvasSize.w / 2 + (x - viewCenter.x) * pxPerMm;
-      const major = Math.abs(Math.round(x / step) % 5) === 0;
-      xLines.push({ pos: sx, world: x, major });
+    for (let u = startU; u <= endU && count < maxCount; u += step, count++) {
+      const sx = canvasSize.w / 2 + (u - viewCenter.u) * pxPerMm;
+      const major = Math.abs(Math.round(u / step) % 5) === 0;
+      uLines.push({ pos: sx, world: u, major });
     }
 
-    const startZ = Math.floor(visibleBounds.minZ / step) * step;
-    const endZ = Math.ceil(visibleBounds.maxZ / step) * step;
+    const startV = Math.floor(visibleBounds.minV / step) * step;
+    const endV = Math.ceil(visibleBounds.maxV / step) * step;
     count = 0;
-    for (let z = startZ; z <= endZ && count < maxCount; z += step, count++) {
-      const sy = canvasSize.h / 2 - (z - viewCenter.z) * pxPerMm;
-      const major = Math.abs(Math.round(z / step) % 5) === 0;
-      zLines.push({ pos: sy, world: z, major });
+    for (let v = startV; v <= endV && count < maxCount; v += step, count++) {
+      const sy = planeMeta.vIncreasesDown
+        ? canvasSize.h / 2 + (v - viewCenter.v) * pxPerMm
+        : canvasSize.h / 2 - (v - viewCenter.v) * pxPerMm;
+      const major = Math.abs(Math.round(v / step) % 5) === 0;
+      vLines.push({ pos: sy, world: v, major });
     }
 
-    return { xLines, zLines };
-  }, [canvasSize.h, canvasSize.w, effectiveStepMm, pxPerMm, viewCenter.x, viewCenter.z, visibleBounds]);
+    return { uLines, vLines };
+  }, [
+    canvasSize.h,
+    canvasSize.w,
+    effectiveStepMm,
+    planeMeta.vIncreasesDown,
+    pxPerMm,
+    viewCenter.u,
+    viewCenter.v,
+    visibleBounds,
+  ]);
 
   const rulerTicks = useMemo(() => {
     const tickStep = niceTickStep(pxPerMm, isFullscreen ? 52 : 44);
-    const xTicks: Array<{ pos: number; label: string }> = [];
-    const zTicks: Array<{ pos: number; label: string }> = [];
+    const uTicks: Array<{ pos: number; label: string }> = [];
+    const vTicks: Array<{ pos: number; label: string }> = [];
 
-    const startX = Math.floor(visibleBounds.minX / tickStep) * tickStep;
-    const endX = Math.ceil(visibleBounds.maxX / tickStep) * tickStep;
+    const startU = Math.floor(visibleBounds.minU / tickStep) * tickStep;
+    const endU = Math.ceil(visibleBounds.maxU / tickStep) * tickStep;
     let c = 0;
-    for (let x = startX; x <= endX && c < 60; x += tickStep, c++) {
-      const pos = canvasSize.w / 2 + (x - viewCenter.x) * pxPerMm;
+    for (let u = startU; u <= endU && c < 60; u += tickStep, c++) {
+      const pos = canvasSize.w / 2 + (u - viewCenter.u) * pxPerMm;
       if (pos >= 0 && pos <= canvasSize.w) {
-        xTicks.push({ pos, label: formatCoord(x) });
+        uTicks.push({ pos, label: formatCoord(u) });
       }
     }
 
-    const startZ = Math.floor(visibleBounds.minZ / tickStep) * tickStep;
-    const endZ = Math.ceil(visibleBounds.maxZ / tickStep) * tickStep;
+    const startV = Math.floor(visibleBounds.minV / tickStep) * tickStep;
+    const endV = Math.ceil(visibleBounds.maxV / tickStep) * tickStep;
     c = 0;
-    for (let z = startZ; z <= endZ && c < 60; z += tickStep, c++) {
-      const pos = canvasSize.h / 2 - (z - viewCenter.z) * pxPerMm;
+    for (let v = startV; v <= endV && c < 60; v += tickStep, c++) {
+      const pos = planeMeta.vIncreasesDown
+        ? canvasSize.h / 2 + (v - viewCenter.v) * pxPerMm
+        : canvasSize.h / 2 - (v - viewCenter.v) * pxPerMm;
       if (pos >= 0 && pos <= canvasSize.h) {
-        zTicks.push({ pos, label: formatCoord(z) });
+        vTicks.push({ pos, label: formatCoord(v) });
       }
     }
 
-    return { xTicks, zTicks, tickStep };
-  }, [canvasSize.h, canvasSize.w, isFullscreen, pxPerMm, viewCenter.x, viewCenter.z, visibleBounds]);
+    return { uTicks, vTicks, tickStep };
+  }, [
+    canvasSize.h,
+    canvasSize.w,
+    isFullscreen,
+    planeMeta.vIncreasesDown,
+    pxPerMm,
+    viewCenter.u,
+    viewCenter.v,
+    visibleBounds,
+  ]);
 
   const totalPathLengthMm = useMemo(() => {
     let total = 0;
     for (let i = 1; i < points.length; i++) {
       total += Math.hypot(
         points[i].x - points[i - 1].x,
+        points[i].y - points[i - 1].y,
         points[i].z - points[i - 1].z
       );
     }
@@ -740,7 +986,8 @@ export default function SweepSketchPad({
   const originScreen = worldToScreen(0, 0);
   const polylineStr = points
     .map((p) => {
-      const s = worldToScreen(p.x, p.z);
+      const uv = getPlaneUV(p, planeMeta);
+      const s = worldToScreen(uv.u, uv.v);
       return `${s.sx.toFixed(1)},${s.sy.toFixed(1)}`;
     })
     .join(' ');
@@ -755,6 +1002,41 @@ export default function SweepSketchPad({
         isFullscreen ? 'flex-1 min-h-0' : 'w-full'
       }`}
     >
+      {/* Plane Switcher Bar (enabled in Протяжка / Sweep mode) */}
+      {allowPlaneSwitch && (
+        <div
+          role="group"
+          aria-label="Плоскость редактирования траектории"
+          className="flex items-center justify-between gap-1 px-2 py-1 border-b border-slate-200 dark:border-neutral-800 bg-slate-100/80 dark:bg-neutral-900/90 text-[11px]"
+        >
+          <span className="text-[10px] font-medium text-slate-500 dark:text-neutral-400 shrink-0">
+            Плоскость:
+          </span>
+          <div className="grid grid-cols-3 gap-1 flex-1">
+            {PLANE_ORDER.map((pid) => {
+              const meta = PLANE_CONFIG[pid];
+              const isActive = effectivePlane === pid;
+              return (
+                <button
+                  key={pid}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => handleSelectPlane(pid)}
+                  title={`Редактировать траекторию в плоскости ${meta.fullTitle}`}
+                  className={`px-1.5 py-0.5 rounded text-center font-medium transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-slate-900 text-white dark:bg-amber-600 dark:text-white font-semibold'
+                      : 'bg-white dark:bg-neutral-950 text-slate-700 dark:text-neutral-300 border border-slate-200 dark:border-neutral-800 hover:bg-slate-50 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  {isFullscreen ? meta.fullTitle : `${meta.label} · ${meta.shortTitle}`}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-1 px-2 py-1 border-b border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-[11px]">
         <div className="flex items-center gap-0.5">
@@ -840,7 +1122,7 @@ export default function SweepSketchPad({
         >
           <div className="flex items-center justify-between">
             <span className="font-semibold text-slate-800 dark:text-neutral-100">
-              Сетка и плоскость (XZ, мм)
+              Сетка и плоскость ({planeMeta.label}, мм)
             </span>
             <button
               type="button"
@@ -923,7 +1205,7 @@ export default function SweepSketchPad({
         </div>
       )}
 
-      {/* Main Drafting Area (Optional Top X & Left Z Rulers + Interactive SVG Plane) */}
+      {/* Main Drafting Area (Optional Top Horizontal & Left Vertical Rulers + Interactive SVG Plane) */}
       <div
         className={`relative min-h-0 ${
           isFullscreen ? 'flex-1' : 'aspect-square'
@@ -935,19 +1217,22 @@ export default function SweepSketchPad({
       >
         {showRulers && (
           <>
-            {/* Top-left corner unit badge */}
-            <div className="border-r border-b border-slate-200 dark:border-neutral-800 bg-slate-100 dark:bg-neutral-900 flex items-center justify-center text-[9px] font-mono text-slate-500 dark:text-neutral-400 select-none">
-              XZ
+            {/* Top-left corner plane badge */}
+            <div
+              data-testid="sketch-plane-badge"
+              className="border-r border-b border-slate-200 dark:border-neutral-800 bg-slate-100 dark:bg-neutral-900 flex items-center justify-center text-[9px] font-mono font-semibold text-slate-600 dark:text-neutral-300 select-none"
+            >
+              {planeMeta.label}
             </div>
 
-            {/* Top X-axis Ruler */}
+            {/* Top Horizontal-axis Ruler */}
             <div className="relative border-b border-slate-200 dark:border-neutral-800 bg-slate-100 dark:bg-neutral-900 overflow-hidden select-none">
               <svg
                 viewBox={`0 0 ${canvasSize.w} 22`}
                 preserveAspectRatio="none"
                 className="w-full h-full block"
               >
-                {rulerTicks.xTicks.map((t, i) => (
+                {rulerTicks.uTicks.map((t, i) => (
                   <g key={i}>
                     <line
                       x1={t.pos}
@@ -973,14 +1258,14 @@ export default function SweepSketchPad({
               </svg>
             </div>
 
-            {/* Left Z-axis Ruler */}
+            {/* Left Vertical-axis Ruler */}
             <div className="relative border-r border-slate-200 dark:border-neutral-800 bg-slate-100 dark:bg-neutral-900 overflow-hidden select-none">
               <svg
                 viewBox={`0 0 36 ${canvasSize.h}`}
                 preserveAspectRatio="none"
                 className="w-full h-full block"
               >
-                {rulerTicks.zTicks.map((t, i) => (
+                {rulerTicks.vTicks.map((t, i) => (
                   <g key={i}>
                     <line
                       x1={28}
@@ -1037,9 +1322,9 @@ export default function SweepSketchPad({
             }`}
           >
             {/* Grid Lines */}
-            {gridLines.xLines.map((gl, idx) => (
+            {gridLines.uLines.map((gl, idx) => (
               <line
-                key={`gx-${idx}`}
+                key={`gu-${idx}`}
                 x1={gl.pos}
                 y1={0}
                 x2={gl.pos}
@@ -1054,9 +1339,9 @@ export default function SweepSketchPad({
                 strokeWidth={gl.major ? 1 : 0.6}
               />
             ))}
-            {gridLines.zLines.map((gl, idx) => (
+            {gridLines.vLines.map((gl, idx) => (
               <line
-                key={`gz-${idx}`}
+                key={`gv-${idx}`}
                 x1={0}
                 y1={gl.pos}
                 x2={canvasSize.w}
@@ -1072,13 +1357,13 @@ export default function SweepSketchPad({
               />
             ))}
 
-            {/* Origin Axes X=0 and Z=0 */}
+            {/* Origin Axes (hAxis=0 vertical, vAxis=0 horizontal) */}
             <line
               x1={originScreen.sx}
               y1={0}
               x2={originScreen.sx}
               y2={canvasSize.h}
-              stroke="#dc2626"
+              stroke={planeMeta.hAxisColor}
               strokeOpacity={0.55}
               strokeDasharray="4 3"
               strokeWidth={1.1}
@@ -1088,7 +1373,7 @@ export default function SweepSketchPad({
               y1={originScreen.sy}
               x2={canvasSize.w}
               y2={originScreen.sy}
-              stroke="#16a34a"
+              stroke={planeMeta.vAxisColor}
               strokeOpacity={0.55}
               strokeDasharray="4 3"
               strokeWidth={1.1}
@@ -1110,11 +1395,17 @@ export default function SweepSketchPad({
             {points.map((p, idx) => {
               if (idx >= points.length - 1) return null;
               const next = points[idx + 1];
-              const s0 = worldToScreen(p.x, p.z);
-              const s1 = worldToScreen(next.x, next.z);
+              const uv0 = getPlaneUV(p, planeMeta);
+              const uv1 = getPlaneUV(next, planeMeta);
+              const s0 = worldToScreen(uv0.u, uv0.v);
+              const s1 = worldToScreen(uv1.u, uv1.v);
               const mx = (s0.sx + s1.sx) * 0.5;
               const my = (s0.sy + s1.sy) * 0.5;
-              const segLen = Math.hypot(next.x - p.x, next.z - p.z);
+              const segLen = Math.hypot(
+                next.x - p.x,
+                next.y - p.y,
+                next.z - p.z
+              );
               const pxSegLen = Math.hypot(s1.sx - s0.sx, s1.sy - s0.sy);
 
               return (
@@ -1175,7 +1466,8 @@ export default function SweepSketchPad({
 
             {/* Interactive Draggable Nodes */}
             {points.map((p, idx) => {
-              const s = worldToScreen(p.x, p.z);
+              const uv = getPlaneUV(p, planeMeta);
+              const s = worldToScreen(uv.u, uv.v);
               const isSelected = effectiveSelectedIdx === idx;
               const r = isFullscreen ? (idx === 0 ? 6 : 5) : idx === 0 ? 4.5 : 3.8;
               return (
@@ -1199,7 +1491,12 @@ export default function SweepSketchPad({
                     strokeWidth={1}
                     className={toolMode === 'pan' ? 'cursor-grab' : 'cursor-move'}
                     onPointerDown={(ev) => {
-                      if (toolMode === 'pan' || isSpacePanning || ev.button === 1 || ev.altKey) {
+                      if (
+                        toolMode === 'pan' ||
+                        isSpacePanning ||
+                        ev.button === 1 ||
+                        ev.altKey
+                      ) {
                         return;
                       }
                       ev.stopPropagation();
@@ -1244,8 +1541,8 @@ export default function SweepSketchPad({
           {/* Bottom-Left Cursor Coordinates HUD */}
           <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-[10px] font-mono text-slate-600 dark:text-neutral-300 pointer-events-none">
             {cursorWorld
-              ? `X:${formatCoord(cursorWorld.x)} Z:${formatCoord(cursorWorld.z)}`
-              : `Шаг ${effectiveStepMm} мм`}
+              ? `${planeMeta.hLabel}:${formatCoord(cursorWorld.u)} ${planeMeta.vLabel}:${formatCoord(cursorWorld.v)}`
+              : `${planeMeta.label} · Шаг ${effectiveStepMm} мм`}
           </div>
 
           {/* Bottom-Right Zoom / Fit / Fullscreen Controls (mirrors 2D CadDesigner) */}
@@ -1272,7 +1569,7 @@ export default function SweepSketchPad({
               type="button"
               aria-label="Вписать траекторию в экран"
               title="Вписать траекторию в экран"
-              onClick={() => fitToPoints()}
+              onClick={() => fitToPoints(planeMeta)}
               className="p-1 rounded hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
             >
               <Maximize2 className="w-3.5 h-3.5" />
@@ -1304,17 +1601,20 @@ export default function SweepSketchPad({
     </div>
   );
 
+  const vUpDelta = planeMeta.vIncreasesDown ? -effectiveStepMm : effectiveStepMm;
+  const vDownDelta = planeMeta.vIncreasesDown ? effectiveStepMm : -effectiveStepMm;
+
   const renderNodeEditorPanel = () => (
     <div className="space-y-2 text-xs">
       {/* Quick Presets & Trajectory Operations */}
       <div className="flex flex-wrap items-center gap-1 text-[11px]">
-        {allowNegativeZ && (
+        {canNegativeZ && (
           <>
             <button
               type="button"
               onClick={handlePresetCorner}
               className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
-              title="Угловая траектория 90° в плоскости XZ"
+              title={`Угловая траектория 90° в плоскости ${planeMeta.label}`}
             >
               Угол 90°
             </button>
@@ -1322,7 +1622,7 @@ export default function SweepSketchPad({
               type="button"
               onClick={handlePresetU}
               className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
-              title="П-образная траектория в плоскости XZ"
+              title={`П-образная траектория в плоскости ${planeMeta.label}`}
             >
               П-путь
             </button>
@@ -1331,7 +1631,7 @@ export default function SweepSketchPad({
         <button
           type="button"
           onClick={handleCenterPath}
-          title="Центрировать траекторию относительно начала координат"
+          title={`Центрировать траекторию в плоскости ${planeMeta.label}`}
           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
         >
           <Crosshair className="w-3 h-3" />
@@ -1377,23 +1677,38 @@ export default function SweepSketchPad({
           <div className="font-medium text-slate-800 dark:text-neutral-200">
             Сместить всю траекторию (мм)
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div
+            className={`grid gap-1.5 ${
+              allowPlaneSwitch ? 'grid-cols-3' : 'grid-cols-2'
+            }`}
+          >
             <label className="flex items-center gap-1">
               <span className="font-mono text-slate-500">ΔX</span>
               <CoordInput
                 ariaLabel="Смещение всей траектории по X (мм)"
-                value={shiftDx}
+                value={shiftDelta.x}
                 step={effectiveStepMm}
-                onCommit={setShiftDx}
+                onCommit={(dx) => setShiftDelta((s) => ({ ...s, x: dx }))}
               />
             </label>
+            {allowPlaneSwitch && (
+              <label className="flex items-center gap-1">
+                <span className="font-mono text-slate-500">ΔY</span>
+                <CoordInput
+                  ariaLabel="Смещение всей траектории по Y (мм)"
+                  value={shiftDelta.y}
+                  step={effectiveStepMm}
+                  onCommit={(dy) => setShiftDelta((s) => ({ ...s, y: dy }))}
+                />
+              </label>
+            )}
             <label className="flex items-center gap-1">
               <span className="font-mono text-slate-500">ΔZ</span>
               <CoordInput
                 ariaLabel="Смещение всей траектории по Z (мм)"
-                value={shiftDz}
+                value={shiftDelta.z}
                 step={effectiveStepMm}
-                onCommit={setShiftDz}
+                onCommit={(dz) => setShiftDelta((s) => ({ ...s, z: dz }))}
               />
             </label>
           </div>
@@ -1455,9 +1770,20 @@ export default function SweepSketchPad({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5">
+          <div
+            className={`grid gap-1.5 ${
+              allowPlaneSwitch ? 'grid-cols-3' : 'grid-cols-2'
+            }`}
+          >
             <label className="space-y-0.5">
-              <span className="block text-[10px] font-mono text-slate-500 dark:text-neutral-400">
+              <span
+                className={`block text-[10px] font-mono ${
+                  allowPlaneSwitch &&
+                  (planeMeta.hAxis === 'x' || planeMeta.vAxis === 'x')
+                    ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                    : 'text-slate-500 dark:text-neutral-400'
+                }`}
+              >
                 X (мм)
               </span>
               <CoordInput
@@ -1467,14 +1793,46 @@ export default function SweepSketchPad({
                 onCommit={(nx) =>
                   updatePointAt(effectiveSelectedIdx, {
                     x: nx,
-                    y: 0,
+                    y: allowPlaneSwitch ? selectedPoint.y : 0,
                     z: selectedPoint.z,
                   })
                 }
               />
             </label>
+            {allowPlaneSwitch && (
+              <label className="space-y-0.5">
+                <span
+                  className={`block text-[10px] font-mono ${
+                    planeMeta.hAxis === 'y' || planeMeta.vAxis === 'y'
+                      ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                      : 'text-slate-500 dark:text-neutral-400'
+                  }`}
+                >
+                  Y (мм)
+                </span>
+                <CoordInput
+                  ariaLabel="Координата Y выбранного узла (мм)"
+                  value={selectedPoint.y}
+                  step={effectiveStepMm}
+                  onCommit={(ny) =>
+                    updatePointAt(effectiveSelectedIdx, {
+                      x: selectedPoint.x,
+                      y: ny,
+                      z: selectedPoint.z,
+                    })
+                  }
+                />
+              </label>
+            )}
             <label className="space-y-0.5">
-              <span className="block text-[10px] font-mono text-slate-500 dark:text-neutral-400">
+              <span
+                className={`block text-[10px] font-mono ${
+                  allowPlaneSwitch &&
+                  (planeMeta.hAxis === 'z' || planeMeta.vAxis === 'z')
+                    ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                    : 'text-slate-500 dark:text-neutral-400'
+                }`}
+              >
                 Z (мм)
               </span>
               <CoordInput
@@ -1484,7 +1842,7 @@ export default function SweepSketchPad({
                 onCommit={(nz) =>
                   updatePointAt(effectiveSelectedIdx, {
                     x: selectedPoint.x,
-                    y: 0,
+                    y: allowPlaneSwitch ? selectedPoint.y : 0,
                     z: nz,
                   })
                 }
@@ -1492,22 +1850,28 @@ export default function SweepSketchPad({
             </label>
           </div>
 
-          {/* Step Nudge Controls */}
+          {/* Step Nudge Controls along active plane axes */}
           <div className="flex items-center justify-between gap-1 pt-0.5">
             <span className="text-[10px] text-slate-500 dark:text-neutral-400">
-              Смещение (±{effectiveStepMm} мм):
+              Смещение в {planeMeta.label} (±{effectiveStepMm} мм):
             </span>
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
                 aria-label="Сместить узел влево"
-                onClick={() =>
-                  updatePointAt(effectiveSelectedIdx, {
-                    x: selectedPoint.x - effectiveStepMm,
-                    y: 0,
-                    z: selectedPoint.z,
-                  })
-                }
+                title={`Влево (-${planeMeta.hLabel})`}
+                onClick={() => {
+                  const uv = getPlaneUV(selectedPoint, planeMeta);
+                  updatePointAt(
+                    effectiveSelectedIdx,
+                    buildVec3FromPlane(
+                      planeMeta,
+                      uv.u - effectiveStepMm,
+                      uv.v,
+                      allowPlaneSwitch ? selectedPoint[planeMeta.thirdAxis] : 0
+                    )
+                  );
+                }}
                 className="p-1 rounded border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
               >
                 <ArrowLeft className="w-3 h-3" />
@@ -1515,13 +1879,19 @@ export default function SweepSketchPad({
               <button
                 type="button"
                 aria-label="Сместить узел вверх"
-                onClick={() =>
-                  updatePointAt(effectiveSelectedIdx, {
-                    x: selectedPoint.x,
-                    y: 0,
-                    z: selectedPoint.z + effectiveStepMm,
-                  })
-                }
+                title={`Вверх (${vUpDelta >= 0 ? '+' : '-'}${planeMeta.vLabel})`}
+                onClick={() => {
+                  const uv = getPlaneUV(selectedPoint, planeMeta);
+                  updatePointAt(
+                    effectiveSelectedIdx,
+                    buildVec3FromPlane(
+                      planeMeta,
+                      uv.u,
+                      uv.v + vUpDelta,
+                      allowPlaneSwitch ? selectedPoint[planeMeta.thirdAxis] : 0
+                    )
+                  );
+                }}
                 className="p-1 rounded border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
               >
                 <ArrowUp className="w-3 h-3" />
@@ -1529,13 +1899,19 @@ export default function SweepSketchPad({
               <button
                 type="button"
                 aria-label="Сместить узел вниз"
-                onClick={() =>
-                  updatePointAt(effectiveSelectedIdx, {
-                    x: selectedPoint.x,
-                    y: 0,
-                    z: selectedPoint.z - effectiveStepMm,
-                  })
-                }
+                title={`Вниз (${vDownDelta >= 0 ? '+' : '-'}${planeMeta.vLabel})`}
+                onClick={() => {
+                  const uv = getPlaneUV(selectedPoint, planeMeta);
+                  updatePointAt(
+                    effectiveSelectedIdx,
+                    buildVec3FromPlane(
+                      planeMeta,
+                      uv.u,
+                      uv.v + vDownDelta,
+                      allowPlaneSwitch ? selectedPoint[planeMeta.thirdAxis] : 0
+                    )
+                  );
+                }}
                 className="p-1 rounded border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
               >
                 <ArrowDown className="w-3 h-3" />
@@ -1543,13 +1919,19 @@ export default function SweepSketchPad({
               <button
                 type="button"
                 aria-label="Сместить узел вправо"
-                onClick={() =>
-                  updatePointAt(effectiveSelectedIdx, {
-                    x: selectedPoint.x + effectiveStepMm,
-                    y: 0,
-                    z: selectedPoint.z,
-                  })
-                }
+                title={`Вправо (+${planeMeta.hLabel})`}
+                onClick={() => {
+                  const uv = getPlaneUV(selectedPoint, planeMeta);
+                  updatePointAt(
+                    effectiveSelectedIdx,
+                    buildVec3FromPlane(
+                      planeMeta,
+                      uv.u + effectiveStepMm,
+                      uv.v,
+                      allowPlaneSwitch ? selectedPoint[planeMeta.thirdAxis] : 0
+                    )
+                  );
+                }}
                 className="p-1 rounded border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
               >
                 <ArrowRight className="w-3 h-3" />
@@ -1591,7 +1973,9 @@ export default function SweepSketchPad({
                     #{idx + 1}
                   </span>
                   <span className="truncate text-slate-600 dark:text-neutral-300">
-                    ({formatCoord(pt.x)}, {formatCoord(pt.z)})
+                    {allowPlaneSwitch
+                      ? `(${formatCoord(pt.x)}, ${formatCoord(pt.y)}, ${formatCoord(pt.z)})`
+                      : `(${formatCoord(pt.x)}, ${formatCoord(pt.z)})`}
                   </span>
                 </button>
                 <button
@@ -1628,7 +2012,10 @@ export default function SweepSketchPad({
         <header className="h-12 px-4 shrink-0 border-b border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Move className="w-4 h-4 text-amber-600" />
-            <span>Редактор траектории протяжки (плоскость XZ, Y=0)</span>
+            <span>
+              Редактор траектории протяжки (плоскость {planeMeta.fullTitle}
+              {!allowPlaneSwitch ? ', Y=0' : ''})
+            </span>
           </div>
           <div className="flex items-center gap-2 text-xs">
             <span className="hidden sm:inline font-mono text-slate-500 dark:text-neutral-400">

@@ -230,7 +230,7 @@ describe('/3d ThreeDViewer smoke test', () => {
       )
     );
 
-    // Switch to Sweep ("Протяжка") and choose custom path ("Мышью")
+    // Switch to Sweep ("Протяжка") and select custom path ("Мышью")
     fireEvent.click(view.getByRole('button', { name: 'Протяжка' }));
     fireEvent.click(view.getByRole('button', { name: 'Мышью' }));
 
@@ -283,9 +283,24 @@ describe('/3d ThreeDViewer smoke test', () => {
     fireEvent.blur(xInput);
     assert.equal(xInput.value, '75');
 
-    // Nudge node with step arrow button
+    // Nudge node with step arrow buttons (top-down view: down increases +Z)
     fireEvent.click(view.getByRole('button', { name: 'Сместить узел вправо' }));
     assert.notEqual(xInput.value, '75');
+    const zBefore = Number(zInput.value);
+    fireEvent.click(view.getByRole('button', { name: 'Сместить узел вниз' }));
+    assert.ok(Number(zInput.value) > zBefore);
+    const sketchSvg = view.getByRole('img', {
+      name: 'Сетка рисования траектории протяжки',
+    });
+    const polyPts = sketchSvg
+      .querySelector('polyline')
+      ?.getAttribute('points')
+      ?.trim()
+      .split(/\s+/)
+      .map((pair) => pair.split(',').map(Number));
+    assert.ok(polyPts && polyPts.length >= 2);
+    // Node #2 (larger Z) renders below Node #1 (larger SVG cy) in top-down view
+    assert.ok(polyPts[1][1] > polyPts[0][1]);
 
     // Insert a node and then delete it
     fireEvent.click(view.getByRole('button', { name: 'Узел' }));
@@ -310,6 +325,83 @@ describe('/3d ThreeDViewer smoke test', () => {
       }),
       null
     );
+
+    // Re-query inline controls after exiting fullscreen (inline DOM remounted)
+    const inlineNodeList = view.getByRole('list', {
+      name: 'Список узлов траектории',
+    });
+    const inlineXInput = view.getByLabelText(
+      'Координата X выбранного узла (мм)'
+    ) as HTMLInputElement;
+    const inlineYInput = view.getByLabelText(
+      'Координата Y выбранного узла (мм)'
+    ) as HTMLInputElement;
+    const inlineZInput = view.getByLabelText(
+      'Координата Z выбранного узла (мм)'
+    ) as HTMLInputElement;
+    const inlineSvg = view.getByRole('img', {
+      name: 'Сетка рисования траектории протяжки',
+    });
+    inlineSvg.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        right: 220,
+        bottom: 220,
+        width: 220,
+        height: 220,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    // Multi-plane switching: XZ -> XY -> ZY (add, nudge, edit, preserve 3rd axis, delete)
+    const planeGroup = view.getByRole('group', {
+      name: 'Плоскость редактирования траектории',
+    });
+    assert.ok(planeGroup);
+
+    // Switch to XY (front view: +X right, +Y up, Z preserved)
+    fireEvent.click(view.getByRole('button', { name: /XY/ }));
+    assert.equal(
+      view.container.querySelector('[data-testid="sketch-plane-badge"]')?.textContent,
+      'XY'
+    );
+    const zPreservedInXY = Number(inlineZInput.value);
+    const yBeforeXY = Number(inlineYInput.value);
+    fireEvent.click(view.getByRole('button', { name: 'Сместить узел вверх' }));
+    assert.ok(Number(inlineYInput.value) > yBeforeXY);
+    assert.equal(Number(inlineZInput.value), zPreservedInXY);
+
+    fireEvent.focus(inlineYInput);
+    fireEvent.change(inlineYInput, { target: { value: '120' } });
+    fireEvent.blur(inlineYInput);
+    assert.equal(inlineYInput.value, '120');
+    assert.equal(Number(inlineZInput.value), zPreservedInXY);
+
+    // Insert & delete node in XY plane
+    fireEvent.click(view.getByRole('button', { name: 'Узел' }));
+    assert.equal(inlineNodeList.querySelectorAll('li').length, initialCount + 1);
+    fireEvent.click(view.getByRole('button', { name: 'Удалить выбранный узел' }));
+    assert.equal(inlineNodeList.querySelectorAll('li').length, initialCount);
+
+    // Switch to ZY (side view: +Z right, +Y up, X preserved)
+    fireEvent.click(view.getByRole('button', { name: /ZY/ }));
+    assert.equal(
+      view.container.querySelector('[data-testid="sketch-plane-badge"]')?.textContent,
+      'ZY'
+    );
+    const xPreservedInZY = Number(inlineXInput.value);
+    const zBeforeZY = Number(inlineZInput.value);
+    fireEvent.click(view.getByRole('button', { name: 'Сместить узел вправо' }));
+    assert.ok(Number(inlineZInput.value) > zBeforeZY);
+    assert.equal(Number(inlineXInput.value), xPreservedInZY);
+
+    // Add node via canvas click in ZY plane (preserves 3rd axis X) then delete it
+    fireEvent.click(inlineSvg, { clientX: 180, clientY: 40 });
+    assert.equal(inlineNodeList.querySelectorAll('li').length, initialCount + 1);
+    fireEvent.click(view.getByRole('button', { name: 'Удалить выбранный узел' }));
+    assert.equal(inlineNodeList.querySelectorAll('li').length, initialCount);
   });
 });
 

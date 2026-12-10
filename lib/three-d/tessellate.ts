@@ -1200,11 +1200,19 @@ export function sweepProfile(
   }
 
   const sampled = buildSampledProfile(profile, pxPerMm, lod, false);
+  const yOffset = profile.bounds.minY;
+  const isClosed = profile.closed && sampled.closedLoop.length >= 3;
+  const allSegs = [...profile.segments, ...profile.closingSegments];
+  const creaseTable = buildSegmentCreaseTable(
+    allSegs,
+    yOffset,
+    pxPerMm,
+    lod,
+    isClosed
+  );
+
   const frames = buildSweepFrames(pathPts, orient);
   const mesh = new MeshAccumulator();
-  const yOffset = profile.bounds.minY;
-
-  const isClosed = profile.closed && sampled.closedLoop.length >= 3;
   const loopArea = isClosed ? signedArea2D(sampled.closedLoop) : -1;
   const normalSign = loopArea >= 0 ? 1 : -1;
 
@@ -1221,14 +1229,6 @@ export function sweepProfile(
       z: frame.right.z * nx + frame.up.z * ny,
     });
 
-  const allSegs = [...profile.segments, ...profile.closingSegments];
-  const creaseTable = buildSegmentCreaseTable(
-    allSegs,
-    yOffset,
-    pxPerMm,
-    lod,
-    isClosed
-  );
   const frameIsCrease = frames.map((_, fIdx) => {
     if (fIdx === 0 || fIdx === frames.length - 1) return true;
     if (params.path.kind === 'arc') return false;

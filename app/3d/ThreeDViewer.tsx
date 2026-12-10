@@ -2376,6 +2376,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       <button
                         key={orient}
                         type="button"
+                        aria-pressed={threeDState.sweep.orient === orient}
                         onClick={() =>
                           setThreeDState((prev) => ({
                             ...prev,
@@ -2464,6 +2465,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
                 {threeDState.sweep.pathKind === 'custom' && (
                   <SweepSketchPad
+                    allowNegativeZ
+                    allowPlaneSwitch
                     points={threeDState.sweep.customPoints}
                     gridStepMm={activeProfile.partMm * 2}
                     partMm={activeProfile.partMm}
@@ -3067,31 +3070,35 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     ))}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-1">
-                    {(
-                      [
-                        ['tangent', 'По касательной'],
-                        ['fixed', 'Фиксированная'],
-                      ] as const
-                    ).map(([orient, lbl]) => (
-                      <button
-                        key={orient}
-                        type="button"
-                        onClick={() =>
-                          setThreeDState((prev) => ({
-                            ...prev,
-                            hybrid: { ...prev.hybrid, sweepOrient: orient },
-                          }))
-                        }
-                        className={`py-1 px-2 rounded border text-[11px] cursor-pointer ${
-                          threeDState.hybrid.sweepOrient === orient
-                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
-                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
-                        }`}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
+                  <div className="space-y-1 text-xs">
+                    <span>Ориентация сечения</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      {(
+                        [
+                          ['tangent', 'По касательной'],
+                          ['fixed', 'Фиксированная'],
+                        ] as const
+                      ).map(([orient, lbl]) => (
+                        <button
+                          key={orient}
+                          type="button"
+                          aria-pressed={threeDState.hybrid.sweepOrient === orient}
+                          onClick={() =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              hybrid: { ...prev.hybrid, sweepOrient: orient },
+                            }))
+                          }
+                          className={`py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                            threeDState.hybrid.sweepOrient === orient
+                              ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                              : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   {threeDState.hybrid.sweepPathKind === 'line' && (

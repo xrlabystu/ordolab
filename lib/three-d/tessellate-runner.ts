@@ -3,11 +3,13 @@ import {
   hybridRevolveSweepProfile,
   loftProfiles,
   revolveProfile,
+  squareProfile,
   sweepProfile,
   type ExtrudeParams,
   type HybridParams,
   type LoftParams,
   type RevolveParams,
+  type SquareParams,
   type SweepParams,
   type TessellationMeta,
   type TessellationResult,
@@ -44,6 +46,12 @@ export type WorkerTessellateRequest =
       operator: 'hybrid';
       profile: Profile2D;
       params: HybridParams;
+    }
+  | {
+      requestId: number;
+      operator: 'square';
+      profile: Profile2D;
+      params: SquareParams;
     };
 
 export interface WorkerTessellateSuccess {
@@ -52,6 +60,7 @@ export interface WorkerTessellateSuccess {
   positionsBuffer: ArrayBuffer;
   normalsBuffer: ArrayBuffer;
   indicesBuffer: ArrayBuffer;
+  edgePositionsBuffer: ArrayBuffer;
   meta: TessellationMeta;
   durationMs: number;
 }
@@ -80,5 +89,7 @@ export function executeTessellationRequest(
       return loftProfiles(req.profiles, req.params);
     case 'hybrid':
       return hybridRevolveSweepProfile(req.profile, req.params);
+    case 'square':
+      return squareProfile(req.profile, req.params);
   }
 }

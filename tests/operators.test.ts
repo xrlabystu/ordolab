@@ -8,8 +8,10 @@ import {
 } from '../lib/three-d/profile';
 import {
   countBoundaryEdgesByPosition,
+  extrudeProfile,
   hybridRevolveSweepProfile,
   revolveProfile,
+  squareProfile,
   sweepProfile,
 } from '../lib/three-d/tessellate';
 import { executeTessellationRequest } from '../lib/three-d/tessellate-runner';
@@ -72,14 +74,14 @@ describe('3D CAD operators & binary exporters', () => {
     assert.ok(info[1].radiiMm.length > 0);
   });
 
-  it('hybridRevolveSweepProfile combines revolved and horizontal-plane swept parts at matching Y elevations', () => {
+  it('hybridRevolveSweepProfile combines revolved, square, and horizontal-plane swept parts at matching Y elevations', () => {
     const hybrid = hybridRevolveSweepProfile(sampleProfile, {
       defaultMode: 'revolve',
       elementModes: {
         p1: 'sweep',
-        p2: 'sweep',
+        p2: 'square',
         p3: 'revolve',
-        p4: 'revolve',
+        p4: 'square',
       },
       revolve: {
         angleDeg: 360,
@@ -99,6 +101,10 @@ describe('3D CAD operators & binary exporters', () => {
         },
         orient: 'tangent',
       },
+      square: {
+        axisOrigin: { x: 0, y: 0, z: 0 },
+        closed: true,
+      },
       lodLevel: 'mid',
     });
 
@@ -116,28 +122,97 @@ describe('3D CAD operators & binary exporters', () => {
     assert.ok(hybrid.meta.boundingBox.min.y >= -0.05);
     assert.ok(hybrid.meta.boundingBox.max.y <= sampleProfile.bounds.heightMm + 0.05);
 
-    // Both swept (p1, p2) and revolved (p3, p4) element ranges must exist
-    const ids = new Set(hybrid.meta.elementRanges.map((r) => r.elementId));
-    assert.ok(ids.has('p1'));
-    assert.ok(ids.has('p2'));
-    assert.ok(ids.has('p3'));
-    assert.ok(ids.has('p4'));
+    // Swept (p1), square (p2, p4), and revolved (p3) element ranges must exist
+    const rangeMap = new Map(hybrid.meta.elementRanges.map((r) => [r.elementId, r]));
+    assert.ok(rangeMap.has('p1'));
+    assert.ok(rangeMap.has('p2'));
+    assert.ok(rangeMap.has('p3'));
+    assert.ok(rangeMap.has('p4'));
 
-    // Also verify tessellate-runner dispatch for hybrid operator
+    // Verify square element p4 vertices have diagonal miter corners |x| == |z|
+    const p4Range = rangeMap.get('p4')!;
+    for (let i = p4Range.startIndex; i < p4Range.startIndex + p4Range.count; i++) {
+      const vi = hybrid.indices[i];
+      const x = Math.abs(hybrid.positions[vi * 3]);
+      const z = Math.abs(hybrid.positions[vi * 3 + 2]);
+      if (x > 1e-3 || z > 1e-3) {
+        assert.ok(
+          Math.abs(x - z) < 1e-3,
+          `Expected square corner |x|==|z| in hybrid p4, got x=${x}, z=${z}`
+        );
+      }
+    }
+
+    // Also verify tessellate-runner dispatch for hybrid operator with square
     const dispatched = executeTessellationRequest({
       requestId: 1,
       operator: 'hybrid',
       profile: sampleProfile,
       params: {
-        defaultMode: 'revolve',
-        elementModes: { p1: 'sweep' },
+        defaultMode: 'square',
+        elementModes: { p1: 'sweep', p3: 'revolve' },
         revolve: { angleDeg: 180, closed: true },
         sweep: { path: { kind: 'line', length_mm: 180, centered: true }, orient: 'tangent' },
+        square: { axisOrigin: { x: 0, y: 0, z: 0 }, closed: true },
         lodLevel: 'far',
       },
     });
     assert.equal(dispatched.meta.operator, 'hybrid');
     assert.ok(dispatched.meta.triangleCount > 20);
+  });
+
+  it('squareProfile builds a watertight solid with square horizontal sections centered on vertical zero axis', () => {
+    const sq = squareProfile(sampleProfile, {
+      closed: true,
+      lodLevel: 'mid',
+    });
+
+    assert.equal(sq.meta.operator, 'square');
+    assert.ok(sq.meta.triangleCount > 60);
+
+    const boundaryEdges = countBoundaryEdgesByPosition(sq);
+    assert.equal(
+      boundaryEdges,
+      0,
+      `Expected closed square manifold with 0 boundary edges, found ${boundaryEdges}`
+    );
+
+    const { min, max } = sq.meta.boundingBox;
+    // Centered on vertical zero axis (X=0, Z=0)
+    assert.ok(Math.abs(min.x + max.x) < 1e-3);
+    assert.ok(Math.abs(min.z + max.z) < 1e-3);
+    // Horizontal extent X equals horizontal extent Z and matches 2 * maxX
+    const spanX = max.x - min.x;
+    const spanZ = max.z - min.z;
+    assert.ok(Math.abs(spanX - spanZ) < 1e-3);
+    assert.ok(Math.abs(spanX - 2 * sampleProfile.bounds.maxX) < 0.1);
+
+    // Every horizontal slice at a vertex elevation Y must lie on a square centered at (0, 0)
+    const maxRadiusAtMinY = new Map<number, number>();
+    for (let i = 0; i < sq.positions.length; i += 3) {
+      const x = Math.abs(sq.positions[i]);
+      const y = Math.round(sq.positions[i + 1] * 100) / 100;
+      const z = Math.abs(sq.positions[i + 2]);
+      if (x > 1e-3 || z > 1e-3) {
+        // Every non-axis vertex on a square has |x| == |z| (diagonal miter corners)
+        assert.ok(
+          Math.abs(x - z) < 1e-3,
+          `Expected square corner |x|==|z| at y=${y}, got x=${x}, z=${z}`
+        );
+        maxRadiusAtMinY.set(y, Math.max(maxRadiusAtMinY.get(y) ?? 0, x));
+      }
+    }
+    assert.ok(maxRadiusAtMinY.size >= 4);
+
+    // Verify tessellate-runner dispatch for square operator
+    const dispatched = executeTessellationRequest({
+      requestId: 2,
+      operator: 'square',
+      profile: sampleProfile,
+      params: { closed: true, lodLevel: 'far' },
+    });
+    assert.equal(dispatched.meta.operator, 'square');
+    assert.ok(dispatched.meta.triangleCount > 30);
   });
 
   it('exports valid binary GLB and STL files from generated mesh', async () => {
@@ -184,5 +259,86 @@ describe('3D CAD operators & binary exporters', () => {
     assert.equal(stl.byteLength, 84 + triCount * 50);
 
     geo.dispose();
+  });
+
+  it('extracts architectural element outlines without curve-approximation edges', () => {
+    const elsInfo = extractProfileElementsInfo(sampleProfile);
+    const yOffset = sampleProfile.bounds.minY;
+    const p2 = elsInfo.find((e) => e.elementId === 'p2')!; // valik (curved semicircle)
+    const p3 = elsInfo.find((e) => e.elementId === 'p3')!; // kabluchok (curved ogee)
+    const p2MinY = p2.minY - yOffset;
+    const p2MaxY = p2.maxY - yOffset;
+    const p3MinY = p3.minY - yOffset;
+    const p3MaxY = p3.maxY - yOffset;
+
+    // 1. Revolve 360: only horizontal boundary rings, zero vertical meridians & zero interior curve rings
+    const rev = revolveProfile(sampleProfile, {
+      angleDeg: 360,
+      closed: true,
+      lodLevel: 'mid',
+    });
+    const revEdges = rev.edgePositions!;
+    assert.ok(revEdges && revEdges.length >= 24);
+    for (let i = 0; i < revEdges.length; i += 6) {
+      const y0 = revEdges[i + 1];
+      const y1 = revEdges[i + 4];
+      assert.ok(
+        Math.abs(y0 - y1) < 1e-4,
+        `Revolve outline should have no vertical meridian edges, got y0=${y0}, y1=${y1}`
+      );
+      const insideValik = y0 > p2MinY + 0.05 && y0 < p2MaxY - 0.05;
+      const insideKabluchok = y0 > p3MinY + 0.05 && y0 < p3MaxY - 0.05;
+      assert.equal(
+        insideValik || insideKabluchok,
+        false,
+        `Revolve outline must not draw interior curve-approximation ring at y=${y0}`
+      );
+    }
+
+    // 2. Extrude: front/back cap outlines + Z-edges strictly at element boundaries/corners
+    const ext = extrudeProfile(sampleProfile, {
+      depth_mm: 100,
+      direction: 'both',
+      lodLevel: 'mid',
+    });
+    const extEdges = ext.edgePositions!;
+    assert.ok(extEdges && extEdges.length >= 24);
+    let zEdgeCount = 0;
+    for (let i = 0; i < extEdges.length; i += 6) {
+      const y0 = extEdges[i + 1];
+      const z0 = extEdges[i + 2];
+      const y1 = extEdges[i + 4];
+      const z1 = extEdges[i + 5];
+      if (Math.abs(z1 - z0) > 10) {
+        zEdgeCount++;
+        assert.ok(Math.abs(y0 - y1) < 1e-4);
+        const insideValik = y0 > p2MinY + 0.05 && y0 < p2MaxY - 0.05;
+        const insideKabluchok = y0 > p3MinY + 0.05 && y0 < p3MaxY - 0.05;
+        assert.equal(
+          insideValik || insideKabluchok,
+          false,
+          `Extrude outline must not draw interior curve Z-edge at y=${y0}`
+        );
+      }
+    }
+    assert.ok(zEdgeCount >= 4, 'Extrude should have Z-edges at element boundaries');
+
+    // 3. Square: 4 diagonal corner ridges + horizontal boundary rings only outside curve interiors
+    const sq = squareProfile(sampleProfile, { closed: true, lodLevel: 'mid' });
+    const sqEdges = sq.edgePositions!;
+    assert.ok(sqEdges && sqEdges.length >= 24);
+    for (let i = 0; i < sqEdges.length; i += 6) {
+      const y0 = sqEdges[i + 1];
+      const y1 = sqEdges[i + 4];
+      if (Math.abs(y0 - y1) < 1e-4) {
+        const insideValik = y0 > p2MinY + 0.05 && y0 < p2MaxY - 0.05;
+        const insideKabluchok = y0 > p3MinY + 0.05 && y0 < p3MaxY - 0.05;
+        assert.equal(
+          insideValik || insideKabluchok,
+          false,
+          `Square outline must not draw horizontal curve-approximation ring at y=${y0}`
+        );
+      }
+    }
   });
 });

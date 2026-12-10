@@ -10,7 +10,8 @@ export type TessellateJobPayload =
   | Omit<Extract<WorkerTessellateRequest, { operator: 'sweep' }>, 'requestId'>
   | Omit<Extract<WorkerTessellateRequest, { operator: 'revolve' }>, 'requestId'>
   | Omit<Extract<WorkerTessellateRequest, { operator: 'loft' }>, 'requestId'>
-  | Omit<Extract<WorkerTessellateRequest, { operator: 'hybrid' }>, 'requestId'>;
+  | Omit<Extract<WorkerTessellateRequest, { operator: 'hybrid' }>, 'requestId'>
+  | Omit<Extract<WorkerTessellateRequest, { operator: 'square' }>, 'requestId'>;
 
 export interface TessellationJobOutcome {
   result: TessellationResult;
@@ -87,6 +88,7 @@ export class TessellationWorkerClient {
               positions: new Float32Array(msg.positionsBuffer),
               normals: new Float32Array(msg.normalsBuffer),
               indices: new Uint32Array(msg.indicesBuffer),
+              edgePositions: new Float32Array(msg.edgePositionsBuffer),
               meta: msg.meta,
             },
             durationMs: msg.durationMs,

@@ -22,7 +22,7 @@ export interface ElementTriangleRange {
 }
 
 export interface TessellationMeta {
-  operator: 'extrude' | 'sweep' | 'revolve' | 'loft' | 'hybrid';
+  operator: 'extrude' | 'sweep' | 'revolve' | 'loft' | 'hybrid' | 'square';
   triangleCount: number;
   vertexCount: number;
   lodLevel: LodLevel;
@@ -42,6 +42,7 @@ export interface TessellationResult {
   positions: Float32Array;
   normals: Float32Array;
   indices: Uint32Array;
+  edgePositions?: Float32Array;
   meta: TessellationMeta;
 }
 
@@ -87,7 +88,7 @@ export interface LoftParams extends TessellationOptions {
   span_mm?: number;
 }
 
-export type HybridElementMode = 'revolve' | 'sweep';
+export type HybridElementMode = 'revolve' | 'sweep' | 'square';
 
 export interface HybridParams extends TessellationOptions {
   defaultMode?: HybridElementMode;
@@ -102,6 +103,15 @@ export interface HybridParams extends TessellationOptions {
     path: SweepPathSpec;
     orient?: 'tangent' | 'fixed';
   };
+  square?: {
+    axisOrigin?: Vec3;
+    closed?: boolean;
+  };
+}
+
+export interface SquareParams extends TessellationOptions {
+  axisOrigin?: Vec3;
+  closed?: boolean;
 }
 
 interface SampledPolylineVertex {
@@ -551,10 +561,164 @@ export function triangulatePolygon2D(rawPoly: Point2D[]): {
   return { points: pts, triangles, wasReversed };
 }
 
+interface SegmentCreaseEntry {
+  seg: ProfileSegment2D;
+  pts: Point2D[];
+  isCrease: boolean[];
+  startT: { x: number; y: number };
+  endT: { x: number; y: number };
+}
+
+function unitTangent2D(a: Point2D, b: Point2D): { x: number; y: number } {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const l = Math.hypot(dx, dy);
+  if (l < 1e-8) return { x: 0, y: 0 };
+  return { x: dx / l, y: dy / l };
+}
+
+function analyticalSegmentEndTangents(
+  seg: ProfileSegment2D,
+  pts: Point2D[]
+): { startT: { x: number; y: number }; endT: { x: number; y: number } } {
+  if (seg.center && (seg.radius !== undefined || (seg.rx && seg.ry))) {
+    const cx = seg.center.x;
+    const cy = seg.center.y;
+    const rx = seg.rx ?? seg.radius ?? 0;
+    const ry = seg.ry ?? seg.radius ?? 0;
+    const a1 = seg.startAngleDeg ?? 0;
+    const a2 = seg.endAngleDeg ?? 90;
+    const spanDeg = ((a2 - a1 + 360) % 360) || 360;
+    const degToRad = Math.PI / 180;
+    const pStartA = {
+      x: cx + rx * Math.cos(a1 * degToRad),
+      y: cy + ry * Math.sin(a1 * degToRad),
+    };
+    const pStartB = {
+      x: cx + rx * Math.cos((a1 + spanDeg) * degToRad),
+      y: cy + ry * Math.sin((a1 + spanDeg) * degToRad),
+    };
+    const forward =
+      Math.hypot(pStartA.x - seg.start.x, pStartA.y - seg.start.y) <=
+      Math.hypot(pStartB.x - seg.start.x, pStartB.y - seg.start.y);
+    const dirSign = forward ? 1 : -1;
+    const thetaStart = (forward ? a1 : a1 + spanDeg) * degToRad;
+    const thetaEnd = (forward ? a1 + spanDeg : a1) * degToRad;
+    const normVec = (vx: number, vy: number) => {
+      const l = Math.hypot(vx, vy);
+      return l > 1e-8 ? { x: vx / l, y: vy / l } : { x: 0, y: 0 };
+    };
+    return {
+      startT: normVec(
+        -rx * Math.sin(thetaStart) * dirSign,
+        ry * Math.cos(thetaStart) * dirSign
+      ),
+      endT: normVec(
+        -rx * Math.sin(thetaEnd) * dirSign,
+        ry * Math.cos(thetaEnd) * dirSign
+      ),
+    };
+  }
+
+  if (seg.kind === 'spline' && seg.controlPoints) {
+    const [p0, p1, p2, p3] = seg.controlPoints;
+    const startT = unitTangent2D(p0, p1);
+    const endT = unitTangent2D(p2, p3);
+    if ((startT.x !== 0 || startT.y !== 0) && (endT.x !== 0 || endT.y !== 0)) {
+      return { startT, endT };
+    }
+  }
+
+  let startT = { x: 0, y: 0 };
+  for (let p = 1; p < pts.length; p++) {
+    const t = unitTangent2D(pts[0], pts[p]);
+    if (t.x !== 0 || t.y !== 0) {
+      startT = t;
+      break;
+    }
+  }
+  let endT = { x: 0, y: 0 };
+  for (let p = pts.length - 2; p >= 0; p--) {
+    const t = unitTangent2D(pts[p], pts[pts.length - 1]);
+    if (t.x !== 0 || t.y !== 0) {
+      endT = t;
+      break;
+    }
+  }
+  return { startT, endT };
+}
+
+function buildSegmentCreaseTable(
+  segs: ProfileSegment2D[],
+  yOffset: number,
+  pxPerMm: number,
+  lod: LodConfig,
+  isClosedLoop: boolean
+): SegmentCreaseEntry[] {
+  const entries: SegmentCreaseEntry[] = [];
+  for (const seg of segs) {
+    const pts = sampleSegmentAdaptive(seg, yOffset, pxPerMm, lod).points;
+    const isCrease = new Array<boolean>(pts.length).fill(false);
+
+    // Interior vertices: curve approximations never get outlined; polylines only on sharp turns (>10 deg)
+    if (seg.kind === 'line' && pts.length > 2) {
+      for (let p = 1; p < pts.length - 1; p++) {
+        const tPrev = unitTangent2D(pts[p - 1], pts[p]);
+        const tNext = unitTangent2D(pts[p], pts[p + 1]);
+        const dot = tPrev.x * tNext.x + tPrev.y * tNext.y;
+        if ((tPrev.x !== 0 || tPrev.y !== 0) && (tNext.x !== 0 || tNext.y !== 0) && dot < 0.985) {
+          isCrease[p] = true;
+        }
+      }
+    }
+
+    const { startT, endT } = analyticalSegmentEndTangents(seg, pts);
+    entries.push({ seg, pts, isCrease, startT, endT });
+  }
+
+  const n = entries.length;
+  for (let i = 0; i < n; i++) {
+    const curr = entries[i];
+    if (curr.pts.length === 0) continue;
+
+    if (i === 0 && !isClosedLoop) {
+      curr.isCrease[0] = true;
+    }
+    if (i === n - 1 && !isClosedLoop) {
+      curr.isCrease[curr.pts.length - 1] = true;
+    }
+
+    if (isClosedLoop || i > 0) {
+      const prev = entries[(i - 1 + n) % n];
+      if (prev.pts.length === 0) continue;
+      const isDifferentElement = prev.seg.elementId !== curr.seg.elementId;
+      const bothCurves =
+        prev.seg.kind !== 'line' && curr.seg.kind !== 'line';
+      const dot =
+        prev.endT.x * curr.startT.x + prev.endT.y * curr.startT.y;
+
+      const isSharp = isDifferentElement
+        ? true
+        : bothCurves
+          ? dot < 0.985
+          : dot < 0.996;
+
+      if (isSharp) {
+        curr.isCrease[0] = true;
+        prev.isCrease[prev.pts.length - 1] = true;
+      }
+    }
+  }
+
+  return entries;
+}
+
 class MeshAccumulator {
   public positions: number[] = [];
   public normals: number[] = [];
   public indices: number[] = [];
+  public edgePositions: number[] = [];
+  private edgeKeys = new Set<string>();
   private rangeMap = new Map<
     string,
     { elementName: string; triangles: number[] }
@@ -576,6 +740,19 @@ class MeshAccumulator {
     if (pos.y > this.max.y) this.max.y = pos.y;
     if (pos.z > this.max.z) this.max.z = pos.z;
     return idx;
+  }
+
+  public addEdge(a: Vec3, b: Vec3): void {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dz = b.z - a.z;
+    if (dx * dx + dy * dy + dz * dz < 1e-8) return;
+    const ka = `${Math.round(a.x * 100)},${Math.round(a.y * 100)},${Math.round(a.z * 100)}`;
+    const kb = `${Math.round(b.x * 100)},${Math.round(b.y * 100)},${Math.round(b.z * 100)}`;
+    const key = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+    if (this.edgeKeys.has(key)) return;
+    this.edgeKeys.add(key);
+    this.edgePositions.push(a.x, a.y, a.z, b.x, b.y, b.z);
   }
 
   public addTriangle(
@@ -644,6 +821,7 @@ class MeshAccumulator {
       positions: new Float32Array(this.positions),
       normals: new Float32Array(this.normals),
       indices: new Uint32Array(finalIndices),
+      edgePositions: new Float32Array(this.edgePositions),
       meta: {
         ...metaBase,
         triangleCount: Math.floor(finalIndices.length / 3),
@@ -715,6 +893,7 @@ function buildEmptyResult(
     positions: new Float32Array(0),
     normals: new Float32Array(0),
     indices: new Uint32Array(0),
+    edgePositions: new Float32Array(0),
     meta: {
       operator,
       triangleCount: 0,
@@ -767,9 +946,17 @@ export function extrudeProfile(
   // Determine outward normal orientation: if loopArea > 0 (CCW), outward is right of (dx, dy) = (dy, -dx)
   const normalSign = loopArea >= 0 ? 1 : -1;
 
-  const pushSideSeg = (seg: ProfileSegment2D) => {
-    const segSample = sampleSegmentAdaptive(seg, yOffset, pxPerMm, lod);
-    const pts = segSample.points;
+  const allSegs = [...profile.segments, ...profile.closingSegments];
+  const creaseTable = buildSegmentCreaseTable(
+    allSegs,
+    yOffset,
+    pxPerMm,
+    lod,
+    isClosed
+  );
+
+  for (const entry of creaseTable) {
+    const { seg, pts, isCrease } = entry;
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];
       const b = pts[i + 1];
@@ -805,14 +992,18 @@ export function extrudeProfile(
           mesh.addQuad(b00, b10, b11, b01, seg.elementId, seg.elementName);
         }
       }
-    }
-  };
 
-  for (const seg of profile.segments) {
-    pushSideSeg(seg);
-  }
-  for (const seg of profile.closingSegments) {
-    pushSideSeg(seg);
+      // Front & back cap perimeter contours (sharp 90 deg corner between cap and wall)
+      mesh.addEdge(v3(a.x, a.y, zMax), v3(b.x, b.y, zMax));
+      mesh.addEdge(v3(a.x, a.y, zMin), v3(b.x, b.y, zMin));
+    }
+
+    // Longitudinal Z-edges only on element boundaries and sharp corners (skip curve approximations)
+    for (let p = 0; p < pts.length; p++) {
+      if (isCrease[p]) {
+        mesh.addEdge(v3(pts[p].x, pts[p].y, zMin), v3(pts[p].x, pts[p].y, zMax));
+      }
+    }
   }
 
   // Front & back triangulated caps
@@ -1030,9 +1221,24 @@ export function sweepProfile(
       z: frame.right.z * nx + frame.up.z * ny,
     });
 
-  const sweepSeg = (seg: ProfileSegment2D) => {
-    const segSample = sampleSegmentAdaptive(seg, yOffset, pxPerMm, lod);
-    const pts = segSample.points;
+  const allSegs = [...profile.segments, ...profile.closingSegments];
+  const creaseTable = buildSegmentCreaseTable(
+    allSegs,
+    yOffset,
+    pxPerMm,
+    lod,
+    isClosed
+  );
+  const frameIsCrease = frames.map((_, fIdx) => {
+    if (fIdx === 0 || fIdx === frames.length - 1) return true;
+    if (params.path.kind === 'arc') return false;
+    const tPrev = v3Norm(v3Sub(pathPts[fIdx], pathPts[fIdx - 1]));
+    const tNext = v3Norm(v3Sub(pathPts[fIdx + 1], pathPts[fIdx]));
+    return v3Dot(tPrev, tNext) < 0.978;
+  });
+
+  for (const entry of creaseTable) {
+    const { seg, pts, isCrease } = entry;
     for (let p = 0; p < pts.length - 1; p++) {
       const a = pts[p];
       const b = pts[p + 1];
@@ -1073,10 +1279,29 @@ export function sweepProfile(
         }
       }
     }
-  };
 
-  for (const seg of profile.segments) sweepSeg(seg);
-  for (const seg of profile.closingSegments) sweepSeg(seg);
+    // Cross-section contours only at cap frames or sharp path corners (skip arc curve steps)
+    for (let f = 0; f < frames.length; f++) {
+      if (!frameIsCrease[f]) continue;
+      for (let p = 0; p < pts.length - 1; p++) {
+        mesh.addEdge(
+          mapPoint(frames[f], pts[p].x, pts[p].y),
+          mapPoint(frames[f], pts[p + 1].x, pts[p + 1].y)
+        );
+      }
+    }
+
+    // Longitudinal rail edges only at element boundaries and sharp profile corners
+    for (let p = 0; p < pts.length; p++) {
+      if (!isCrease[p]) continue;
+      for (let f = 0; f < frames.length - 1; f++) {
+        mesh.addEdge(
+          mapPoint(frames[f], pts[p].x, pts[p].y),
+          mapPoint(frames[f + 1], pts[p].x, pts[p].y)
+        );
+      }
+    }
+  }
 
   if (isClosed) {
     const tri = triangulatePolygon2D(sampled.closedLoop);
@@ -1178,9 +1403,54 @@ export function revolveProfile(
   const normalSign = loopArea >= 0 ? 1 : -1;
 
   // Build revolved side walls for each segment; reuse seam ring when isFullCircle && closed
-  const revolveSeg = (seg: ProfileSegment2D) => {
-    const segSample = sampleSegmentAdaptive(seg, yOffset, pxPerMm, lod);
-    const pts = segSample.points;
+  const allRevolveSegs: ProfileSegment2D[] = [...profile.segments];
+  if (profile.closingSegments.length > 0) {
+    allRevolveSegs.push(...profile.closingSegments);
+  } else if (isFullCircle && closed && profile.segments.length > 0) {
+    const first = profile.segments[0];
+    const last = profile.segments[profile.segments.length - 1];
+    const endPt = { x: last.end.x, y: last.end.y };
+    const startPt = { x: first.start.x, y: first.start.y };
+    const axisBottom = { x: axisOrigin.x, y: endPt.y };
+    const axisTop = { x: axisOrigin.x, y: startPt.y };
+    allRevolveSegs.push(
+      {
+        kind: 'line',
+        isApprox: false,
+        start: endPt,
+        end: axisBottom,
+        elementId: '__closing__',
+        elementName: 'Нижний торец',
+      },
+      {
+        kind: 'line',
+        isApprox: false,
+        start: axisBottom,
+        end: axisTop,
+        elementId: '__closing__',
+        elementName: 'Ось вращения',
+      },
+      {
+        kind: 'line',
+        isApprox: false,
+        start: axisTop,
+        end: startPt,
+        elementId: '__closing__',
+        elementName: 'Верхний торец',
+      }
+    );
+  }
+
+  const creaseTable = buildSegmentCreaseTable(
+    allRevolveSegs,
+    yOffset,
+    pxPerMm,
+    lod,
+    isClosedPoly
+  );
+
+  for (const entry of creaseTable) {
+    const { seg, pts, isCrease } = entry;
 
     for (let p = 0; p < pts.length - 1; p++) {
       const a = pts[p];
@@ -1276,50 +1546,36 @@ export function revolveProfile(
           }
         }
       }
-    }
-  };
 
-  for (const seg of profile.segments) revolveSeg(seg);
-
-  if (profile.closingSegments.length > 0) {
-    for (const seg of profile.closingSegments) {
-      revolveSeg(seg);
+      // If angleDeg < 360, outline the cut cross-section contours at phi = 0 and phi = endPhi
+      if (!isFullCircle) {
+        const startA = v3(a.x, a.y, 0);
+        const startB = v3(b.x, b.y, 0);
+        mesh.addEdge(startA, startB);
+        const endPhi = signAngle * totalRad;
+        mesh.addEdge(
+          rotatePointAroundAxis(startA, axisOrigin, axisDir, endPhi),
+          rotatePointAroundAxis(startB, axisOrigin, axisDir, endPhi)
+        );
+      }
     }
-  } else if (isFullCircle && closed && profile.segments.length > 0) {
-    const first = profile.segments[0];
-    const last = profile.segments[profile.segments.length - 1];
-    const endPt = { x: last.end.x, y: last.end.y };
-    const startPt = { x: first.start.x, y: first.start.y };
-    const axisBottom = { x: axisOrigin.x, y: endPt.y };
-    const axisTop = { x: axisOrigin.x, y: startPt.y };
-    const closing: ProfileSegment2D[] = [
-      {
-        kind: 'line',
-        isApprox: false,
-        start: endPt,
-        end: axisBottom,
-        elementId: '__closing__',
-        elementName: 'Нижний торец',
-      },
-      {
-        kind: 'line',
-        isApprox: false,
-        start: axisBottom,
-        end: axisTop,
-        elementId: '__closing__',
-        elementName: 'Ось вращения',
-      },
-      {
-        kind: 'line',
-        isApprox: false,
-        start: axisTop,
-        end: startPt,
-        elementId: '__closing__',
-        elementName: 'Верхний торец',
-      },
-    ];
-    for (const seg of closing) {
-      revolveSeg(seg);
+
+    // Emit horizontal revolution rings ONLY at element boundaries & sharp profile corners (never curve sample rings or radial meridians)
+    for (let p = 0; p < pts.length; p++) {
+      if (!isCrease[p]) continue;
+      const pt = pts[p];
+      const dist = v3Len(
+        v3Cross(v3Sub(v3(pt.x, pt.y, 0), axisOrigin), axisDir)
+      );
+      if (dist < 1e-4) continue;
+      for (let r = 0; r < radialSteps; r++) {
+        const phi0 = signAngle * ((r / radialSteps) * totalRad);
+        const phi1 = signAngle * (((r + 1) / radialSteps) * totalRad);
+        mesh.addEdge(
+          rotatePointAroundAxis(v3(pt.x, pt.y, 0), axisOrigin, axisDir, phi0),
+          rotatePointAroundAxis(v3(pt.x, pt.y, 0), axisOrigin, axisDir, phi1)
+        );
+      }
     }
   }
 
@@ -1546,9 +1802,26 @@ export function loftProfiles(
   );
   const normalSign = (area2D >= 0 ? 1 : -1) * (axis === 'y' ? -1 : 1);
 
+  // Detect sharp corners in base ring so smooth curve-approximation rails aren't outlined
+  const baseRing3D = interpolatedRings[0];
+  const isSharpLoftCorner = new Array<boolean>(targetRingCount).fill(false);
+  if (baseRing3D && targetRingCount >= 3) {
+    for (let i = 0; i < targetRingCount; i++) {
+      const prevI = (i - 1 + targetRingCount) % targetRingCount;
+      const nextI = (i + 1) % targetRingCount;
+      const tPrev = v3Norm(v3Sub(baseRing3D[i], baseRing3D[prevI]), v3(0, 0, 0));
+      const tNext = v3Norm(v3Sub(baseRing3D[nextI], baseRing3D[i]), v3(0, 0, 0));
+      if (v3Dot(tPrev, tNext) < 0.978) {
+        isSharpLoftCorner[i] = true;
+      }
+    }
+  }
+
   for (let s = 0; s < spanLoopCount; s++) {
     const rA = interpolatedRings[s];
     const rB = interpolatedRings[(s + 1) % ringCount];
+    const emitStationRing =
+      (!closed && s === 0) || (!smooth && s > 0 && s < ringCount - 1);
     for (let i = 0; i < targetRingCount; i++) {
       const nextI = (i + 1) % targetRingCount;
       const p00 = rA[i];
@@ -1573,6 +1846,20 @@ export function loftProfiles(
       } else {
         mesh.addQuad(v00, v01, v11, v10, metaPt.elementId, metaPt.elementName);
       }
+
+      if (emitStationRing) {
+        mesh.addEdge(p00, p10);
+      }
+      if (isSharpLoftCorner[i]) {
+        mesh.addEdge(p00, p01);
+      }
+    }
+  }
+
+  if (!closed && ringCount >= 2) {
+    const endRing = interpolatedRings[ringCount - 1];
+    for (let i = 0; i < targetRingCount; i++) {
+      mesh.addEdge(endRing[i], endRing[(i + 1) % targetRingCount]);
     }
   }
 
@@ -1789,11 +2076,25 @@ export function mergeTessellationResults(
     finalIndices[cursor++] = ungrouped[i];
   }
 
+  let totalEdgeFloats = 0;
+  for (const part of parts) {
+    totalEdgeFloats += part.edgePositions?.length ?? 0;
+  }
+  const edgePositions = new Float32Array(totalEdgeFloats);
+  let edgeOffset = 0;
+  for (const part of parts) {
+    if (part.edgePositions && part.edgePositions.length > 0) {
+      edgePositions.set(part.edgePositions, edgeOffset);
+      edgeOffset += part.edgePositions.length;
+    }
+  }
+
   const hasBounds = Number.isFinite(min.x);
   return {
     positions,
     normals,
     indices: finalIndices.subarray(0, cursor),
+    edgePositions,
     meta: {
       operator: metaOverride.operator,
       triangleCount: Math.floor(cursor / 3),
@@ -1902,6 +2203,22 @@ export function hybridRevolveSweepProfile(
           axisDirection: params.revolve.axisDirection ?? { x: 0, y: 1, z: 0 },
         })
       );
+    } else if (block.mode === 'square') {
+      const squareAxisX = params.square?.axisOrigin?.x ?? 0;
+      const squareClosed = params.square?.closed ?? true;
+      const sub = buildSubProfileForBlock(
+        profile,
+        block.segments,
+        squareAxisX,
+        squareClosed
+      );
+      generatedParts.push(
+        squareProfile(sub, {
+          ...commonSubOpts,
+          axisOrigin: { x: squareAxisX, y: 0, z: 0 },
+          closed: squareClosed,
+        })
+      );
     } else {
       const sub = buildSubProfileForBlock(
         profile,
@@ -1931,6 +2248,201 @@ export function hybridRevolveSweepProfile(
     lodLevel: lod.level,
     effectiveTargetSegmentPx: lod.targetSegmentPx,
     lodDowngraded: downgraded,
+    hasApproxSplines: profile.hasApproxSplines,
+    warnings,
+  });
+}
+
+/**
+ * Builds a 3D solid whose horizontal cross-section at every elevation Y is a square
+ * centered at the vertical zero axis (axisX = axisOrigin.x ?? 0, z = 0) with half-side r = x - axisX.
+ */
+export function squareProfile(
+  profile: Profile2D,
+  params: SquareParams = {}
+): TessellationResult {
+  const pxPerMm = params.pxPerMm ?? 4;
+  const closed = params.closed ?? true;
+  const axisX = params.axisOrigin?.x ?? 0;
+
+  const { lod, downgraded } = buildAdaptiveLodWithBudget(params, (candidate) => {
+    const s = buildSampledProfile(profile, pxPerMm, candidate, closed);
+    return s.vertices.length * 8;
+  });
+
+  const warnings = profile.validation.warnings.map((w) => w.message);
+  if (!profile.validation.isValid) {
+    return buildEmptyResult('square', profile, lod, [
+      ...profile.validation.errors.map((e) => e.message),
+      ...warnings,
+    ]);
+  }
+
+  const sampled = buildSampledProfile(profile, pxPerMm, lod, closed);
+  const mesh = new MeshAccumulator();
+  const yOffset = profile.bounds.minY;
+
+  const isClosedPoly = (profile.closed || closed) && sampled.closedLoop.length >= 3;
+  const loopArea = isClosedPoly ? signedArea2D(sampled.closedLoop) : -1;
+  const normalSign = loopArea >= 0 ? 1 : -1;
+
+  // Four sides around +Y matching negative 90-deg steps: +X, +Z, -X, -Z
+  const squareCornersAt = (
+    x: number,
+    y: number,
+    sideIdx: 0 | 1 | 2 | 3
+  ): [Vec3, Vec3] => {
+    const r = x - axisX;
+    switch (sideIdx) {
+      case 0: // +X face: Z goes -r -> +r
+        return [v3(axisX + r, y, -r), v3(axisX + r, y, r)];
+      case 1: // +Z face: X goes +r -> -r
+        return [v3(axisX + r, y, r), v3(axisX - r, y, r)];
+      case 2: // -X face: Z goes +r -> -r
+        return [v3(axisX - r, y, r), v3(axisX - r, y, -r)];
+      case 3: // -Z face: X goes -r -> +r
+        return [v3(axisX - r, y, -r), v3(axisX + r, y, -r)];
+    }
+  };
+
+  const sideNormal = (nx0: number, ny0: number, sideIdx: 0 | 1 | 2 | 3): Vec3 => {
+    switch (sideIdx) {
+      case 0:
+        return v3(nx0, ny0, 0);
+      case 1:
+        return v3(0, ny0, nx0);
+      case 2:
+        return v3(-nx0, ny0, 0);
+      case 3:
+        return v3(0, ny0, -nx0);
+    }
+  };
+
+  const allSquareSegs: ProfileSegment2D[] = [...profile.segments];
+  if (profile.closingSegments.length > 0) {
+    allSquareSegs.push(...profile.closingSegments);
+  } else if (closed && profile.segments.length > 0) {
+    const first = profile.segments[0];
+    const last = profile.segments[profile.segments.length - 1];
+    const endPt = { x: last.end.x, y: last.end.y };
+    const startPt = { x: first.start.x, y: first.start.y };
+    const axisBottom = { x: axisX, y: endPt.y };
+    const axisTop = { x: axisX, y: startPt.y };
+    allSquareSegs.push(
+      {
+        kind: 'line',
+        isApprox: false,
+        start: endPt,
+        end: axisBottom,
+        elementId: '__closing__',
+        elementName: 'Нижний торец',
+      },
+      {
+        kind: 'line',
+        isApprox: false,
+        start: axisBottom,
+        end: axisTop,
+        elementId: '__closing__',
+        elementName: 'Ось квадрата',
+      },
+      {
+        kind: 'line',
+        isApprox: false,
+        start: axisTop,
+        end: startPt,
+        elementId: '__closing__',
+        elementName: 'Верхний торец',
+      }
+    );
+  }
+
+  const creaseTable = buildSegmentCreaseTable(
+    allSquareSegs,
+    yOffset,
+    pxPerMm,
+    lod,
+    isClosedPoly
+  );
+
+  for (const entry of creaseTable) {
+    const { seg, pts, isCrease } = entry;
+
+    for (let p = 0; p < pts.length - 1; p++) {
+      const a = pts[p];
+      const b = pts[p + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-6) continue;
+
+      const nx0 = (normalSign * dy) / len;
+      const ny0 = (-normalSign * dx) / len;
+
+      const rA = Math.abs(a.x - axisX);
+      const rB = Math.abs(b.x - axisX);
+      const aOnAxis = rA < 1e-4;
+      const bOnAxis = rB < 1e-4;
+      if (aOnAxis && bOnAxis) continue;
+
+      for (const sideIdx of [0, 1, 2, 3] as const) {
+        const n = sideNormal(nx0, ny0, sideIdx);
+        const [pA0, pA1] = squareCornersAt(a.x, a.y, sideIdx);
+        const [pB0, pB1] = squareCornersAt(b.x, b.y, sideIdx);
+
+        if (aOnAxis) {
+          const poleA = mesh.addVertex(v3(axisX, a.y, 0), n);
+          const vB0 = mesh.addVertex(pB0, n);
+          const vB1 = mesh.addVertex(pB1, n);
+          if (normalSign >= 0) {
+            mesh.addTriangle(poleA, vB0, vB1, seg.elementId, seg.elementName);
+          } else {
+            mesh.addTriangle(poleA, vB1, vB0, seg.elementId, seg.elementName);
+          }
+          mesh.addEdge(v3(axisX, a.y, 0), pB0);
+        } else if (bOnAxis) {
+          const poleB = mesh.addVertex(v3(axisX, b.y, 0), n);
+          const vA0 = mesh.addVertex(pA0, n);
+          const vA1 = mesh.addVertex(pA1, n);
+          if (normalSign >= 0) {
+            mesh.addTriangle(vA0, poleB, vA1, seg.elementId, seg.elementName);
+          } else {
+            mesh.addTriangle(vA0, vA1, poleB, seg.elementId, seg.elementName);
+          }
+          mesh.addEdge(pA0, v3(axisX, b.y, 0));
+        } else {
+          const vA0 = mesh.addVertex(pA0, n);
+          const vA1 = mesh.addVertex(pA1, n);
+          const vB1 = mesh.addVertex(pB1, n);
+          const vB0 = mesh.addVertex(pB0, n);
+          if (normalSign >= 0) {
+            mesh.addQuad(vA0, vB0, vB1, vA1, seg.elementId, seg.elementName);
+          } else {
+            mesh.addQuad(vA0, vA1, vB1, vB0, seg.elementId, seg.elementName);
+          }
+          // The 4 diagonal miter ridges are real 90-deg square corners
+          mesh.addEdge(pA0, pB0);
+        }
+      }
+    }
+
+    // Horizontal square boundary rings only at element boundaries & sharp profile corners (never curve sample rings)
+    for (let p = 0; p < pts.length; p++) {
+      if (!isCrease[p]) continue;
+      const pt = pts[p];
+      if (Math.abs(pt.x - axisX) < 1e-4) continue;
+      for (const sideIdx of [0, 1, 2, 3] as const) {
+        const [c0, c1] = squareCornersAt(pt.x, pt.y, sideIdx);
+        mesh.addEdge(c0, c1);
+      }
+    }
+  }
+
+  return mesh.finalize({
+    operator: 'square',
+    lodLevel: lod.level,
+    effectiveTargetSegmentPx: lod.targetSegmentPx,
+    lodDowngraded: downgraded,
+    maxChordErrorMm: sampled.maxChordErrorMm,
     hasApproxSplines: profile.hasApproxSplines,
     warnings,
   });

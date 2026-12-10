@@ -41,6 +41,7 @@ if (isWorkerContext) {
       const posCopy = new Float32Array(result.positions);
       const normCopy = new Float32Array(result.normals);
       const idxCopy = new Uint32Array(result.indices);
+      const edgeCopy = new Float32Array(result.edgePositions ?? []);
 
       const payload: WorkerTessellateSuccess = {
         requestId: req.requestId,
@@ -48,6 +49,7 @@ if (isWorkerContext) {
         positionsBuffer: posCopy.buffer,
         normalsBuffer: normCopy.buffer,
         indicesBuffer: idxCopy.buffer,
+        edgePositionsBuffer: edgeCopy.buffer,
         meta: result.meta,
         durationMs: Math.max(0, t1 - t0),
       };
@@ -56,6 +58,7 @@ if (isWorkerContext) {
         posCopy.buffer,
         normCopy.buffer,
         idxCopy.buffer,
+        edgeCopy.buffer,
       ]);
     } catch (err) {
       const message =

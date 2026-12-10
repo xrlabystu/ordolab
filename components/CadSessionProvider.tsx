@@ -22,7 +22,13 @@ import type { DrawingAnchorRef } from '@/lib/anchor-point';
 export type UnitMode = 'parts' | 'mm';
 export type ViewportTheme = 'light' | 'dark';
 
-export type ThreeDOperator = 'extrude' | 'sweep' | 'revolve' | 'loft' | 'hybrid';
+export type ThreeDOperator =
+  | 'extrude'
+  | 'sweep'
+  | 'revolve'
+  | 'loft'
+  | 'hybrid'
+  | 'square';
 export type LightingMode = 'draft' | 'analysis' | 'realistic' | 'pathtraced';
 export type LightPreset = 'daylight' | 'studio' | 'antique' | 'shadow_study';
 
@@ -37,6 +43,7 @@ export interface ThreeDSessionState {
   selectedAssemblyId: string | null;
   displayUnit: 'parts' | 'modules' | 'mm';
   showSourceProfile: boolean;
+  showOutline: boolean;
   extrude: {
     depthMm: number;
     direction: 'positive' | 'negative' | 'both';
@@ -62,8 +69,8 @@ export interface ThreeDSessionState {
     extraProfileKeys: string[];
   };
   hybrid: {
-    defaultMode: 'revolve' | 'sweep';
-    elementModes: Record<string, 'revolve' | 'sweep'>;
+    defaultMode: 'revolve' | 'sweep' | 'square';
+    elementModes: Record<string, 'revolve' | 'sweep' | 'square'>;
     revolveAngleDeg: number;
     revolveClosed: boolean;
     revolveAxisOffsetMm: number;
@@ -74,6 +81,9 @@ export interface ThreeDSessionState {
     sweepAngleDeg: number;
     sweepOrient: 'tangent' | 'fixed';
     sweepCustomPoints: Array<{ x: number; y: number; z: number }>;
+  };
+  square: {
+    closed: boolean;
   };
   lightingMode: LightingMode;
   lightPreset: LightPreset;
@@ -105,6 +115,7 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
   selectedAssemblyId: null,
   displayUnit: 'parts',
   showSourceProfile: true,
+  showOutline: false,
   extrude: {
     depthMm: 220,
     direction: 'both',
@@ -151,6 +162,9 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
       { x: 0, y: 0, z: 120 },
       { x: 160, y: 0, z: 120 },
     ],
+  },
+  square: {
+    closed: true,
   },
   lightingMode: 'realistic',
   lightPreset: 'daylight',

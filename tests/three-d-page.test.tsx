@@ -63,7 +63,16 @@ describe('/3d ThreeDViewer smoke test', () => {
     assert.ok(view.getByRole('button', { name: 'Протяжка' }));
     assert.ok(view.getByRole('button', { name: 'Вращение' }));
     assert.ok(view.getByRole('button', { name: 'Лофт' }));
+    assert.ok(view.getByRole('button', { name: 'Квадрат' }));
     assert.ok(view.getByRole('button', { name: 'Вращение + путь' }));
+
+    // Outline visualization toggle button ("Обводка") in viewport toolbar
+    const outlineToggleBtn = view.getByRole('button', { name: 'Обводка' });
+    assert.equal(outlineToggleBtn.getAttribute('aria-pressed'), 'false');
+    fireEvent.click(outlineToggleBtn);
+    assert.equal(outlineToggleBtn.getAttribute('aria-pressed'), 'true');
+    fireEvent.click(outlineToggleBtn);
+    assert.equal(outlineToggleBtn.getAttribute('aria-pressed'), 'false');
 
     // Source 2D profile overlay toggle button in viewport toolbar
     const profileToggleBtn = view.getByRole('button', { name: 'Профиль' });
@@ -85,9 +94,31 @@ describe('/3d ThreeDViewer smoke test', () => {
     assert.ok(view.getByText('Выступ ΔX:'));
     assert.ok(view.getByText('Высота ΔY:'));
 
-    // Switch operator to Hybrid (Revolve + Horizontal Sweep) and verify controls
+    // Switch operator to Square (Квадрат) and verify panel content
+    fireEvent.click(view.getByRole('button', { name: 'Квадрат' }));
+    assert.ok(view.getByText('Макс. сторона квадрата:'));
+    assert.ok(view.getByText('Замкнуть торцы (многообразие)'));
+
+    // Switch operator to Hybrid (Revolve + Horizontal Sweep + Square) and verify controls
     fireEvent.click(view.getByRole('button', { name: 'Вращение + путь' }));
     assert.ok(view.getByText('Режим по частям профиля'));
+    assert.ok(view.getByRole('button', { name: 'Всё квадрат' }));
+    const hybridElList = view.getByRole('list', {
+      name: 'Элементы профиля для гибридного построения',
+    });
+    assert.ok(
+      Array.from(hybridElList.querySelectorAll('button')).some(
+        (b) => b.textContent?.trim() === 'Квадр.'
+      )
+    );
+    const updatedInfoRegion = view.getByRole('region', {
+      name: 'Информация о выбранном элементе профиля',
+    });
+    const infoCardSquareBtn = Array.from(
+      updatedInfoRegion.querySelectorAll('button')
+    ).find((b) => b.textContent?.trim() === 'Квадрат');
+    assert.ok(infoCardSquareBtn);
+    fireEvent.click(infoCardSquareBtn);
     assert.ok(
       view.getByText('Траектория в горизонтальной плоскости (XZ, Y=0)')
     );

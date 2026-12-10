@@ -21,6 +21,7 @@ import {
   Eye,
   EyeOff,
   Grid3x3,
+  Hexagon,
   Info,
   Layers,
   Lightbulb,
@@ -555,6 +556,21 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 },
                 orient: threeDState.hybrid.sweepOrient,
               },
+              square: {
+                axisOrigin: { x: 0, y: 0, z: 0 },
+                closed: true,
+              },
+            },
+          };
+          break;
+        case 'square':
+          payload = {
+            operator: 'square',
+            profile: activeProfile,
+            params: {
+              ...commonOpts,
+              axisOrigin: { x: 0, y: 0, z: 0 },
+              closed: threeDState.square.closed,
             },
           };
           break;
@@ -589,6 +605,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     threeDState.revolve,
     threeDState.loft,
     threeDState.hybrid,
+    threeDState.square,
     threeDState.mobileMode,
     threeDState.economyMode,
   ]);
@@ -605,6 +622,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   const modelGroupRef = useRef<THREE.Group | null>(null);
   const mainMeshRef = useRef<THREE.Mesh | null>(null);
   const highlightMeshRef = useRef<THREE.Mesh | null>(null);
+  const outlineGroupRef = useRef<THREE.Group | null>(null);
   const profileOverlayGroupRef = useRef<THREE.Group | null>(null);
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
   const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -783,6 +801,12 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     scene.add(modelGroup);
     modelGroupRef.current = modelGroup;
 
+    // Structural Outline Group (kept outside modelGroup so GLB/STL exports remain pure solid meshes)
+    const outlineGroup = new THREE.Group();
+    outlineGroup.name = 'StructuralOutlineGroup';
+    scene.add(outlineGroup);
+    outlineGroupRef.current = outlineGroup;
+
     // Interactive Source 2D Profile Overlay Group
     const profileOverlayGroup = new THREE.Group();
     profileOverlayGroup.name = 'SourceProfileOverlayGroup';
@@ -943,6 +967,19 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       groundGeo.dispose();
       groundMat.dispose();
       axes.dispose();
+      if (outlineGroupRef.current) {
+        while (outlineGroupRef.current.children.length > 0) {
+          const obj = outlineGroupRef.current.children[0] as THREE.LineSegments;
+          outlineGroupRef.current.remove(obj);
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => m.dispose());
+          } else {
+            obj.material?.dispose();
+          }
+        }
+        outlineGroupRef.current = null;
+      }
       if (profileOverlayGroupRef.current) {
         while (profileOverlayGroupRef.current.children.length > 0) {
           const obj = profileOverlayGroupRef.current.children[0] as
@@ -1206,12 +1243,20 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       threeDState.lightingMode === 'analysis' ? '#e2e8f0' : '#e7e0d2';
     const mat =
       threeDState.economyMode || threeDState.lightingMode === 'draft'
-        ? new THREE.MeshLambertMaterial({ color: baseColor })
+        ? new THREE.MeshLambertMaterial({
+            color: baseColor,
+            polygonOffset: threeDState.showOutline,
+            polygonOffsetFactor: threeDState.showOutline ? 1.5 : 0,
+            polygonOffsetUnits: threeDState.showOutline ? 1.5 : 0,
+          })
         : new THREE.MeshStandardMaterial({
             color: baseColor,
             roughness: threeDState.lightingMode === 'realistic' ? 0.62 : 0.78,
             metalness: threeDState.lightingMode === 'realistic' ? 0.04 : 0.0,
             envMapIntensity: threeDState.lightingMode === 'realistic' ? 0.85 : 0.25,
+            polygonOffset: threeDState.showOutline,
+            polygonOffsetFactor: threeDState.showOutline ? 1.5 : 0,
+            polygonOffsetUnits: threeDState.showOutline ? 1.5 : 0,
           });
 
     const mesh = new THREE.Mesh(geo, mat);
@@ -1236,7 +1281,13 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       hasAutoFramedRef.current = true;
       applyViewPreset('iso');
     }
-  }, [tessResult, threeDState.lightingMode, threeDState.economyMode, applyViewPreset]);
+  }, [
+    tessResult,
+    threeDState.lightingMode,
+    threeDState.economyMode,
+    threeDState.showOutline,
+    applyViewPreset,
+  ]);
 
   // Element selection highlight mesh overlay (supports multi-range matching elementId)
   useEffect(() => {
@@ -1282,14 +1333,57 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       emissiveIntensity: 0.45,
       roughness: 0.45,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
+      polygonOffsetFactor: threeDState.showOutline ? 0.75 : -1,
+      polygonOffsetUnits: threeDState.showOutline ? 0.75 : -1,
     });
     const hlMesh = new THREE.Mesh(hlGeo, hlMat);
     hlMesh.name = 'SelectedElementHighlight';
     group.add(hlMesh);
     highlightMeshRef.current = hlMesh;
-  }, [selectedElementId, tessResult]);
+  }, [selectedElementId, tessResult, threeDState.showOutline]);
+
+  // Architectural element edge outline overlay (skips curve-approximation edges)
+  useEffect(() => {
+    const outlineGroup = outlineGroupRef.current;
+    if (!outlineGroup) return;
+
+    while (outlineGroup.children.length > 0) {
+      const obj = outlineGroup.children[0] as THREE.LineSegments;
+      outlineGroup.remove(obj);
+      obj.geometry?.dispose();
+      if (Array.isArray(obj.material)) {
+        obj.material.forEach((m) => m.dispose());
+      } else {
+        obj.material?.dispose();
+      }
+    }
+
+    outlineGroup.visible = threeDState.showOutline;
+    if (
+      !threeDState.showOutline ||
+      !tessResult?.edgePositions ||
+      tessResult.edgePositions.length < 6
+    ) {
+      return;
+    }
+
+    const edgeGeo = new THREE.BufferGeometry();
+    edgeGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(tessResult.edgePositions, 3)
+    );
+    const edgeMat = new THREE.LineBasicMaterial({
+      color: '#111827',
+      depthTest: true,
+      depthWrite: false,
+      transparent: true,
+      opacity: isDarkUi ? 0.9 : 0.92,
+    });
+    const lines = new THREE.LineSegments(edgeGeo, edgeMat);
+    lines.name = 'StructuralOutlineLines';
+    lines.renderOrder = 4;
+    outlineGroup.add(lines);
+  }, [tessResult, threeDState.showOutline, isDarkUi]);
 
   // Interactive Source 2D Profile Overlay directly on the 3D model
   useEffect(() => {
@@ -1412,6 +1506,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         lineColor = '#f59e0b';
       } else if (hybridMode === 'sweep') {
         lineColor = '#10b981';
+      } else if (hybridMode === 'square') {
+        lineColor = isDarkUi ? '#c084fc' : '#9333ea';
       }
 
       const pts3d = pts2d.map((p) => mapPt2DTo3D(p.x, p.y));
@@ -1484,9 +1580,13 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         ? '#fbbf24'
         : hybridMode === 'sweep'
           ? '#10b981'
-          : isDarkUi
-            ? '#38bdf8'
-            : '#0284c7';
+          : hybridMode === 'square'
+            ? isDarkUi
+              ? '#c084fc'
+              : '#9333ea'
+            : isDarkUi
+              ? '#38bdf8'
+              : '#0284c7';
 
       const positionsToMark = isSelected ? [elInfo.start, elInfo.end] : [elInfo.start];
       for (const pt of positionsToMark) {
@@ -1874,6 +1974,9 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       } else if (lower === 'l') {
         ev.preventDefault();
         setThreeDState((prev) => ({ ...prev, operator: 'loft' }));
+      } else if (lower === 's') {
+        ev.preventDefault();
+        setThreeDState((prev) => ({ ...prev, operator: 'square' }));
       } else if (ev.code === 'Space' && threeDState.lightingMode === 'pathtraced') {
         ev.preventDefault();
         setPathTracePaused((p) => !p);
@@ -1938,6 +2041,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     { id: 'sweep', label: 'Протяжка' },
     { id: 'revolve', label: 'Вращение' },
     { id: 'loft', label: 'Лофт' },
+    { id: 'square', label: 'Квадрат' },
     { id: 'hybrid', label: 'Вращение + путь' },
   ];
 
@@ -2147,9 +2251,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     onClick={() =>
                       setThreeDState((prev) => ({ ...prev, operator: tab.id }))
                     }
-                    className={`${
-                      tab.id === 'hybrid' ? 'col-span-2 ' : ''
-                    }px-2.5 py-1.5 text-xs font-medium rounded border cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded border cursor-pointer transition-colors ${
                       active
                         ? 'bg-amber-600 text-white border-amber-600'
                         : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
@@ -2594,6 +2696,45 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               </div>
             )}
 
+            {threeDState.operator === 'square' && (
+              <div className="space-y-3 pt-1">
+                <p className="text-[11px] leading-relaxed text-slate-600 dark:text-neutral-400">
+                  Горизонтальное сечение на каждой высоте образует квадрат с
+                  центром на вертикальной нулевой оси (X=0, Z=0).
+                </p>
+                <div className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950">
+                  <span className="text-slate-600 dark:text-neutral-400">
+                    Макс. сторона квадрата:
+                  </span>
+                  <span className="font-mono font-medium">
+                    {formatMmInUnit(
+                      Math.max(
+                        Math.abs(activeProfile.bounds.maxX),
+                        Math.abs(activeProfile.bounds.minX)
+                      ) * 2,
+                      threeDState.displayUnit,
+                      activeProfile.partMm,
+                      activeProfile.moduleParts
+                    )}
+                  </span>
+                </div>
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={threeDState.square.closed}
+                    onChange={(e) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        square: { ...prev.square, closed: e.target.checked },
+                      }))
+                    }
+                    className="accent-amber-600"
+                  />
+                  <span>Замкнуть торцы (многообразие)</span>
+                </label>
+              </div>
+            )}
+
             {threeDState.operator === 'hybrid' && (
               <div className="space-y-3 pt-1">
                 {/* Per-element Revolve vs Horizontal Sweep selection */}
@@ -2606,83 +2747,103 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   </div>
 
                   {/* Quick split presets */}
-                  <div className="grid grid-cols-2 gap-1 text-[10px]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const midY =
-                          (activeProfile.bounds.minY + activeProfile.bounds.maxY) *
-                          0.5;
-                        const next: Record<string, HybridElementMode> = {};
-                        for (const el of profileElementsInfo) {
-                          const elCenterY = (el.minY + el.maxY) * 0.5;
-                          next[el.elementId] =
-                            elCenterY >= midY ? 'sweep' : 'revolve';
+                  <div className="space-y-1 text-[10px]">
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const midY =
+                            (activeProfile.bounds.minY + activeProfile.bounds.maxY) *
+                            0.5;
+                          const next: Record<string, HybridElementMode> = {};
+                          for (const el of profileElementsInfo) {
+                            const elCenterY = (el.minY + el.maxY) * 0.5;
+                            next[el.elementId] =
+                              elCenterY >= midY ? 'sweep' : 'revolve';
+                          }
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            hybrid: { ...prev.hybrid, elementModes: next },
+                          }));
+                        }}
+                        className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer text-left truncate"
+                        title="Верхнюю половину профиля — по траектории, нижнюю — вращением"
+                      >
+                        Верх → путь / Низ → вращ.
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const midY =
+                            (activeProfile.bounds.minY + activeProfile.bounds.maxY) *
+                            0.5;
+                          const next: Record<string, HybridElementMode> = {};
+                          for (const el of profileElementsInfo) {
+                            const elCenterY = (el.minY + el.maxY) * 0.5;
+                            next[el.elementId] =
+                              elCenterY >= midY ? 'revolve' : 'sweep';
+                          }
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            hybrid: { ...prev.hybrid, elementModes: next },
+                          }));
+                        }}
+                        className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer text-left truncate"
+                        title="Верхнюю половину профиля — вращением, нижнюю — по траектории"
+                      >
+                        Верх → вращ. / Низ → путь
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            hybrid: {
+                              ...prev.hybrid,
+                              defaultMode: 'revolve',
+                              elementModes: {},
+                            },
+                          }))
                         }
-                        setThreeDState((prev) => ({
-                          ...prev,
-                          hybrid: { ...prev.hybrid, elementModes: next },
-                        }));
-                      }}
-                      className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer text-left truncate"
-                      title="Верхнюю половину профиля — по траектории, нижнюю — вращением"
-                    >
-                      Верх → путь / Низ → вращ.
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const midY =
-                          (activeProfile.bounds.minY + activeProfile.bounds.maxY) *
-                          0.5;
-                        const next: Record<string, HybridElementMode> = {};
-                        for (const el of profileElementsInfo) {
-                          const elCenterY = (el.minY + el.maxY) * 0.5;
-                          next[el.elementId] =
-                            elCenterY >= midY ? 'revolve' : 'sweep';
+                        className="px-1.5 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer truncate"
+                      >
+                        Всё вращ.
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            hybrid: {
+                              ...prev.hybrid,
+                              defaultMode: 'sweep',
+                              elementModes: {},
+                            },
+                          }))
                         }
-                        setThreeDState((prev) => ({
-                          ...prev,
-                          hybrid: { ...prev.hybrid, elementModes: next },
-                        }));
-                      }}
-                      className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer text-left truncate"
-                      title="Верхнюю половину профиля — вращением, нижнюю — по траектории"
-                    >
-                      Верх → вращ. / Низ → путь
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setThreeDState((prev) => ({
-                          ...prev,
-                          hybrid: {
-                            ...prev.hybrid,
-                            defaultMode: 'revolve',
-                            elementModes: {},
-                          },
-                        }))
-                      }
-                      className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
-                    >
-                      Всё вращение
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setThreeDState((prev) => ({
-                          ...prev,
-                          hybrid: {
-                            ...prev.hybrid,
-                            defaultMode: 'sweep',
-                            elementModes: {},
-                          },
-                        }))
-                      }
-                      className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
-                    >
-                      Всё по пути
-                    </button>
+                        className="px-1.5 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer truncate"
+                      >
+                        Всё путь
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            hybrid: {
+                              ...prev.hybrid,
+                              defaultMode: 'square',
+                              elementModes: {},
+                            },
+                          }))
+                        }
+                        className="px-1.5 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer truncate"
+                      >
+                        Всё квадрат
+                      </button>
+                    </div>
                   </div>
 
                   {/* Scrollable element list */}
@@ -2781,6 +2942,29 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                               }`}
                             >
                               Путь
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Квадрат для ${label}`}
+                              onClick={() =>
+                                setThreeDState((prev) => ({
+                                  ...prev,
+                                  hybrid: {
+                                    ...prev.hybrid,
+                                    elementModes: {
+                                      ...prev.hybrid.elementModes,
+                                      [el.elementId]: 'square',
+                                    },
+                                  },
+                                }))
+                              }
+                              className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
+                                mode === 'square'
+                                  ? 'bg-violet-600 text-white font-semibold'
+                                  : 'bg-slate-200/70 dark:bg-neutral-800 text-slate-600 dark:text-neutral-400'
+                              }`}
+                            >
+                              Квадр.
                             </button>
                           </div>
                         </li>
@@ -3332,6 +3516,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       [
                         ['revolve', 'Вращение'],
                         ['sweep', 'По пути'],
+                        ['square', 'Квадрат'],
                       ] as const
                     ).map(([m, lbl]) => {
                       const currentMode =
@@ -3358,7 +3543,9 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                             currentMode === m
                               ? m === 'revolve'
                                 ? 'bg-sky-600 text-white font-semibold'
-                                : 'bg-emerald-600 text-white font-semibold'
+                                : m === 'sweep'
+                                  ? 'bg-emerald-600 text-white font-semibold'
+                                  : 'bg-violet-600 text-white font-semibold'
                               : 'bg-slate-100 dark:bg-neutral-800 text-slate-600 dark:text-neutral-400'
                           }`}
                         >
@@ -3445,6 +3632,25 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
           {/* Bottom-Right Viewport Helpers */}
           <div className="absolute bottom-3 right-3 flex items-center gap-1 p-1 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-xs">
+            <button
+              type="button"
+              aria-pressed={threeDState.showOutline}
+              onClick={() =>
+                setThreeDState((prev) => ({
+                  ...prev,
+                  showOutline: !prev.showOutline,
+                }))
+              }
+              title="Показать/скрыть обводку граней элементов (без линий аппроксимации кривых)"
+              className={`px-2 py-1 rounded inline-flex items-center gap-1 cursor-pointer ${
+                threeDState.showOutline
+                  ? 'bg-amber-600 text-white'
+                  : 'hover:bg-slate-100 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <Hexagon className="w-3.5 h-3.5" />
+              <span>Обводка</span>
+            </button>
             <button
               type="button"
               onClick={() =>
@@ -3948,6 +4154,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               Горячие клавиши: <kbd className="font-mono">1–4</kbd> камеры,{' '}
               <kbd className="font-mono">E</kbd> выдавливание,{' '}
               <kbd className="font-mono">L</kbd> лофт,{' '}
+              <kbd className="font-mono">S</kbd> квадрат,{' '}
               <kbd className="font-mono">F</kbd> экран.
             </div>
           </div>

@@ -593,3 +593,80 @@ export function formatMmInUnit(
   const parts = mm / safePart;
   return `${parts.toFixed(2)} P`;
 }
+
+export interface ProfileElementInfo {
+  elementId: string;
+  elementName: string;
+  segmentKinds: ProfileSegmentKind[];
+  start: Point2D;
+  end: Point2D;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  widthMm: number;
+  heightMm: number;
+  radiiMm: number[];
+}
+
+export function extractProfileElementsInfo(profile: Profile2D): ProfileElementInfo[] {
+  const byId = new Map<string, ProfileElementInfo>();
+  const ordered: ProfileElementInfo[] = [];
+
+  for (const seg of profile.segments) {
+    const pts = sampleSegmentForValidation(seg);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+
+    const rList: number[] = [];
+    if (seg.radius !== undefined && seg.radius > 0) rList.push(seg.radius);
+    if (seg.rx !== undefined && seg.rx > 0) rList.push(seg.rx);
+    if (seg.ry !== undefined && seg.ry > 0 && seg.ry !== seg.rx) rList.push(seg.ry);
+
+    let entry = byId.get(seg.elementId);
+    if (!entry) {
+      entry = {
+        elementId: seg.elementId,
+        elementName: seg.elementName,
+        segmentKinds: [seg.kind],
+        start: { ...seg.start },
+        end: { ...seg.end },
+        minX,
+        maxX,
+        minY,
+        maxY,
+        widthMm: Math.max(0, maxX - minX),
+        heightMm: Math.max(0, maxY - minY),
+        radiiMm: [...rList],
+      };
+      byId.set(seg.elementId, entry);
+      ordered.push(entry);
+    } else {
+      if (!entry.segmentKinds.includes(seg.kind)) {
+        entry.segmentKinds.push(seg.kind);
+      }
+      entry.end = { ...seg.end };
+      entry.minX = Math.min(entry.minX, minX);
+      entry.maxX = Math.max(entry.maxX, maxX);
+      entry.minY = Math.min(entry.minY, minY);
+      entry.maxY = Math.max(entry.maxY, maxY);
+      entry.widthMm = Math.max(0, entry.maxX - entry.minX);
+      entry.heightMm = Math.max(0, entry.maxY - entry.minY);
+      for (const r of rList) {
+        if (!entry.radiiMm.some((existing) => Math.abs(existing - r) < 1e-3)) {
+          entry.radiiMm.push(r);
+        }
+      }
+    }
+  }
+
+  return ordered;
+}

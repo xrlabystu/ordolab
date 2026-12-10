@@ -22,7 +22,7 @@ import type { DrawingAnchorRef } from '@/lib/anchor-point';
 export type UnitMode = 'parts' | 'mm';
 export type ViewportTheme = 'light' | 'dark';
 
-export type ThreeDOperator = 'extrude' | 'sweep' | 'revolve' | 'loft';
+export type ThreeDOperator = 'extrude' | 'sweep' | 'revolve' | 'loft' | 'hybrid';
 export type LightingMode = 'draft' | 'analysis' | 'realistic' | 'pathtraced';
 export type LightPreset = 'daylight' | 'studio' | 'antique' | 'shadow_study';
 
@@ -36,6 +36,7 @@ export interface ThreeDSessionState {
   operator: ThreeDOperator;
   selectedAssemblyId: string | null;
   displayUnit: 'parts' | 'modules' | 'mm';
+  showSourceProfile: boolean;
   extrude: {
     depthMm: number;
     direction: 'positive' | 'negative' | 'both';
@@ -59,6 +60,20 @@ export interface ThreeDSessionState {
     smooth: boolean;
     axis: 'z' | 'y';
     extraProfileKeys: string[];
+  };
+  hybrid: {
+    defaultMode: 'revolve' | 'sweep';
+    elementModes: Record<string, 'revolve' | 'sweep'>;
+    revolveAngleDeg: number;
+    revolveClosed: boolean;
+    revolveAxisOffsetMm: number;
+    sweepPathKind: 'line' | 'arc' | 'custom';
+    sweepLengthMm: number;
+    sweepCentered: boolean;
+    sweepRadiusMm: number;
+    sweepAngleDeg: number;
+    sweepOrient: 'tangent' | 'fixed';
+    sweepCustomPoints: Array<{ x: number; y: number; z: number }>;
   };
   lightingMode: LightingMode;
   lightPreset: LightPreset;
@@ -89,6 +104,7 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
   operator: 'extrude',
   selectedAssemblyId: null,
   displayUnit: 'parts',
+  showSourceProfile: true,
   extrude: {
     depthMm: 220,
     direction: 'both',
@@ -117,6 +133,24 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
     smooth: true,
     axis: 'z',
     extraProfileKeys: [],
+  },
+  hybrid: {
+    defaultMode: 'revolve',
+    elementModes: {},
+    revolveAngleDeg: 360,
+    revolveClosed: true,
+    revolveAxisOffsetMm: 0,
+    sweepPathKind: 'line',
+    sweepLengthMm: 260,
+    sweepCentered: true,
+    sweepRadiusMm: 220,
+    sweepAngleDeg: 90,
+    sweepOrient: 'tangent',
+    sweepCustomPoints: [
+      { x: 0, y: 0, z: -120 },
+      { x: 0, y: 0, z: 120 },
+      { x: 160, y: 0, z: 120 },
+    ],
   },
   lightingMode: 'realistic',
   lightPreset: 'daylight',

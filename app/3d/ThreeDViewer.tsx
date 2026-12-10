@@ -16,18 +16,18 @@ import {
   Box,
   Camera,
   CheckCircle2,
-  Compass,
   Download,
   Expand,
   Eye,
+  EyeOff,
   Grid3x3,
+  Info,
   Layers,
   Lightbulb,
   Loader2,
   Maximize2,
   Pause,
   Play,
-  Plus,
   RotateCcw,
   Save,
   Shrink,
@@ -35,6 +35,7 @@ import {
   Sparkles,
   SunMedium,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import { animate } from 'motion/react';
@@ -57,20 +58,27 @@ import {
 import {
   compileElementsToProfile2D,
   compileLibraryNodeToProfile2D,
+  extractProfileElementsInfo,
   formatMmInUnit,
   type Profile2D,
+  type ProfileElementInfo,
+  type ProfileSegmentKind,
 } from '@/lib/three-d/profile';
 import {
   AutoLodMonitor,
   downgradeLodLevel,
   estimatePxPerMm,
+  getLodConfig,
   selectLodWithHysteresis,
   type LodLevel,
 } from '@/lib/three-d/lod';
-import type {
-  ElementTriangleRange,
-  TessellationMeta,
-  TessellationResult,
+import {
+  buildSweepFrames,
+  buildSweepPathPoints,
+  sampleSegmentPoints2D,
+  type HybridElementMode,
+  type TessellationMeta,
+  type TessellationResult,
 } from '@/lib/three-d/tessellate';
 import {
   TessellationWorkerClient,
@@ -185,6 +193,25 @@ function detectIsSoftwareWebGL(gl: WebGLRenderingContext | WebGL2RenderingContex
     return /SwiftShader|llvmpipe|Microsoft Basic Render Driver/i.test(rendererStr);
   } catch {
     return false;
+  }
+}
+
+function formatSegmentKindRu(kind: ProfileSegmentKind): string {
+  switch (kind) {
+    case 'line':
+      return 'прямая';
+    case 'arc':
+      return 'дуга';
+    case 'compound_arc':
+      return 'сост. дуга';
+    case 'ellipse_arc':
+      return 'эллипс';
+    case 'relo_arc':
+      return 'дуга Рело';
+    case 'chord_arc':
+      return 'хордовая дуга';
+    case 'spline':
+      return 'сплайн (approx)';
   }
 }
 
@@ -336,6 +363,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       .sort((a, b) => b.level - a.level || a.label.localeCompare(b.label, 'ru'));
   }, [dataset]);
 
+  const profileElementsInfo = useMemo(
+    () => extractProfileElementsInfo(activeProfile),
+    [activeProfile]
+  );
+
   // Tessellation state & worker
   const workerClientRef = useRef<TessellationWorkerClient | null>(null);
   const [tessResultState, setTessResult] = useState<TessellationResult | null>(null);
@@ -347,9 +379,35 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   const [pxPerMm, setPxPerMm] = useState<number>(3.5);
   const [autoLodTriggered, setAutoLodTriggered] = useState(false);
 
-  // Mesh interaction & telemetry
-  const [selectedElementRange, setSelectedElementRange] =
-    useState<ElementTriangleRange | null>(null);
+  // Mesh & source profile selection + telemetry
+  const [rawSelectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const selectedElementId = useMemo(() => {
+    if (!rawSelectedElementId) return null;
+    if (profileElementsInfo.some((e) => e.elementId === rawSelectedElementId)) {
+      return rawSelectedElementId;
+    }
+    if (
+      rawSelectedElementId.startsWith('__') &&
+      tessResult?.meta.elementRanges.some((r) => r.elementId === rawSelectedElementId)
+    ) {
+      return rawSelectedElementId;
+    }
+    return null;
+  }, [rawSelectedElementId, profileElementsInfo, tessResult]);
+
+  const activeSelectedElementInfo: ProfileElementInfo | null = useMemo(() => {
+    if (!selectedElementId) return null;
+    return profileElementsInfo.find((e) => e.elementId === selectedElementId) ?? null;
+  }, [selectedElementId, profileElementsInfo]);
+
+  const selectedSpecialName = useMemo(() => {
+    if (!selectedElementId || activeSelectedElementInfo || !tessResult) return null;
+    return (
+      tessResult.meta.elementRanges.find((r) => r.elementId === selectedElementId)
+        ?.elementName ?? null
+    );
+  }, [selectedElementId, activeSelectedElementInfo, tessResult]);
+
   const [fps, setFps] = useState(60);
   const [gpuMemoryInfo, setGpuMemoryInfo] = useState({ geometries: 0, textures: 0 });
   const [webglUnavailable, setWebglUnavailable] = useState(false);
@@ -467,6 +525,39 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             },
           };
           break;
+        case 'hybrid':
+          payload = {
+            operator: 'hybrid',
+            profile: activeProfile,
+            params: {
+              ...commonOpts,
+              defaultMode: threeDState.hybrid.defaultMode,
+              elementModes: threeDState.hybrid.elementModes,
+              revolve: {
+                angleDeg: threeDState.hybrid.revolveAngleDeg,
+                closed: threeDState.hybrid.revolveClosed,
+                axisOrigin: {
+                  x: threeDState.hybrid.revolveAxisOffsetMm,
+                  y: 0,
+                  z: 0,
+                },
+                axisDirection: { x: 0, y: 1, z: 0 },
+              },
+              sweep: {
+                path: {
+                  kind: threeDState.hybrid.sweepPathKind,
+                  length_mm: threeDState.hybrid.sweepLengthMm,
+                  centered: threeDState.hybrid.sweepCentered,
+                  radius_mm: threeDState.hybrid.sweepRadiusMm,
+                  angleDeg: threeDState.hybrid.sweepAngleDeg,
+                  points: threeDState.hybrid.sweepCustomPoints,
+                  horizontal: true,
+                },
+                orient: threeDState.hybrid.sweepOrient,
+              },
+            },
+          };
+          break;
       }
 
       try {
@@ -474,7 +565,6 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         if (seq !== jobSeqRef.current) return;
         setTessResult(outcome.result);
         setTessDurationMs(outcome.durationMs);
-        setSelectedElementRange(null);
       } catch (err) {
         if (seq !== jobSeqRef.current) return;
         setWorkerTessError(
@@ -498,6 +588,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     threeDState.sweep,
     threeDState.revolve,
     threeDState.loft,
+    threeDState.hybrid,
     threeDState.mobileMode,
     threeDState.economyMode,
   ]);
@@ -514,6 +605,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   const modelGroupRef = useRef<THREE.Group | null>(null);
   const mainMeshRef = useRef<THREE.Mesh | null>(null);
   const highlightMeshRef = useRef<THREE.Mesh | null>(null);
+  const profileOverlayGroupRef = useRef<THREE.Group | null>(null);
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
   const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
   const ambientLightRef = useRef<THREE.AmbientLight | null>(null);
@@ -691,6 +783,12 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     scene.add(modelGroup);
     modelGroupRef.current = modelGroup;
 
+    // Interactive Source 2D Profile Overlay Group
+    const profileOverlayGroup = new THREE.Group();
+    profileOverlayGroup.name = 'SourceProfileOverlayGroup';
+    scene.add(profileOverlayGroup);
+    profileOverlayGroupRef.current = profileOverlayGroup;
+
     // Axes & Grid
     const axes = new THREE.AxesHelper(220);
     scene.add(axes);
@@ -845,6 +943,21 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       groundGeo.dispose();
       groundMat.dispose();
       axes.dispose();
+      if (profileOverlayGroupRef.current) {
+        while (profileOverlayGroupRef.current.children.length > 0) {
+          const obj = profileOverlayGroupRef.current.children[0] as
+            | THREE.Line
+            | THREE.Mesh;
+          profileOverlayGroupRef.current.remove(obj);
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => m.dispose());
+          } else {
+            obj.material?.dispose();
+          }
+        }
+        profileOverlayGroupRef.current = null;
+      }
       controls.dispose();
       renderer.dispose();
       rendererRef.current = null;
@@ -1125,7 +1238,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     }
   }, [tessResult, threeDState.lightingMode, threeDState.economyMode, applyViewPreset]);
 
-  // Element selection highlight mesh overlay
+  // Element selection highlight mesh overlay (supports multi-range matching elementId)
   useEffect(() => {
     const group = modelGroupRef.current;
     const mainMesh = mainMeshRef.current;
@@ -1138,12 +1251,23 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       highlightMeshRef.current = null;
     }
 
-    if (!selectedElementRange || selectedElementRange.count <= 0) return;
-
-    const subIndices = tessResult.indices.slice(
-      selectedElementRange.startIndex,
-      selectedElementRange.startIndex + selectedElementRange.count
+    if (!selectedElementId) return;
+    const matchingRanges = tessResult.meta.elementRanges.filter(
+      (r) => r.elementId === selectedElementId && r.count > 0
     );
+    if (matchingRanges.length === 0) return;
+
+    const totalCount = matchingRanges.reduce((acc, r) => acc + r.count, 0);
+    const subIndices = new Uint32Array(totalCount);
+    let cursor = 0;
+    for (const r of matchingRanges) {
+      subIndices.set(
+        tessResult.indices.subarray(r.startIndex, r.startIndex + r.count),
+        cursor
+      );
+      cursor += r.count;
+    }
+
     const hlGeo = new THREE.BufferGeometry();
     hlGeo.setAttribute(
       'position',
@@ -1165,7 +1289,244 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     hlMesh.name = 'SelectedElementHighlight';
     group.add(hlMesh);
     highlightMeshRef.current = hlMesh;
-  }, [selectedElementRange, tessResult]);
+  }, [selectedElementId, tessResult]);
+
+  // Interactive Source 2D Profile Overlay directly on the 3D model
+  useEffect(() => {
+    const overlayGroup = profileOverlayGroupRef.current;
+    if (!overlayGroup) return;
+
+    const disposeChildren = () => {
+      while (overlayGroup.children.length > 0) {
+        const obj = overlayGroup.children[0] as THREE.Line | THREE.Mesh;
+        overlayGroup.remove(obj);
+        obj.geometry?.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => m.dispose());
+        } else {
+          obj.material?.dispose();
+        }
+      }
+    };
+    disposeChildren();
+
+    overlayGroup.visible = threeDState.showSourceProfile;
+    if (!threeDState.showSourceProfile || activeProfile.segments.length === 0) {
+      return;
+    }
+
+    const yOffset = activeProfile.bounds.minY;
+    const lodCfg = getLodConfig(effectiveLod);
+
+    // Determine exact 3D placement matching active operator's profile cross-section
+    let mapPt2DTo3D: (px: number, py: number) => THREE.Vector3;
+
+    if (threeDState.operator === 'extrude') {
+      const depth = Math.max(0.1, Math.abs(threeDState.extrude.depthMm || 100));
+      const dir = threeDState.extrude.direction;
+      const zMax = dir === 'positive' ? depth : dir === 'negative' ? 0 : depth * 0.5;
+      mapPt2DTo3D = (px, py) => new THREE.Vector3(px, py, zMax + 0.35);
+    } else if (threeDState.operator === 'sweep') {
+      const pathPts = buildSweepPathPoints(
+        {
+          kind: threeDState.sweep.pathKind,
+          length_mm: threeDState.sweep.lengthMm,
+          radius_mm: threeDState.sweep.radiusMm,
+          angleDeg: threeDState.sweep.angleDeg,
+          points: threeDState.sweep.customPoints,
+        },
+        lodCfg
+      );
+      const frames = buildSweepFrames(pathPts, threeDState.sweep.orient);
+      const f0 = frames[0];
+      mapPt2DTo3D = (px, py) =>
+        new THREE.Vector3(
+          f0.origin.x + f0.right.x * px + f0.up.x * py - f0.tangent.x * 0.35,
+          f0.origin.y + f0.right.y * px + f0.up.y * py - f0.tangent.y * 0.35,
+          f0.origin.z + f0.right.z * px + f0.up.z * py - f0.tangent.z * 0.35
+        );
+    } else if (threeDState.operator === 'loft') {
+      if (threeDState.loft.axis === 'y') {
+        mapPt2DTo3D = (px, py) => new THREE.Vector3(px, 0.35, py);
+      } else {
+        mapPt2DTo3D = (px, py) => new THREE.Vector3(px, py, -0.35);
+      }
+    } else {
+      // Revolve & Hybrid: source meridian cross-section lies at Z = 0
+      mapPt2DTo3D = (px, py) => new THREE.Vector3(px, py, 0);
+    }
+
+    // Draw horizontal XZ sweep trajectory guide in Sweep & Hybrid modes
+    if (threeDState.operator === 'sweep' || threeDState.operator === 'hybrid') {
+      const pathPts = buildSweepPathPoints(
+        threeDState.operator === 'hybrid'
+          ? {
+              kind: threeDState.hybrid.sweepPathKind,
+              length_mm: threeDState.hybrid.sweepLengthMm,
+              centered: threeDState.hybrid.sweepCentered,
+              radius_mm: threeDState.hybrid.sweepRadiusMm,
+              angleDeg: threeDState.hybrid.sweepAngleDeg,
+              points: threeDState.hybrid.sweepCustomPoints,
+              horizontal: true,
+            }
+          : {
+              kind: threeDState.sweep.pathKind,
+              length_mm: threeDState.sweep.lengthMm,
+              radius_mm: threeDState.sweep.radiusMm,
+              angleDeg: threeDState.sweep.angleDeg,
+              points: threeDState.sweep.customPoints,
+            },
+        lodCfg
+      );
+      if (pathPts.length >= 2) {
+        const pathGeo = new THREE.BufferGeometry().setFromPoints(
+          pathPts.map((p) => new THREE.Vector3(p.x, p.y + 0.4, p.z))
+        );
+        const pathMat = new THREE.LineBasicMaterial({
+          color: '#10b981',
+          depthTest: false,
+          depthWrite: false,
+          transparent: true,
+          opacity: 0.65,
+        });
+        const pathLine = new THREE.Line(pathGeo, pathMat);
+        pathLine.renderOrder = 14;
+        overlayGroup.add(pathLine);
+      }
+    }
+
+    // Draw clickable curves per profile segment (dual pass: foreground + X-ray through solid)
+    for (const seg of activeProfile.segments) {
+      const pts2d = sampleSegmentPoints2D(seg, yOffset, pxPerMm, effectiveLod);
+      if (pts2d.length < 2) continue;
+
+      const isSelected = selectedElementId === seg.elementId;
+      const hybridMode: HybridElementMode | null =
+        threeDState.operator === 'hybrid'
+          ? threeDState.hybrid.elementModes[seg.elementId] ??
+            threeDState.hybrid.defaultMode
+          : null;
+
+      let lineColor = isDarkUi ? '#38bdf8' : '#0284c7';
+      if (isSelected) {
+        lineColor = '#f59e0b';
+      } else if (hybridMode === 'sweep') {
+        lineColor = '#10b981';
+      }
+
+      const pts3d = pts2d.map((p) => mapPt2DTo3D(p.x, p.y));
+
+      const fgGeo = new THREE.BufferGeometry().setFromPoints(pts3d);
+      const fgMat = new THREE.LineBasicMaterial({
+        color: lineColor,
+        depthTest: true,
+      });
+      const fgLine = new THREE.Line(fgGeo, fgMat);
+      fgLine.renderOrder = isSelected ? 18 : 16;
+      fgLine.userData = {
+        elementId: seg.elementId,
+        elementName: seg.elementName,
+      };
+      overlayGroup.add(fgLine);
+
+      const xrayGeo = new THREE.BufferGeometry().setFromPoints(pts3d);
+      const xrayMat = new THREE.LineBasicMaterial({
+        color: lineColor,
+        depthTest: false,
+        depthWrite: false,
+        transparent: true,
+        opacity: isSelected ? 0.95 : 0.48,
+      });
+      const xrayLine = new THREE.Line(xrayGeo, xrayMat);
+      xrayLine.renderOrder = isSelected ? 17 : 15;
+      xrayLine.userData = {
+        elementId: seg.elementId,
+        elementName: seg.elementName,
+      };
+      overlayGroup.add(xrayLine);
+    }
+
+    // Subtle closing contour lines
+    if (activeProfile.closingSegments.length > 0) {
+      for (const seg of activeProfile.closingSegments) {
+        const pts3d = [
+          mapPt2DTo3D(seg.start.x, seg.start.y - yOffset),
+          mapPt2DTo3D(seg.end.x, seg.end.y - yOffset),
+        ];
+        const closeGeo = new THREE.BufferGeometry().setFromPoints(pts3d);
+        const closeMat = new THREE.LineBasicMaterial({
+          color: isDarkUi ? '#737373' : '#94a3b8',
+          depthTest: false,
+          depthWrite: false,
+          transparent: true,
+          opacity: 0.35,
+        });
+        const closeLine = new THREE.Line(closeGeo, closeMat);
+        closeLine.renderOrder = 14;
+        overlayGroup.add(closeLine);
+      }
+    }
+
+    // Node markers at start/end of each architectural element for crisp visual boundaries & picking
+    const profileDiag = Math.max(
+      40,
+      Math.hypot(activeProfile.bounds.widthMm, activeProfile.bounds.heightMm)
+    );
+    const nodeRadius = Math.max(1.2, Math.min(4.5, profileDiag * 0.011));
+    for (const elInfo of profileElementsInfo) {
+      const isSelected = selectedElementId === elInfo.elementId;
+      const hybridMode: HybridElementMode | null =
+        threeDState.operator === 'hybrid'
+          ? threeDState.hybrid.elementModes[elInfo.elementId] ??
+            threeDState.hybrid.defaultMode
+          : null;
+      const nodeColor = isSelected
+        ? '#fbbf24'
+        : hybridMode === 'sweep'
+          ? '#10b981'
+          : isDarkUi
+            ? '#38bdf8'
+            : '#0284c7';
+
+      const positionsToMark = isSelected ? [elInfo.start, elInfo.end] : [elInfo.start];
+      for (const pt of positionsToMark) {
+        const dotGeo = new THREE.SphereGeometry(
+          isSelected ? nodeRadius * 1.45 : nodeRadius,
+          10,
+          10
+        );
+        const dotMat = new THREE.MeshBasicMaterial({
+          color: nodeColor,
+          depthTest: false,
+          depthWrite: false,
+          transparent: true,
+          opacity: isSelected ? 0.98 : 0.72,
+        });
+        const dot = new THREE.Mesh(dotGeo, dotMat);
+        dot.position.copy(mapPt2DTo3D(pt.x, pt.y - yOffset));
+        dot.renderOrder = isSelected ? 20 : 17;
+        dot.userData = {
+          elementId: elInfo.elementId,
+          elementName: elInfo.elementName,
+        };
+        overlayGroup.add(dot);
+      }
+    }
+  }, [
+    activeProfile,
+    profileElementsInfo,
+    threeDState.showSourceProfile,
+    threeDState.operator,
+    threeDState.extrude,
+    threeDState.sweep,
+    threeDState.loft.axis,
+    threeDState.hybrid,
+    selectedElementId,
+    effectiveLod,
+    pxPerMm,
+    isDarkUi,
+    tessResult,
+  ]);
 
   // Experimental WebGPU Path Tracer Effect
   useEffect(() => {
@@ -1372,21 +1733,64 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     return hits.length > 0 ? hits[0] : null;
   };
 
+  const raycastProfileOverlayAtEvent = (
+    clientX: number,
+    clientY: number
+  ): string | null => {
+    if (!threeDState.showSourceProfile) return null;
+    const canvas = canvasRef.current;
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    const overlayGroup = profileOverlayGroupRef.current;
+    if (!canvas || !camera || !overlayGroup || overlayGroup.children.length === 0) {
+      return null;
+    }
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    const raycaster = new THREE.Raycaster();
+    const camDist = controls
+      ? camera.position.distanceTo(controls.target)
+      : camera.position.length();
+    raycaster.params.Line.threshold = Math.max(4, Math.min(28, camDist * 0.025));
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(overlayGroup.children, true);
+    for (const h of hits) {
+      const elId = h.object.userData?.elementId;
+      if (typeof elId === 'string' && elId.length > 0) {
+        return elId;
+      }
+    }
+    return null;
+  };
+
   const handleCanvasClick = (ev: React.MouseEvent<HTMLCanvasElement>) => {
     const down = pointerDownPosRef.current;
     if (down && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5) {
       return; // Ignore OrbitControls drag
     }
+
+    // Priority 1: interactive 2D source profile overlay segments/nodes
+    const overlayElementId = raycastProfileOverlayAtEvent(ev.clientX, ev.clientY);
+    if (overlayElementId) {
+      setSelectedElementId(overlayElementId);
+      return;
+    }
+
+    // Priority 2: 3D solid mesh face
     const hit = raycastHitAtEvent(ev.clientX, ev.clientY);
     if (!hit || hit.faceIndex == null || !tessResult) {
-      setSelectedElementRange(null);
+      setSelectedElementId(null);
       return;
     }
     const triOffset = hit.faceIndex * 3;
     const range = tessResult.meta.elementRanges.find(
       (r) => triOffset >= r.startIndex && triOffset < r.startIndex + r.count
     );
-    setSelectedElementRange(range ?? null);
+    setSelectedElementId(range?.elementId ?? null);
   };
 
   const handleCanvasDoubleClick = (ev: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1534,6 +1938,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     { id: 'sweep', label: 'Протяжка' },
     { id: 'revolve', label: 'Вращение' },
     { id: 'loft', label: 'Лофт' },
+    { id: 'hybrid', label: 'Вращение + путь' },
   ];
 
   return (
@@ -1742,7 +2147,9 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     onClick={() =>
                       setThreeDState((prev) => ({ ...prev, operator: tab.id }))
                     }
-                    className={`px-2.5 py-1.5 text-xs font-medium rounded border cursor-pointer transition-colors ${
+                    className={`${
+                      tab.id === 'hybrid' ? 'col-span-2 ' : ''
+                    }px-2.5 py-1.5 text-xs font-medium rounded border cursor-pointer transition-colors ${
                       active
                         ? 'bg-amber-600 text-white border-amber-600'
                         : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
@@ -2186,7 +2593,503 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 </div>
               </div>
             )}
+
+            {threeDState.operator === 'hybrid' && (
+              <div className="space-y-3 pt-1">
+                {/* Per-element Revolve vs Horizontal Sweep selection */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-medium">
+                    <span>Режим по частям профиля</span>
+                    <span className="text-[10px] font-mono text-slate-500 dark:text-neutral-400">
+                      {profileElementsInfo.length} эл.
+                    </span>
+                  </div>
+
+                  {/* Quick split presets */}
+                  <div className="grid grid-cols-2 gap-1 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const midY =
+                          (activeProfile.bounds.minY + activeProfile.bounds.maxY) *
+                          0.5;
+                        const next: Record<string, HybridElementMode> = {};
+                        for (const el of profileElementsInfo) {
+                          const elCenterY = (el.minY + el.maxY) * 0.5;
+                          next[el.elementId] =
+                            elCenterY >= midY ? 'sweep' : 'revolve';
+                        }
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          hybrid: { ...prev.hybrid, elementModes: next },
+                        }));
+                      }}
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer text-left truncate"
+                      title="Верхнюю половину профиля — по траектории, нижнюю — вращением"
+                    >
+                      Верх → путь / Низ → вращ.
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const midY =
+                          (activeProfile.bounds.minY + activeProfile.bounds.maxY) *
+                          0.5;
+                        const next: Record<string, HybridElementMode> = {};
+                        for (const el of profileElementsInfo) {
+                          const elCenterY = (el.minY + el.maxY) * 0.5;
+                          next[el.elementId] =
+                            elCenterY >= midY ? 'revolve' : 'sweep';
+                        }
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          hybrid: { ...prev.hybrid, elementModes: next },
+                        }));
+                      }}
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer text-left truncate"
+                      title="Верхнюю половину профиля — вращением, нижнюю — по траектории"
+                    >
+                      Верх → вращ. / Низ → путь
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          hybrid: {
+                            ...prev.hybrid,
+                            defaultMode: 'revolve',
+                            elementModes: {},
+                          },
+                        }))
+                      }
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                    >
+                      Всё вращение
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          hybrid: {
+                            ...prev.hybrid,
+                            defaultMode: 'sweep',
+                            elementModes: {},
+                          },
+                        }))
+                      }
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                    >
+                      Всё по пути
+                    </button>
+                  </div>
+
+                  {/* Scrollable element list */}
+                  <ul
+                    aria-label="Элементы профиля для гибридного построения"
+                    className="space-y-1 max-h-44 overflow-y-auto pr-0.5"
+                  >
+                    {profileElementsInfo.map((el, idx) => {
+                      const mode: HybridElementMode =
+                        threeDState.hybrid.elementModes[el.elementId] ??
+                        threeDState.hybrid.defaultMode;
+                      const isSelected = selectedElementId === el.elementId;
+                      const label =
+                        (dataset[el.elementName]?.label &&
+                        dataset[el.elementName].label !== el.elementName
+                          ? dataset[el.elementName].label
+                          : el.elementName) || el.elementName;
+
+                      return (
+                        <li
+                          key={el.elementId}
+                          className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded border text-[11px] ${
+                            isSelected
+                              ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/30'
+                              : 'border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedElementId(el.elementId)}
+                            className="min-w-0 flex-1 text-left cursor-pointer hover:text-amber-700 dark:hover:text-amber-300"
+                            title={`${label} (ΔY ${formatMmInUnit(
+                              el.heightMm,
+                              threeDState.displayUnit,
+                              activeProfile.partMm,
+                              activeProfile.moduleParts
+                            )})`}
+                          >
+                            <div className="truncate font-medium">
+                              {idx + 1}. {label}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-500 dark:text-neutral-400">
+                              H:{' '}
+                              {formatMmInUnit(
+                                el.heightMm,
+                                threeDState.displayUnit,
+                                activeProfile.partMm,
+                                activeProfile.moduleParts
+                              )}
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={`Вращение для ${label}`}
+                              onClick={() =>
+                                setThreeDState((prev) => ({
+                                  ...prev,
+                                  hybrid: {
+                                    ...prev.hybrid,
+                                    elementModes: {
+                                      ...prev.hybrid.elementModes,
+                                      [el.elementId]: 'revolve',
+                                    },
+                                  },
+                                }))
+                              }
+                              className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
+                                mode === 'revolve'
+                                  ? 'bg-sky-600 text-white font-semibold'
+                                  : 'bg-slate-200/70 dark:bg-neutral-800 text-slate-600 dark:text-neutral-400'
+                              }`}
+                            >
+                              Вращ.
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`По траектории для ${label}`}
+                              onClick={() =>
+                                setThreeDState((prev) => ({
+                                  ...prev,
+                                  hybrid: {
+                                    ...prev.hybrid,
+                                    elementModes: {
+                                      ...prev.hybrid.elementModes,
+                                      [el.elementId]: 'sweep',
+                                    },
+                                  },
+                                }))
+                              }
+                              className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
+                                mode === 'sweep'
+                                  ? 'bg-emerald-600 text-white font-semibold'
+                                  : 'bg-slate-200/70 dark:bg-neutral-800 text-slate-600 dark:text-neutral-400'
+                              }`}
+                            >
+                              Путь
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+
+                {/* Revolve settings */}
+                <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-neutral-800">
+                  <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-400">
+                    Параметры вращения
+                  </div>
+                  <label className="block space-y-1 text-xs">
+                    <div className="flex justify-between">
+                      <span>Угол вращения</span>
+                      <span className="font-mono">
+                        {threeDState.hybrid.revolveAngleDeg}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={15}
+                      max={360}
+                      step={5}
+                      aria-label="Угол вращения (гибрид)"
+                      value={threeDState.hybrid.revolveAngleDeg}
+                      onChange={(e) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          hybrid: {
+                            ...prev.hybrid,
+                            revolveAngleDeg: Number(e.target.value),
+                          },
+                        }))
+                      }
+                      className="w-full accent-amber-600"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs">
+                    <div className="flex justify-between">
+                      <span>Смещение оси X</span>
+                      <span className="font-mono">
+                        {threeDState.hybrid.revolveAxisOffsetMm} мм
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-100}
+                      max={100}
+                      step={5}
+                      value={threeDState.hybrid.revolveAxisOffsetMm}
+                      onChange={(e) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          hybrid: {
+                            ...prev.hybrid,
+                            revolveAxisOffsetMm: Number(e.target.value),
+                          },
+                        }))
+                      }
+                      className="w-full accent-amber-600"
+                    />
+                  </label>
+                </div>
+
+                {/* Horizontal XZ sweep settings */}
+                <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-neutral-800">
+                  <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    Траектория в горизонтальной плоскости (XZ, Y=0)
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ['line', 'Прямая'],
+                        ['arc', 'Дуга'],
+                        ['custom', 'Мышью'],
+                      ] as const
+                    ).map(([kind, lbl]) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            hybrid: { ...prev.hybrid, sweepPathKind: kind },
+                          }))
+                        }
+                        className={`py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                          threeDState.hybrid.sweepPathKind === kind
+                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        ['tangent', 'По касательной'],
+                        ['fixed', 'Фиксированная'],
+                      ] as const
+                    ).map(([orient, lbl]) => (
+                      <button
+                        key={orient}
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            hybrid: { ...prev.hybrid, sweepOrient: orient },
+                          }))
+                        }
+                        className={`py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                          threeDState.hybrid.sweepOrient === orient
+                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  {threeDState.hybrid.sweepPathKind === 'line' && (
+                    <div className="space-y-2">
+                      <label className="block space-y-1 text-xs">
+                        <div className="flex justify-between">
+                          <span>Длина пути</span>
+                          <span className="font-mono">
+                            {threeDState.hybrid.sweepLengthMm} мм
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={20}
+                          max={1000}
+                          step={10}
+                          value={threeDState.hybrid.sweepLengthMm}
+                          onChange={(e) =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              hybrid: {
+                                ...prev.hybrid,
+                                sweepLengthMm: Number(e.target.value),
+                              },
+                            }))
+                          }
+                          className="w-full accent-amber-600"
+                        />
+                      </label>
+                      <label className="flex items-center gap-2 text-xs cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={threeDState.hybrid.sweepCentered}
+                          onChange={(e) =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              hybrid: {
+                                ...prev.hybrid,
+                                sweepCentered: e.target.checked,
+                              },
+                            }))
+                          }
+                          className="accent-amber-600"
+                        />
+                        <span>Центрировать путь относительно оси Z=0</span>
+                      </label>
+                    </div>
+                  )}
+
+                  {threeDState.hybrid.sweepPathKind === 'arc' && (
+                    <div className="space-y-2">
+                      <label className="block space-y-1 text-xs">
+                        <div className="flex justify-between">
+                          <span>Радиус дуги (XZ)</span>
+                          <span className="font-mono">
+                            {threeDState.hybrid.sweepRadiusMm} мм
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={40}
+                          max={800}
+                          step={10}
+                          value={threeDState.hybrid.sweepRadiusMm}
+                          onChange={(e) =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              hybrid: {
+                                ...prev.hybrid,
+                                sweepRadiusMm: Number(e.target.value),
+                              },
+                            }))
+                          }
+                          className="w-full accent-amber-600"
+                        />
+                      </label>
+                      <label className="block space-y-1 text-xs">
+                        <div className="flex justify-between">
+                          <span>Угол дуги</span>
+                          <span className="font-mono">
+                            {threeDState.hybrid.sweepAngleDeg}°
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={15}
+                          max={270}
+                          step={5}
+                          value={threeDState.hybrid.sweepAngleDeg}
+                          onChange={(e) =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              hybrid: {
+                                ...prev.hybrid,
+                                sweepAngleDeg: Number(e.target.value),
+                              },
+                            }))
+                          }
+                          className="w-full accent-amber-600"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {threeDState.hybrid.sweepPathKind === 'custom' && (
+                    <SweepSketchPad
+                      allowNegativeZ
+                      points={threeDState.hybrid.sweepCustomPoints}
+                      gridStepMm={activeProfile.partMm * 2}
+                      onChange={(pts) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          hybrid: { ...prev.hybrid, sweepCustomPoints: pts },
+                        }))
+                      }
+                    />
+                  )}
+                </div>
+              </div>
+            )}
           </div>
+
+          {/* Interactive Source Profile Elements List (for all non-hybrid modes) */}
+          {threeDState.operator !== 'hybrid' && profileElementsInfo.length > 0 && (
+            <div className="p-4 border-b border-slate-200 dark:border-neutral-800 space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <Eye className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Элементы профиля ({profileElementsInfo.length})</span>
+                </span>
+                {selectedElementId && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedElementId(null)}
+                    className="text-[10px] font-normal text-slate-500 hover:text-slate-800 dark:hover:text-neutral-200 cursor-pointer"
+                  >
+                    Сбросить
+                  </button>
+                )}
+              </div>
+              <ul
+                aria-label="Список элементов исходного профиля"
+                className="space-y-1 max-h-40 overflow-y-auto pr-0.5"
+              >
+                {profileElementsInfo.map((el, idx) => {
+                  const isSelected = selectedElementId === el.elementId;
+                  const label =
+                    (dataset[el.elementName]?.label &&
+                    dataset[el.elementName].label !== el.elementName
+                      ? dataset[el.elementName].label
+                      : el.elementName) || el.elementName;
+                  return (
+                    <li key={el.elementId}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedElementId((prev) =>
+                            prev === el.elementId ? null : el.elementId
+                          )
+                        }
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded border text-[11px] text-left cursor-pointer ${
+                          isSelected
+                            ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/30 font-medium'
+                            : 'border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                        }`}
+                      >
+                        <span className="truncate">
+                          {idx + 1}. {label}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-neutral-400 shrink-0">
+                          {formatMmInUnit(
+                            el.heightMm,
+                            threeDState.displayUnit,
+                            activeProfile.partMm,
+                            activeProfile.moduleParts
+                          )}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
 
           {/* Warnings from tessellation */}
           {tessResult && tessResult.meta.warnings.length > 0 && (
@@ -2292,9 +3195,16 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   LOD понижен
                 </span>
               )}
-              {selectedElementRange && (
+              {selectedElementId && (
                 <span className="px-2 py-0.5 rounded border border-amber-500 bg-white dark:bg-neutral-900 text-amber-700 dark:text-amber-300 text-[11px] font-medium">
-                  Элемент: {selectedElementRange.elementName}
+                  Элемент:{' '}
+                  {activeSelectedElementInfo
+                    ? (dataset[activeSelectedElementInfo.elementName]?.label &&
+                      dataset[activeSelectedElementInfo.elementName].label !==
+                        activeSelectedElementInfo.elementName
+                        ? dataset[activeSelectedElementInfo.elementName].label
+                        : activeSelectedElementInfo.elementName)
+                    : selectedSpecialName || selectedElementId}
                 </span>
               )}
               {threeDState.lightingMode === 'pathtraced' && pathTraceStatus && (
@@ -2305,6 +3215,162 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               )}
             </div>
           </div>
+
+          {/* Bottom-Left Selected Element Architectural Info Card */}
+          {activeSelectedElementInfo && (
+            <div
+              role="region"
+              aria-label="Информация о выбранном элементе профиля"
+              className="absolute bottom-3 left-3 z-10 w-72 sm:w-80 rounded border border-amber-500/80 dark:border-amber-600/70 bg-white dark:bg-neutral-900 p-3 text-xs space-y-2 shadow-lg pointer-events-auto"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-neutral-50">
+                    <Info className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span className="truncate">
+                      {dataset[activeSelectedElementInfo.elementName]?.label &&
+                      dataset[activeSelectedElementInfo.elementName].label !==
+                        activeSelectedElementInfo.elementName
+                        ? dataset[activeSelectedElementInfo.elementName].label
+                        : activeSelectedElementInfo.elementName}
+                    </span>
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500 dark:text-neutral-400 truncate mt-0.5">
+                    {activeSelectedElementInfo.elementName} •{' '}
+                    {activeSelectedElementInfo.segmentKinds
+                      .map(formatSegmentKindRu)
+                      .join(', ')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Снять выделение элемента"
+                  onClick={() => setSelectedElementId(null)}
+                  className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-neutral-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-mono border-t border-slate-200 dark:border-neutral-800 pt-2">
+                <div className="text-slate-500 dark:text-neutral-400">Выступ ΔX:</div>
+                <div className="text-right text-slate-900 dark:text-neutral-100">
+                  {formatMmInUnit(
+                    activeSelectedElementInfo.widthMm,
+                    threeDState.displayUnit,
+                    activeProfile.partMm,
+                    activeProfile.moduleParts
+                  )}
+                </div>
+                <div className="text-slate-500 dark:text-neutral-400">Высота ΔY:</div>
+                <div className="text-right text-slate-900 dark:text-neutral-100">
+                  {formatMmInUnit(
+                    activeSelectedElementInfo.heightMm,
+                    threeDState.displayUnit,
+                    activeProfile.partMm,
+                    activeProfile.moduleParts
+                  )}
+                </div>
+                <div className="text-slate-500 dark:text-neutral-400">Начало (X, Y):</div>
+                <div className="text-right text-slate-900 dark:text-neutral-100">
+                  {formatMmInUnit(
+                    activeSelectedElementInfo.start.x,
+                    threeDState.displayUnit,
+                    activeProfile.partMm,
+                    activeProfile.moduleParts
+                  )}
+                  ,{' '}
+                  {formatMmInUnit(
+                    activeSelectedElementInfo.start.y,
+                    threeDState.displayUnit,
+                    activeProfile.partMm,
+                    activeProfile.moduleParts
+                  )}
+                </div>
+                <div className="text-slate-500 dark:text-neutral-400">Конец (X, Y):</div>
+                <div className="text-right text-slate-900 dark:text-neutral-100">
+                  {formatMmInUnit(
+                    activeSelectedElementInfo.end.x,
+                    threeDState.displayUnit,
+                    activeProfile.partMm,
+                    activeProfile.moduleParts
+                  )}
+                  ,{' '}
+                  {formatMmInUnit(
+                    activeSelectedElementInfo.end.y,
+                    threeDState.displayUnit,
+                    activeProfile.partMm,
+                    activeProfile.moduleParts
+                  )}
+                </div>
+                {activeSelectedElementInfo.radiiMm.length > 0 && (
+                  <>
+                    <div className="text-slate-500 dark:text-neutral-400">Радиус R:</div>
+                    <div className="text-right text-slate-900 dark:text-neutral-100">
+                      {activeSelectedElementInfo.radiiMm
+                        .map((r) =>
+                          formatMmInUnit(
+                            r,
+                            threeDState.displayUnit,
+                            activeProfile.partMm,
+                            activeProfile.moduleParts
+                          )
+                        )
+                        .join(' / ')}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {threeDState.operator === 'hybrid' && (
+                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200 dark:border-neutral-800 text-[11px]">
+                  <span className="text-slate-600 dark:text-neutral-400">
+                    3D-режим части:
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        ['revolve', 'Вращение'],
+                        ['sweep', 'По пути'],
+                      ] as const
+                    ).map(([m, lbl]) => {
+                      const currentMode =
+                        threeDState.hybrid.elementModes[
+                          activeSelectedElementInfo.elementId
+                        ] ?? threeDState.hybrid.defaultMode;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              hybrid: {
+                                ...prev.hybrid,
+                                elementModes: {
+                                  ...prev.hybrid.elementModes,
+                                  [activeSelectedElementInfo.elementId]: m,
+                                },
+                              },
+                            }))
+                          }
+                          className={`px-2 py-0.5 rounded cursor-pointer ${
+                            currentMode === m
+                              ? m === 'revolve'
+                                ? 'bg-sky-600 text-white font-semibold'
+                                : 'bg-emerald-600 text-white font-semibold'
+                              : 'bg-slate-100 dark:bg-neutral-800 text-slate-600 dark:text-neutral-400'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Top-Right View Presets & Camera Slots 1-4 */}
           <div className="absolute top-3 right-3 flex flex-wrap items-center justify-end gap-1.5">
@@ -2379,6 +3445,28 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
           {/* Bottom-Right Viewport Helpers */}
           <div className="absolute bottom-3 right-3 flex items-center gap-1 p-1 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-xs">
+            <button
+              type="button"
+              onClick={() =>
+                setThreeDState((prev) => ({
+                  ...prev,
+                  showSourceProfile: !prev.showSourceProfile,
+                }))
+              }
+              title="Показать/скрыть исходный 2D-профиль на 3D-модели"
+              className={`px-2 py-1 rounded inline-flex items-center gap-1 cursor-pointer ${
+                threeDState.showSourceProfile
+                  ? 'bg-sky-600 text-white'
+                  : 'hover:bg-slate-100 dark:hover:bg-neutral-800'
+              }`}
+            >
+              {threeDState.showSourceProfile ? (
+                <Eye className="w-3.5 h-3.5" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5" />
+              )}
+              <span>Профиль</span>
+            </button>
             <button
               type="button"
               onClick={() =>

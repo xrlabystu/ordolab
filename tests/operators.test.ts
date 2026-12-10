@@ -2,12 +2,17 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { DEFAULT_PARTS_DATASET } from '../lib/parts-library';
-import { compileElementsToProfile2D } from '../lib/three-d/profile';
+import {
+  compileElementsToProfile2D,
+  extractProfileElementsInfo,
+} from '../lib/three-d/profile';
 import {
   countBoundaryEdgesByPosition,
+  hybridRevolveSweepProfile,
   revolveProfile,
   sweepProfile,
 } from '../lib/three-d/tessellate';
+import { executeTessellationRequest } from '../lib/three-d/tessellate-runner';
 import { exportObjectToGlb, exportObjectToStl } from '../lib/three-d/exporters';
 
 describe('3D CAD operators & binary exporters', () => {
@@ -54,6 +59,85 @@ describe('3D CAD operators & binary exporters', () => {
     assert.ok(swept.meta.boundingBox.max.x > swept.meta.boundingBox.min.x);
     assert.ok(swept.meta.boundingBox.max.z > swept.meta.boundingBox.min.z);
     assert.equal(swept.meta.warnings.length, 0);
+  });
+
+  it('extractProfileElementsInfo aggregates top-to-bottom profile elements with geometry metadata', () => {
+    const info = extractProfileElementsInfo(sampleProfile);
+    assert.equal(info.length, 4);
+    assert.equal(info[0].elementId, 'p1');
+    assert.equal(info[1].elementId, 'p2');
+    assert.equal(info[2].elementId, 'p3');
+    assert.equal(info[3].elementId, 'p4');
+    assert.ok(info[0].start.y > info[3].end.y);
+    assert.ok(info[1].radiiMm.length > 0);
+  });
+
+  it('hybridRevolveSweepProfile combines revolved and horizontal-plane swept parts at matching Y elevations', () => {
+    const hybrid = hybridRevolveSweepProfile(sampleProfile, {
+      defaultMode: 'revolve',
+      elementModes: {
+        p1: 'sweep',
+        p2: 'sweep',
+        p3: 'revolve',
+        p4: 'revolve',
+      },
+      revolve: {
+        angleDeg: 360,
+        closed: true,
+        axisOrigin: { x: 0, y: 0, z: 0 },
+      },
+      sweep: {
+        path: {
+          kind: 'custom',
+          centered: true,
+          // Supply non-zero y values to verify horizontal XZ projection (y = 0)
+          points: [
+            { x: 0, y: 999, z: -120 },
+            { x: 0, y: -500, z: 120 },
+            { x: 140, y: 250, z: 120 },
+          ],
+        },
+        orient: 'tangent',
+      },
+      lodLevel: 'mid',
+    });
+
+    assert.equal(hybrid.meta.operator, 'hybrid');
+    assert.ok(hybrid.meta.triangleCount > 80);
+
+    // Combined bounding box height must preserve full profile vertical span
+    const totalHeight = hybrid.meta.boundingBox.max.y - hybrid.meta.boundingBox.min.y;
+    assert.ok(
+      Math.abs(totalHeight - sampleProfile.bounds.heightMm) < 0.5,
+      `Expected hybrid height ~${sampleProfile.bounds.heightMm}, got ${totalHeight}`
+    );
+
+    // Horizontal trajectory must keep Y within [0, height] (ignoring non-zero custom input Y)
+    assert.ok(hybrid.meta.boundingBox.min.y >= -0.05);
+    assert.ok(hybrid.meta.boundingBox.max.y <= sampleProfile.bounds.heightMm + 0.05);
+
+    // Both swept (p1, p2) and revolved (p3, p4) element ranges must exist
+    const ids = new Set(hybrid.meta.elementRanges.map((r) => r.elementId));
+    assert.ok(ids.has('p1'));
+    assert.ok(ids.has('p2'));
+    assert.ok(ids.has('p3'));
+    assert.ok(ids.has('p4'));
+
+    // Also verify tessellate-runner dispatch for hybrid operator
+    const dispatched = executeTessellationRequest({
+      requestId: 1,
+      operator: 'hybrid',
+      profile: sampleProfile,
+      params: {
+        defaultMode: 'revolve',
+        elementModes: { p1: 'sweep' },
+        revolve: { angleDeg: 180, closed: true },
+        sweep: { path: { kind: 'line', length_mm: 180, centered: true }, orient: 'tangent' },
+        lodLevel: 'far',
+      },
+    });
+    assert.equal(dispatched.meta.operator, 'hybrid');
+    assert.ok(dispatched.meta.triangleCount > 20);
   });
 
   it('exports valid binary GLB and STL files from generated mesh', async () => {

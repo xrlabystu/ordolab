@@ -22,7 +22,7 @@ export interface ElementTriangleRange {
 }
 
 export interface TessellationMeta {
-  operator: 'extrude' | 'sweep' | 'revolve' | 'loft';
+  operator: 'extrude' | 'sweep' | 'revolve' | 'loft' | 'hybrid';
   triangleCount: number;
   vertexCount: number;
   lodLevel: LodLevel;
@@ -64,6 +64,8 @@ export interface SweepPathSpec {
   radius_mm?: number;
   angleDeg?: number;
   points?: Vec3[];
+  horizontal?: boolean;
+  centered?: boolean;
 }
 
 export interface SweepParams extends TessellationOptions {
@@ -83,6 +85,23 @@ export interface LoftParams extends TessellationOptions {
   smooth?: boolean;
   axis?: 'z' | 'y';
   span_mm?: number;
+}
+
+export type HybridElementMode = 'revolve' | 'sweep';
+
+export interface HybridParams extends TessellationOptions {
+  defaultMode?: HybridElementMode;
+  elementModes: Record<string, HybridElementMode>;
+  revolve: {
+    axisOrigin?: Vec3;
+    axisDirection?: Vec3;
+    angleDeg: number;
+    closed?: boolean;
+  };
+  sweep: {
+    path: SweepPathSpec;
+    orient?: 'tangent' | 'fixed';
+  };
 }
 
 interface SampledPolylineVertex {
@@ -292,6 +311,19 @@ function sampleSegmentAdaptive(
     ],
     maxChordErrorMm: 0,
   };
+}
+
+/**
+ * Samples a single 2D profile segment into a polyline shifted by yOffset (for 3D overlay & mesh building).
+ */
+export function sampleSegmentPoints2D(
+  seg: ProfileSegment2D,
+  yOffset: number,
+  pxPerMm = 3.5,
+  lodLevel: LodLevel = 'mid'
+): Point2D[] {
+  const lod = getLodConfig(lodLevel);
+  return sampleSegmentAdaptive(seg, yOffset, pxPerMm, lod).points;
 }
 
 function buildSampledProfile(
@@ -828,16 +860,18 @@ export function extrudeProfile(
   });
 }
 
-function buildSweepPathPoints(
+export function buildSweepPathPoints(
   spec: SweepPathSpec,
   lod: LodConfig
 ): Vec3[] {
+  const forceHorizontal = Boolean(spec.horizontal);
   if (spec.kind === 'custom' && spec.points && spec.points.length >= 2) {
     const pts: Vec3[] = [];
-    for (const p of spec.points) {
+    for (const raw of spec.points) {
+      const p: Vec3 = forceHorizontal ? { x: raw.x, y: 0, z: raw.z } : { ...raw };
       const prev = pts[pts.length - 1];
       if (!prev || v3Len(v3Sub(p, prev)) > 1e-4) {
-        pts.push({ ...p });
+        pts.push(p);
       }
     }
     return pts.length >= 2 ? pts : [v3(0, 0, 0), v3(0, 0, 100)];
@@ -854,7 +888,7 @@ function buildSweepPathPoints(
     const pts: Vec3[] = [];
     for (let i = 0; i <= steps; i++) {
       const theta = (i / steps) * totalRad;
-      // Tangent at theta=0 is (0, 0, +1), curving toward +X (or -X)
+      // Tangent at theta=0 is (0, 0, +1), curving toward +X in horizontal XZ plane (y = 0)
       pts.push({
         x: radius * (1 - Math.cos(theta)),
         y: 0,
@@ -865,17 +899,20 @@ function buildSweepPathPoints(
   }
 
   const len = Math.max(1, Math.abs(spec.length_mm ?? 220));
+  if (spec.centered) {
+    return [v3(0, 0, -len * 0.5), v3(0, 0, len * 0.5)];
+  }
   return [v3(0, 0, 0), v3(0, 0, len)];
 }
 
-interface SweepFrame {
+export interface SweepFrame {
   origin: Vec3;
   right: Vec3;
   up: Vec3;
   tangent: Vec3;
 }
 
-function buildSweepFrames(
+export function buildSweepFrames(
   pathPts: Vec3[],
   orient: 'tangent' | 'fixed'
 ): SweepFrame[] {
@@ -1596,6 +1633,305 @@ export function loftProfiles(
     lodDowngraded: downgraded,
     maxChordErrorMm,
     hasApproxSplines,
+    warnings,
+  });
+}
+
+function buildSubProfileForBlock(
+  baseProfile: Profile2D,
+  blockSegments: ProfileSegment2D[],
+  spineX: number,
+  closed: boolean
+): Profile2D {
+  const first = blockSegments[0];
+  const last = blockSegments[blockSegments.length - 1];
+  const closingSegments: ProfileSegment2D[] = [];
+
+  if (closed && first && last) {
+    const endPt = { ...last.end };
+    const startPt = { ...first.start };
+    const spineBottom = { x: spineX, y: endPt.y };
+    const spineTop = { x: spineX, y: startPt.y };
+
+    if (Math.hypot(spineBottom.x - endPt.x, spineBottom.y - endPt.y) > 1e-5) {
+      closingSegments.push({
+        kind: 'line',
+        isApprox: false,
+        start: endPt,
+        end: spineBottom,
+        elementId: '__closing__',
+        elementName: 'Нижний торец',
+      });
+    }
+    if (Math.hypot(spineTop.x - spineBottom.x, spineTop.y - spineBottom.y) > 1e-5) {
+      closingSegments.push({
+        kind: 'line',
+        isApprox: false,
+        start: spineBottom,
+        end: spineTop,
+        elementId: '__closing__',
+        elementName: 'Ось замыкания',
+      });
+    }
+    if (Math.hypot(startPt.x - spineTop.x, startPt.y - spineTop.y) > 1e-5) {
+      closingSegments.push({
+        kind: 'line',
+        isApprox: false,
+        start: spineTop,
+        end: startPt,
+        elementId: '__closing__',
+        elementName: 'Верхний торец',
+      });
+    }
+  }
+
+  // Keep full profile.bounds so yOffset = profile.bounds.minY stays identical across all blocks!
+  return {
+    ...baseProfile,
+    segments: blockSegments,
+    closingSegments,
+    closed: closed && closingSegments.length > 0,
+    hasApproxSplines: blockSegments.some((s) => s.isApprox),
+    validation: {
+      isValid: true,
+      errors: [],
+      warnings: [],
+    },
+  };
+}
+
+export function mergeTessellationResults(
+  parts: TessellationResult[],
+  metaOverride: {
+    operator: TessellationMeta['operator'];
+    lodLevel: LodLevel;
+    effectiveTargetSegmentPx: number;
+    lodDowngraded: boolean;
+    hasApproxSplines: boolean;
+    warnings: string[];
+  }
+): TessellationResult {
+  let totalVertices = 0;
+  let totalIndices = 0;
+  let maxChordErrorMm = 0;
+  let lodDowngraded = metaOverride.lodDowngraded;
+  const warnings = [...metaOverride.warnings];
+
+  const min: Vec3 = { x: Infinity, y: Infinity, z: Infinity };
+  const max: Vec3 = { x: -Infinity, y: -Infinity, z: -Infinity };
+
+  for (const part of parts) {
+    totalVertices += Math.floor(part.positions.length / 3);
+    totalIndices += part.indices.length;
+    maxChordErrorMm = Math.max(maxChordErrorMm, part.meta.maxChordErrorMm);
+    lodDowngraded = lodDowngraded || part.meta.lodDowngraded;
+    for (const w of part.meta.warnings) {
+      if (!warnings.includes(w)) warnings.push(w);
+    }
+    if (part.indices.length > 0) {
+      min.x = Math.min(min.x, part.meta.boundingBox.min.x);
+      min.y = Math.min(min.y, part.meta.boundingBox.min.y);
+      min.z = Math.min(min.z, part.meta.boundingBox.min.z);
+      max.x = Math.max(max.x, part.meta.boundingBox.max.x);
+      max.y = Math.max(max.y, part.meta.boundingBox.max.y);
+      max.z = Math.max(max.z, part.meta.boundingBox.max.z);
+    }
+  }
+
+  const positions = new Float32Array(totalVertices * 3);
+  const normals = new Float32Array(totalVertices * 3);
+  const rangeBuckets = new Map<string, { elementName: string; indices: number[] }>();
+  const ungrouped: number[] = [];
+
+  let vertexOffset = 0;
+  for (const part of parts) {
+    positions.set(part.positions, vertexOffset * 3);
+    normals.set(part.normals, vertexOffset * 3);
+
+    const covered = new Uint8Array(part.indices.length);
+    for (const r of part.meta.elementRanges) {
+      let bucket = rangeBuckets.get(r.elementId);
+      if (!bucket) {
+        bucket = { elementName: r.elementName, indices: [] };
+        rangeBuckets.set(r.elementId, bucket);
+      }
+      const end = Math.min(part.indices.length, r.startIndex + r.count);
+      for (let i = r.startIndex; i < end; i++) {
+        bucket.indices.push(part.indices[i] + vertexOffset);
+        covered[i] = 1;
+      }
+    }
+    for (let i = 0; i < part.indices.length; i++) {
+      if (!covered[i]) {
+        ungrouped.push(part.indices[i] + vertexOffset);
+      }
+    }
+    vertexOffset += Math.floor(part.positions.length / 3);
+  }
+
+  const finalIndices = new Uint32Array(totalIndices);
+  const elementRanges: ElementTriangleRange[] = [];
+  let cursor = 0;
+  for (const [elementId, bucket] of rangeBuckets.entries()) {
+    if (bucket.indices.length === 0) continue;
+    const startIndex = cursor;
+    for (let i = 0; i < bucket.indices.length; i++) {
+      finalIndices[cursor++] = bucket.indices[i];
+    }
+    elementRanges.push({
+      elementId,
+      elementName: bucket.elementName,
+      startIndex,
+      count: bucket.indices.length,
+    });
+  }
+  for (let i = 0; i < ungrouped.length; i++) {
+    finalIndices[cursor++] = ungrouped[i];
+  }
+
+  const hasBounds = Number.isFinite(min.x);
+  return {
+    positions,
+    normals,
+    indices: finalIndices.subarray(0, cursor),
+    meta: {
+      operator: metaOverride.operator,
+      triangleCount: Math.floor(cursor / 3),
+      vertexCount: totalVertices,
+      lodLevel: metaOverride.lodLevel,
+      effectiveTargetSegmentPx: metaOverride.effectiveTargetSegmentPx,
+      lodDowngraded,
+      maxChordErrorMm,
+      hasApproxSplines: metaOverride.hasApproxSplines,
+      elementRanges,
+      boundingBox: hasBounds
+        ? { min, max }
+        : { min: v3(0, 0, 0), max: v3(0, 0, 0) },
+      warnings,
+    },
+  };
+}
+
+/**
+ * Combines Revolve and Horizontal-Plane Sweep on chosen element blocks of the same 2D profile.
+ * All blocks share profile.bounds.minY so vertical elevations align seamlessly.
+ */
+export function hybridRevolveSweepProfile(
+  profile: Profile2D,
+  params: HybridParams
+): TessellationResult {
+  const pxPerMm = params.pxPerMm ?? 4;
+  const defaultMode: HybridElementMode = params.defaultMode ?? 'revolve';
+
+  const horizontalSweepPath: SweepPathSpec = {
+    ...params.sweep.path,
+    horizontal: true,
+  };
+
+  const { lod, downgraded } = buildAdaptiveLodWithBudget(params, (candidate) => {
+    const s = buildSampledProfile(profile, pxPerMm, candidate, true);
+    const radSteps = Math.max(
+      8,
+      Math.round((candidate.revolveSegments * (params.revolve.angleDeg || 360)) / 360)
+    );
+    const pathPts = buildSweepPathPoints(horizontalSweepPath, candidate);
+    return s.vertices.length * Math.max(radSteps, pathPts.length) * 2;
+  });
+
+  const warnings = profile.validation.warnings.map((w) => w.message);
+  if (!profile.validation.isValid) {
+    return buildEmptyResult('hybrid', profile, lod, [
+      ...profile.validation.errors.map((e) => e.message),
+      ...warnings,
+    ]);
+  }
+
+  // Partition profile segments into contiguous mode blocks
+  const blocks: Array<{
+    mode: HybridElementMode;
+    segments: ProfileSegment2D[];
+  }> = [];
+
+  for (const seg of profile.segments) {
+    const mode = params.elementModes[seg.elementId] ?? defaultMode;
+    const prev = blocks[blocks.length - 1];
+    if (prev && prev.mode === mode) {
+      prev.segments.push(seg);
+    } else {
+      blocks.push({ mode, segments: [seg] });
+    }
+  }
+
+  const axisOriginX = params.revolve.axisOrigin?.x ?? 0;
+  const sweepSpineX = Math.min(0, profile.bounds.minX);
+  const generatedParts: TessellationResult[] = [];
+
+  const commonSubOpts: TessellationOptions = {
+    lodLevel: lod.level,
+    pxPerMm,
+    mobileMode: params.mobileMode,
+    economyMode: params.economyMode,
+    targetSegmentPxOverride: lod.targetSegmentPx,
+  };
+
+  for (const block of blocks) {
+    // Skip degenerate zero-height horizontal transition blocks
+    let minBlockY = Infinity;
+    let maxBlockY = -Infinity;
+    for (const s of block.segments) {
+      minBlockY = Math.min(minBlockY, s.start.y, s.end.y);
+      maxBlockY = Math.max(maxBlockY, s.start.y, s.end.y);
+    }
+    if (maxBlockY - minBlockY < 1e-4) {
+      continue;
+    }
+
+    if (block.mode === 'revolve') {
+      const sub = buildSubProfileForBlock(
+        profile,
+        block.segments,
+        axisOriginX,
+        params.revolve.closed ?? true
+      );
+      generatedParts.push(
+        revolveProfile(sub, {
+          ...commonSubOpts,
+          angleDeg: params.revolve.angleDeg,
+          closed: params.revolve.closed ?? true,
+          axisOrigin: { x: axisOriginX, y: 0, z: 0 },
+          axisDirection: params.revolve.axisDirection ?? { x: 0, y: 1, z: 0 },
+        })
+      );
+    } else {
+      const sub = buildSubProfileForBlock(
+        profile,
+        block.segments,
+        sweepSpineX,
+        true
+      );
+      generatedParts.push(
+        sweepProfile(sub, {
+          ...commonSubOpts,
+          path: horizontalSweepPath,
+          orient: params.sweep.orient ?? 'tangent',
+        })
+      );
+    }
+  }
+
+  if (generatedParts.length === 0) {
+    return buildEmptyResult('hybrid', profile, lod, [
+      'Ни один блок профиля не имеет ненулевой высоты для 3D-построения.',
+      ...warnings,
+    ]);
+  }
+
+  return mergeTessellationResults(generatedParts, {
+    operator: 'hybrid',
+    lodLevel: lod.level,
+    effectiveTargetSegmentPx: lod.targetSegmentPx,
+    lodDowngraded: downgraded,
+    hasApproxSplines: profile.hasApproxSplines,
     warnings,
   });
 }

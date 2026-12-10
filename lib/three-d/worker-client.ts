@@ -9,7 +9,8 @@ export type TessellateJobPayload =
   | Omit<Extract<WorkerTessellateRequest, { operator: 'extrude' }>, 'requestId'>
   | Omit<Extract<WorkerTessellateRequest, { operator: 'sweep' }>, 'requestId'>
   | Omit<Extract<WorkerTessellateRequest, { operator: 'revolve' }>, 'requestId'>
-  | Omit<Extract<WorkerTessellateRequest, { operator: 'loft' }>, 'requestId'>;
+  | Omit<Extract<WorkerTessellateRequest, { operator: 'loft' }>, 'requestId'>
+  | Omit<Extract<WorkerTessellateRequest, { operator: 'hybrid' }>, 'requestId'>;
 
 export interface TessellationJobOutcome {
   result: TessellationResult;

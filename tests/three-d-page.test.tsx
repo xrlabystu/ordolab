@@ -63,6 +63,47 @@ describe('/3d ThreeDViewer smoke test', () => {
     assert.ok(view.getByRole('button', { name: 'Протяжка' }));
     assert.ok(view.getByRole('button', { name: 'Вращение' }));
     assert.ok(view.getByRole('button', { name: 'Лофт' }));
+    assert.ok(view.getByRole('button', { name: 'Вращение + путь' }));
+
+    // Source 2D profile overlay toggle button in viewport toolbar
+    const profileToggleBtn = view.getByRole('button', { name: 'Профиль' });
+    assert.ok(profileToggleBtn);
+    fireEvent.click(profileToggleBtn);
+    fireEvent.click(profileToggleBtn);
+
+    // Select an element from the source profile list and verify info card renders
+    const elList = view.getByRole('list', {
+      name: 'Список элементов исходного профиля',
+    });
+    const firstElBtn = elList.querySelector('button');
+    assert.ok(firstElBtn);
+    fireEvent.click(firstElBtn);
+    const infoRegion = view.getByRole('region', {
+      name: 'Информация о выбранном элементе профиля',
+    });
+    assert.ok(infoRegion);
+    assert.ok(view.getByText('Выступ ΔX:'));
+    assert.ok(view.getByText('Высота ΔY:'));
+
+    // Switch operator to Hybrid (Revolve + Horizontal Sweep) and verify controls
+    fireEvent.click(view.getByRole('button', { name: 'Вращение + путь' }));
+    assert.ok(view.getByText('Режим по частям профиля'));
+    assert.ok(
+      view.getByText('Траектория в горизонтальной плоскости (XZ, Y=0)')
+    );
+    assert.ok(view.getByLabelText('Угол вращения (гибрид)'));
+
+    // Close selected element info card so only the main operator button 'Вращение' remains
+    const closeInfoBtn = view.getByRole('button', {
+      name: 'Снять выделение элемента',
+    });
+    fireEvent.click(closeInfoBtn);
+    assert.equal(
+      view.queryByRole('region', {
+        name: 'Информация о выбранном элементе профиля',
+      }),
+      null
+    );
 
     // Switch operator to Revolve and verify angle slider renders
     fireEvent.click(view.getByRole('button', { name: 'Вращение' }));

@@ -7,6 +7,7 @@ import {
   extractProfileElementsInfo,
 } from '../lib/three-d/profile';
 import {
+  buildSweepFrames,
   countBoundaryEdgesByPosition,
   extrudeProfile,
   hybridRevolveSweepProfile,
@@ -83,6 +84,76 @@ describe('3D CAD operators & binary exporters', () => {
     assert.ok(swept.meta.boundingBox.max.y > swept.meta.boundingBox.min.y);
     assert.ok(swept.meta.boundingBox.max.z > swept.meta.boundingBox.min.z);
     assert.equal(swept.meta.warnings.length, 0);
+  });
+
+  it('buildSweepFrames miters corners so AB is parallel to FG and BD is parallel to GH on both outer and inner bends', () => {
+    const w = 50;
+    const h = 30;
+    const cases = [
+      // Left diagram (outer bend on +right side)
+      [
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 0, z: 200 },
+        { x: -150, y: 0, z: 240 },
+      ],
+      // Right diagram (inner bend on +right side)
+      [
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 0, z: 200 },
+        { x: 150, y: 0, z: 120 },
+      ],
+      // Vertical bend in XY plane
+      [
+        { x: 0, y: 0, z: 0 },
+        { x: 200, y: 0, z: 0 },
+        { x: 280, y: 160, z: 0 },
+      ],
+    ];
+
+    const sub = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => ({
+      x: a.x - b.x,
+      y: a.y - b.y,
+      z: a.z - b.z,
+    });
+    const crossLen = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) =>
+      Math.hypot(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x
+      );
+    const norm = (v: { x: number; y: number; z: number }) => {
+      const l = Math.hypot(v.x, v.y, v.z);
+      return { x: v.x / l, y: v.y / l, z: v.z / l };
+    };
+
+    for (const [F, G, H] of cases) {
+      const frames = buildSweepFrames([F, G, H], 'tangent');
+      assert.equal(frames.length, 3);
+      const mapAt = (idx: number, px: number, py: number) => ({
+        x: frames[idx].origin.x + frames[idx].right.x * px + frames[idx].up.x * py,
+        y: frames[idx].origin.y + frames[idx].right.y * px + frames[idx].up.y * py,
+        z: frames[idx].origin.z + frames[idx].right.z * px + frames[idx].up.z * py,
+      });
+
+      const A = mapAt(0, w, h);
+      const B = mapAt(1, w, h);
+      const D = mapAt(2, w, h);
+
+      const FG = sub(G, F);
+      const GH = sub(H, G);
+      const AB = sub(B, A);
+      const BD = sub(D, B);
+
+      // AB strictly parallel to FG and BD strictly parallel to GH
+      assert.ok(crossLen(norm(AB), norm(FG)) < 1e-6);
+      assert.ok(crossLen(norm(BD), norm(GH)) < 1e-6);
+
+      // Same sign (not reversed)
+      const dot1 = AB.x * FG.x + AB.y * FG.y + AB.z * FG.z;
+      const dot2 = BD.x * GH.x + BD.y * GH.y + BD.z * GH.z;
+      assert.ok(dot1 > 0);
+      assert.ok(dot2 > 0);
+    }
   });
 
   it('extractProfileElementsInfo aggregates top-to-bottom profile elements with geometry metadata', () => {

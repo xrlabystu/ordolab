@@ -1100,6 +1100,10 @@ export interface SweepFrame {
   origin: Vec3;
   right: Vec3;
   up: Vec3;
+  unitRight?: Vec3;
+  unitUp?: Vec3;
+  segRightOut?: Vec3;
+  segUpOut?: Vec3;
   tangent: Vec3;
 }
 
@@ -1107,58 +1111,164 @@ export function buildSweepFrames(
   pathPts: Vec3[],
   orient: 'tangent' | 'fixed'
 ): SweepFrame[] {
+  if (pathPts.length < 2) {
+    return [];
+  }
+
+  const segT: Vec3[] = [];
+  for (let k = 0; k < pathPts.length - 1; k++) {
+    segT.push(v3Norm(v3Sub(pathPts[k + 1], pathPts[k]), v3(0, 0, 1)));
+  }
+
   const tangents: Vec3[] = [];
   for (let i = 0; i < pathPts.length; i++) {
-    let t: Vec3;
     if (i === 0) {
-      t = v3Norm(v3Sub(pathPts[1], pathPts[0]), v3(0, 0, 1));
+      tangents.push(segT[0]);
     } else if (i === pathPts.length - 1) {
-      t = v3Norm(v3Sub(pathPts[i], pathPts[i - 1]), v3(0, 0, 1));
+      tangents.push(segT[segT.length - 1]);
     } else {
-      const tPrev = v3Norm(v3Sub(pathPts[i], pathPts[i - 1]), v3(0, 0, 1));
-      const tNext = v3Norm(v3Sub(pathPts[i + 1], pathPts[i]), v3(0, 0, 1));
-      const sum = v3Add(tPrev, tNext);
-      t = v3Len(sum) > 1e-5 ? v3Norm(sum) : tNext;
+      const sum = v3Add(segT[i - 1], segT[i]);
+      tangents.push(v3Len(sum) > 1e-5 ? v3Norm(sum) : segT[i]);
     }
-    tangents.push(t);
   }
 
   const frames: SweepFrame[] = [];
   if (orient === 'fixed') {
+    const fixedRight = v3(1, 0, 0);
+    const fixedUp = v3(0, 1, 0);
     for (let i = 0; i < pathPts.length; i++) {
       frames.push({
         origin: pathPts[i],
-        right: v3(1, 0, 0),
-        up: v3(0, 1, 0),
+        right: fixedRight,
+        up: fixedUp,
+        unitRight: fixedRight,
+        unitUp: fixedUp,
+        segRightOut: i < pathPts.length - 1 ? fixedRight : undefined,
+        segUpOut: i < pathPts.length - 1 ? fixedUp : undefined,
         tangent: tangents[i],
       });
     }
     return frames;
   }
 
-  // Rotation-Minimizing Bishop Frame starting with (right=(1,0,0), up=(0,1,0)) projected orthogonal to T0
-  let up = v3(0, 1, 0);
-  const t0 = tangents[0];
-  if (Math.abs(v3Dot(up, t0)) > 0.96) {
-    up = v3(0, 0, -1);
-  }
-  let right = v3Norm(v3Cross(up, t0), v3(1, 0, 0));
-  up = v3Norm(v3Cross(t0, right), v3(0, 1, 0));
-  frames.push({ origin: pathPts[0], right, up, tangent: t0 });
+  // Rotation-Minimizing Bishop Frame per path segment, starting with up=(0,1,0) orthogonal to segT[0]
+  const segRight: Vec3[] = [];
+  const segUp: Vec3[] = [];
 
-  for (let i = 1; i < pathPts.length; i++) {
-    const prevT = tangents[i - 1];
-    const currT = tangents[i];
+  let up0 = v3(0, 1, 0);
+  const t0 = segT[0];
+  if (Math.abs(v3Dot(up0, t0)) > 0.96) {
+    up0 = v3(0, 0, -1);
+  }
+  const r0 = v3Norm(v3Cross(up0, t0), v3(1, 0, 0));
+  up0 = v3Norm(v3Cross(t0, r0), v3(0, 1, 0));
+  segRight.push(r0);
+  segUp.push(up0);
+
+  for (let k = 1; k < segT.length; k++) {
+    const prevT = segT[k - 1];
+    const currT = segT[k];
     const rotAxis = v3Cross(prevT, currT);
     const sinA = v3Len(rotAxis);
     const cosA = Math.max(-1, Math.min(1, v3Dot(prevT, currT)));
+    let rk = segRight[k - 1];
+    let uk = segUp[k - 1];
     if (sinA > 1e-6) {
       const axisUnit = v3Scale(rotAxis, 1 / sinA);
       const angle = Math.atan2(sinA, cosA);
-      right = v3Norm(rotateVectorAroundAxis(right, axisUnit, angle), right);
-      up = v3Norm(rotateVectorAroundAxis(up, axisUnit, angle), up);
+      rk = v3Norm(rotateVectorAroundAxis(rk, axisUnit, angle), rk);
+      uk = v3Norm(rotateVectorAroundAxis(uk, axisUnit, angle), uk);
+    } else if (cosA < -0.999) {
+      rk = v3Scale(rk, -1);
     }
-    frames.push({ origin: pathPts[i], right, up, tangent: currT });
+    segRight.push(rk);
+    segUp.push(uk);
+  }
+
+  for (let i = 0; i < pathPts.length; i++) {
+    if (i === 0) {
+      frames.push({
+        origin: pathPts[0],
+        right: segRight[0],
+        up: segUp[0],
+        unitRight: segRight[0],
+        unitUp: segUp[0],
+        segRightOut: segRight[0],
+        segUpOut: segUp[0],
+        tangent: tangents[0],
+      });
+      continue;
+    }
+
+    if (i === pathPts.length - 1) {
+      const last = segT.length - 1;
+      frames.push({
+        origin: pathPts[i],
+        right: segRight[last],
+        up: segUp[last],
+        unitRight: segRight[last],
+        unitUp: segUp[last],
+        tangent: tangents[i],
+      });
+      continue;
+    }
+
+    const tPrev = segT[i - 1];
+    const tNext = segT[i];
+    const rIn = segRight[i - 1];
+    const uIn = segUp[i - 1];
+    const sum = v3Add(tPrev, tNext);
+
+    if (v3Len(sum) <= 1e-5) {
+      frames.push({
+        origin: pathPts[i],
+        right: rIn,
+        up: uIn,
+        unitRight: rIn,
+        unitUp: uIn,
+        segRightOut: segRight[i],
+        segUpOut: segUp[i],
+        tangent: tNext,
+      });
+      continue;
+    }
+
+    const miterNormal = v3Norm(sum);
+    // Unit orthogonal frame aligned to bisector tangent (used for smooth arc normals)
+    const halfAxis = v3Cross(tPrev, miterNormal);
+    const sinHalf = v3Len(halfAxis);
+    const cosHalf = Math.max(-1, Math.min(1, v3Dot(tPrev, miterNormal)));
+    let unitR = rIn;
+    let unitU = uIn;
+    if (sinHalf > 1e-6) {
+      const axisUnit = v3Scale(halfAxis, 1 / sinHalf);
+      const halfAngle = Math.atan2(sinHalf, cosHalf);
+      unitR = v3Norm(rotateVectorAroundAxis(rIn, axisUnit, halfAngle), rIn);
+      unitU = v3Norm(rotateVectorAroundAxis(uIn, axisUnit, halfAngle), uIn);
+    }
+
+    // Project incoming (rIn, uIn) along tPrev onto miter plane (dot(X - G, miterNormal) = 0)
+    // so every swept edge stays strictly parallel to its path segment (AB // FG, BD // GH)
+    const denom = Math.max(0.12, v3Dot(tPrev, miterNormal));
+    const miterRight = v3Sub(
+      rIn,
+      v3Scale(tPrev, v3Dot(rIn, miterNormal) / denom)
+    );
+    const miterUp = v3Sub(
+      uIn,
+      v3Scale(tPrev, v3Dot(uIn, miterNormal) / denom)
+    );
+
+    frames.push({
+      origin: pathPts[i],
+      right: miterRight,
+      up: miterUp,
+      unitRight: unitR,
+      unitUp: unitU,
+      segRightOut: segRight[i],
+      segUpOut: segUp[i],
+      tangent: miterNormal,
+    });
   }
 
   return frames;
@@ -1222,11 +1332,16 @@ export function sweepProfile(
     z: frame.origin.z + frame.right.z * px + frame.up.z * py,
   });
 
-  const mapNormal = (frame: SweepFrame, nx: number, ny: number): Vec3 =>
+  const mapUnitNormal = (
+    rightVec: Vec3,
+    upVec: Vec3,
+    nx: number,
+    ny: number
+  ): Vec3 =>
     v3Norm({
-      x: frame.right.x * nx + frame.up.x * ny,
-      y: frame.right.y * nx + frame.up.y * ny,
-      z: frame.right.z * nx + frame.up.z * ny,
+      x: rightVec.x * nx + upVec.x * ny,
+      y: rightVec.y * nx + upVec.y * ny,
+      z: rightVec.z * nx + upVec.z * ny,
     });
 
   const frameIsCrease = frames.map((_, fIdx) => {
@@ -1252,8 +1367,25 @@ export function sweepProfile(
       for (let f = 0; f < frames.length - 1; f++) {
         const f0 = frames[f];
         const f1 = frames[f + 1];
-        const n0 = mapNormal(f0, nx, ny);
-        const n1 = mapNormal(f1, nx, ny);
+        const segR = f0.segRightOut ?? f0.unitRight ?? f0.right;
+        const segU = f0.segUpOut ?? f0.unitUp ?? f0.up;
+        const segNorm = mapUnitNormal(segR, segU, nx, ny);
+        const n0 = frameIsCrease[f]
+          ? segNorm
+          : mapUnitNormal(
+              f0.unitRight ?? f0.right,
+              f0.unitUp ?? f0.up,
+              nx,
+              ny
+            );
+        const n1 = frameIsCrease[f + 1]
+          ? segNorm
+          : mapUnitNormal(
+              f1.unitRight ?? f1.right,
+              f1.unitUp ?? f1.up,
+              nx,
+              ny
+            );
 
         const v00 = mesh.addVertex(mapPoint(f0, a.x, a.y), n0);
         const v10 = mesh.addVertex(mapPoint(f0, b.x, b.y), n0);

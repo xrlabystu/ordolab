@@ -429,6 +429,19 @@ describe('/3d ThreeDViewer smoke test', () => {
     assert.equal(vignolaBtn.getAttribute('aria-pressed'), 'true');
     assert.equal(mitreBtn.getAttribute('aria-pressed'), 'false');
 
+    // 90-degree horizontal corner return depth controls
+    assert.ok(view.getByLabelText('Глубина поворота по углам (90°)'));
+    const returnNumInput = view.getByLabelText(
+      'Величина поворота по углам (мм)'
+    ) as HTMLInputElement;
+    assert.ok(Number(returnNumInput.value) > 0);
+    fireEvent.change(returnNumInput, { target: { value: '360' } });
+    assert.equal(returnNumInput.value, '360');
+    fireEvent.click(view.getByRole('button', { name: 'Без' }));
+    assert.equal(returnNumInput.value, '0');
+    fireEvent.click(view.getByRole('button', { name: '300' }));
+    assert.equal(returnNumInput.value, '300');
+
     // Per-element pediment placement assignment inside "Элементы профиля" block
     assert.ok(
       view.getByText(/Выберите элемент в списке выше, чтобы задать свойство для фронтона/)

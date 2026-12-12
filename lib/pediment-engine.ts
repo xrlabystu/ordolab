@@ -25,6 +25,8 @@ export interface PedimentBuildOptions {
   jointMode?: PedimentJointMode;
   /** Optional explicit optical projection ratio for raking height (defaults to cos(angle) for vignola, 1 for mitre). */
   projectionScaleFactor?: number;
+  /** Depth of 90-degree horizontal corner returns along -Z in mm (0 = flat facade without returns). */
+  returnDepthMm?: number;
   /** Per-element pediment placement override ('both' default, 'top' sloped only, 'bottom' horizontal only). */
   elementPlacements?: Record<string, PedimentElementPlacement>;
 }
@@ -66,6 +68,7 @@ export interface Pediment2DResult {
   combinedContour2D: Profile2D;
   mitreLines: PedimentMitreJoints;
   moldingBands: PedimentBandLine[];
+  returnDepthMm: number;
   elementPlacements: Record<string, PedimentElementPlacement>;
 }
 
@@ -524,6 +527,8 @@ export function buildPediment2D(
     applyMitreClip: false,
   });
 
+  const returnDepthMm = Math.max(0, options.returnDepthMm ?? 0);
+
   return {
     pedimentWidth,
     pedimentAngle,
@@ -543,6 +548,7 @@ export function buildPediment2D(
     combinedContour2D,
     mitreLines,
     moldingBands,
+    returnDepthMm,
     elementPlacements: { ...elementPlacements },
   };
 }

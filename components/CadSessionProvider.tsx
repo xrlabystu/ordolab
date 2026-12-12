@@ -92,6 +92,7 @@ export interface ThreeDSessionState {
     angleDeg: number;
     moldingMode: 'denticular' | 'mutular';
     jointMode: 'vignola' | 'mitre';
+    returnDepthMm: number;
     elementPlacements: Record<string, PedimentElementPlacement>;
   };
   lightingMode: LightingMode;
@@ -180,6 +181,7 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
     angleDeg: 22.5,
     moldingMode: 'denticular',
     jointMode: 'mitre',
+    returnDepthMm: 220,
     elementPlacements: {},
   },
   lightingMode: 'realistic',

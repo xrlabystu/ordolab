@@ -535,4 +535,235 @@ describe('Vignola Pediment Builder & Mitred 3D Sweep', () => {
     const dxfMixed = exportPedimentToDxf(ped2d);
     assert.ok(dxfMixed.includes('MOLDING_BANDS'));
   });
+
+  it('builds watertight 90-degree horizontal corner returns matching a U-path miter at both corners', () => {
+    const cornice = buildClassicalCorniceProfile();
+    const width = 1600;
+    const halfW = width * 0.5;
+    const angle = 22.5;
+    const alphaRad = (angle * Math.PI) / 180;
+    const apexY = halfW * Math.tan(alphaRad);
+    const H = cornice.bounds.heightMm;
+    const profW = cornice.bounds.widthMm;
+    const returnDepth = 260;
+
+    for (const jointMode of ['mitre', 'vignola'] as const) {
+      const mesh = buildPedimentMesh(cornice, {
+        pedimentWidth: width,
+        pedimentAngle: angle,
+        jointMode,
+        moldingMode: 'denticular',
+        returnDepthMm: returnDepth,
+        lodLevel: 'mid',
+      });
+
+      assertMeshCleanAndWatertight(mesh, `PedimentReturn(${jointMode})`);
+      assert.ok(
+        Math.abs(mesh.meta.boundingBox.min.z - -returnDepth) < 1e-1,
+        `Expected minZ ≈ -${returnDepth}, got ${mesh.meta.boundingBox.min.z}`
+      );
+      assert.ok(
+        Math.abs(mesh.meta.boundingBox.max.z - profW) < 1e-1,
+        `Expected maxZ ≈ ${profW}, got ${mesh.meta.boundingBox.max.z}`
+      );
+      assert.ok(
+        Math.abs(mesh.meta.boundingBox.min.x - -(halfW + profW)) < 1e-1,
+        `Expected minX ≈ -${halfW + profW}, got ${mesh.meta.boundingBox.min.x}`
+      );
+      assert.ok(
+        Math.abs(mesh.meta.boundingBox.max.x - (halfW + profW)) < 1e-1,
+        `Expected maxX ≈ ${halfW + profW}, got ${mesh.meta.boundingBox.max.x}`
+      );
+
+      // Verify exact 45-degree corner miter points exist at (halfW + profW, y, profW)
+      let foundRightOuterCorner = false;
+      let foundLeftOuterCorner = false;
+      for (let i = 0; i < mesh.positions.length; i += 3) {
+        const x = mesh.positions[i];
+        const z = mesh.positions[i + 2];
+        if (Math.abs(x - (halfW + profW)) < 1e-1 && Math.abs(z - profW) < 1e-1) {
+          foundRightOuterCorner = true;
+        }
+        if (Math.abs(x + (halfW + profW)) < 1e-1 && Math.abs(z - profW) < 1e-1) {
+          foundLeftOuterCorner = true;
+        }
+      }
+      assert.equal(foundRightOuterCorner, true, 'Expected 45° outer right U-miter vertex');
+      assert.equal(foundLeftOuterCorner, true, 'Expected 45° outer left U-miter vertex');
+    }
+
+    const raycastMaxYAtXZ = (mesh: TessellationResult, qx: number, qz: number): number => {
+      let bestY = -Infinity;
+      for (let i = 0; i < mesh.indices.length; i += 3) {
+        const i0 = mesh.indices[i];
+        const i1 = mesh.indices[i + 1];
+        const i2 = mesh.indices[i + 2];
+        const ax = mesh.positions[i0 * 3];
+        const ay = mesh.positions[i0 * 3 + 1];
+        const az = mesh.positions[i0 * 3 + 2];
+        const bx = mesh.positions[i1 * 3];
+        const by = mesh.positions[i1 * 3 + 1];
+        const bz = mesh.positions[i1 * 3 + 2];
+        const cx = mesh.positions[i2 * 3];
+        const cy = mesh.positions[i2 * 3 + 1];
+        const cz = mesh.positions[i2 * 3 + 2];
+
+        const v0x = cx - ax;
+        const v0z = cz - az;
+        const v1x = bx - ax;
+        const v1z = bz - az;
+        const v2x = qx - ax;
+        const v2z = qz - az;
+
+        const dot00 = v0x * v0x + v0z * v0z;
+        const dot01 = v0x * v1x + v0z * v1z;
+        const dot02 = v0x * v2x + v0z * v2z;
+        const dot11 = v1x * v1x + v1z * v1z;
+        const dot12 = v1x * v2x + v1z * v2z;
+
+        const denom = dot00 * dot11 - dot01 * dot01;
+        if (Math.abs(denom) < 1e-8) continue;
+        const inv = 1 / denom;
+        const u = (dot11 * dot02 - dot01 * dot12) * inv;
+        const v = (dot00 * dot12 - dot01 * dot02) * inv;
+        if (u >= -1e-4 && v >= -1e-4 && u + v <= 1 + 1e-4) {
+          const yHit = ay + u * (cy - ay) + v * (by - ay);
+          if (yHit > bestY) bestY = yHit;
+        }
+      }
+      return bestY;
+    };
+
+    // Combined mixed placements ('top', 'both', 'bottom') + 90-degree return across both joint modes
+    for (const jointMode of ['mitre', 'vignola'] as const) {
+      const mixedReturn = buildPedimentMesh(cornice, {
+        pedimentWidth: width,
+        pedimentAngle: angle,
+        jointMode,
+        moldingMode: jointMode === 'mitre' ? 'mutular' : 'denticular',
+        returnDepthMm: returnDepth,
+        lodLevel: 'mid',
+        elementPlacements: {
+          c1: 'top',
+          c2: 'top',
+          c4: 'both',
+          c5: 'both',
+          c6: 'bottom',
+          c7: 'bottom',
+          c8: 'bottom',
+        },
+      });
+      assertMeshCleanAndWatertight(mixedReturn, `PedimentMixedWithReturn(${jointMode})`);
+
+      const checkRange = (elId: string) => {
+        const r = mixedReturn.meta.elementRanges.find((e) => e.elementId === elId);
+        assert.ok(r, `Missing range for ${elId}`);
+        let minZ = Infinity;
+        let maxY = -Infinity;
+        let hasMiddleHoriz = false;
+        let hasLeftReturn = false;
+        let hasRightReturn = false;
+        for (let i = r.startIndex; i < r.startIndex + r.count; i += 3) {
+          let triMinX = Infinity;
+          let triMaxX = -Infinity;
+          let triMaxY = -Infinity;
+          let triMinZ = Infinity;
+          for (let k = 0; k < 3; k++) {
+            const vi = mixedReturn.indices[i + k];
+            const x = mixedReturn.positions[vi * 3];
+            const y = mixedReturn.positions[vi * 3 + 1];
+            const z = mixedReturn.positions[vi * 3 + 2];
+            minZ = Math.min(minZ, z);
+            maxY = Math.max(maxY, y);
+            triMinX = Math.min(triMinX, x);
+            triMaxX = Math.max(triMaxX, x);
+            triMaxY = Math.max(triMaxY, y);
+            triMinZ = Math.min(triMinZ, z);
+          }
+          if (triMinX < -width * 0.4 && triMaxX > width * 0.4 && triMaxY <= H + 1e-2) {
+            hasMiddleHoriz = true;
+          }
+          if (triMinZ < -returnDepth + 1 && triMaxX <= -halfW + 1e-1) {
+            hasLeftReturn = true;
+          }
+          if (triMinZ < -returnDepth + 1 && triMinX >= halfW - 1e-1) {
+            hasRightReturn = true;
+          }
+        }
+        return { minZ, maxY, hasMiddleHoriz, hasLeftReturn, hasRightReturn };
+      };
+
+      // 'top' element c2 MUST turn 90° on both side returns, stay absent from middle horizontal, and reach apex
+      const c2Stats = checkRange('c2');
+      assert.ok(
+        Math.abs(c2Stats.minZ - -returnDepth) < 1e-1,
+        `Expected "top" element c2 to turn 90° along -Z (${jointMode}), got minZ=${c2Stats.minZ}`
+      );
+      assert.equal(c2Stats.hasLeftReturn, true, 'Expected c2 on left 90° return');
+      assert.equal(c2Stats.hasRightReturn, true, 'Expected c2 on right 90° return');
+      assert.equal(
+        c2Stats.hasMiddleHoriz,
+        false,
+        'Expected "top" element c2 absent horizontally across middle span'
+      );
+      assert.ok(c2Stats.maxY > apexY, 'Expected "top" element c2 to reach apex');
+
+      const bottomOnly = checkRange('c8');
+      assert.ok(
+        Math.abs(bottomOnly.minZ - -returnDepth) < 1e-1,
+        'Expected "bottom" element to return along -Z'
+      );
+      assert.equal(bottomOnly.hasMiddleHoriz, true, 'Expected c8 along middle horizontal span');
+      assert.ok(bottomOnly.maxY <= H + 1e-2, 'Expected "bottom" element not to climb gable');
+
+      const bothEl = checkRange('c4');
+      assert.ok(
+        Math.abs(bothEl.minZ - -returnDepth) < 1e-1,
+        'Expected "both" element to return along -Z'
+      );
+      assert.equal(bothEl.hasMiddleHoriz, true, 'Expected c4 along middle horizontal span');
+      assert.ok(bothEl.maxY > apexY, 'Expected "both" element to reach apex');
+
+      // Top-view verification: upper sloped plane covers the entire XZ footprint including 90° returns
+      const halfWOuter = halfW + profW;
+      const sampleXs = [-halfWOuter + 5, -halfW - 15, -halfW + 40, -100, 100, halfW - 40, halfW + 15, halfWOuter - 5];
+      const sampleZs = [-returnDepth + 5, -returnDepth * 0.5, -5, 5, profW * 0.5, profW - 5];
+      for (const sx of sampleXs) {
+        const expectedRoofY = H + (halfWOuter - Math.abs(sx)) * Math.tan(alphaRad);
+        for (const sz of sampleZs) {
+          const hitY = raycastMaxYAtXZ(mixedReturn, sx, sz);
+          assert.ok(
+            Math.abs(hitY - expectedRoofY) < 0.15,
+            `Top-view roof mismatch at (${sx}, ${sz}) [${jointMode}]: expected ${expectedRoofY.toFixed(3)}, got ${hitY.toFixed(3)}`
+          );
+        }
+      }
+    }
+
+    // All-'top' edge case with 90° return stays watertight
+    const allTopReturn = buildPedimentMesh(cornice, {
+      pedimentWidth: width,
+      pedimentAngle: angle,
+      jointMode: 'mitre',
+      returnDepthMm: returnDepth,
+      lodLevel: 'mid',
+      elementPlacements: {
+        c1: 'top',
+        c2: 'top',
+        c4: 'top',
+        c5: 'top',
+        c6: 'top',
+        c7: 'top',
+        c8: 'top',
+      },
+    });
+    assertMeshCleanAndWatertight(allTopReturn, 'PedimentAllTopWithReturn');
+
+    const ped2d = buildPediment2D(cornice, {
+      pedimentWidth: width,
+      pedimentAngle: angle,
+      returnDepthMm: returnDepth,
+    });
+    assert.equal(ped2d.returnDepthMm, returnDepth);
+  });
 });

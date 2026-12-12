@@ -1,4 +1,4 @@
-import type { Point2D } from '@/lib/cad-engine';
+import type { Line2D, Point2D } from '@/lib/cad-engine';
 import {
   computeArcSegments,
   computeMaxChordError,
@@ -7,6 +7,7 @@ import {
   type LodLevel,
 } from './lod';
 import {
+  trimProfileSegmentsAgainstMitreLine,
   validateProfile,
   type Profile2D,
   type ProfileSegment2D,
@@ -132,6 +133,7 @@ export interface PedimentParams extends TessellationOptions {
   pedimentAngle: number;
   moldingMode?: 'denticular' | 'mutular';
   jointMode?: 'vignola' | 'mitre';
+  returnDepthMm?: number;
   elementPlacements?: Record<string, PedimentElementPlacement>;
 }
 
@@ -139,11 +141,14 @@ export interface SweepMitreOptions extends TessellationOptions {
   closedPath?: boolean;
   orient?: 'tangent' | 'fixed';
   planarXY?: boolean;
+  alignProfileSpineToPath?: boolean;
   customFrames?: Array<{
     origin: Vec3;
     right: Vec3;
     up: Vec3;
     tangent: Vec3;
+    segRightOut?: Vec3;
+    segUpOut?: Vec3;
   }>;
 }
 
@@ -3006,7 +3011,8 @@ export function sweepMitreProfile(
 
   const sampled = buildSampledProfile(profile, pxPerMm, lod, false);
   const yOffset = profile.bounds.minY;
-  const xOffset = isPlanarXY ? profile.bounds.minX : 0;
+  const xOffset =
+    isPlanarXY || options.alignProfileSpineToPath ? profile.bounds.minX : 0;
   const isClosed = profile.closed && sampled.closedLoop.length >= 3;
   const allSegs = [...profile.segments, ...profile.closingSegments];
   const creaseTable = buildSegmentCreaseTable(
@@ -3035,8 +3041,8 @@ export function sweepMitreProfile(
           up: cf.up,
           unitRight: v3Norm(cf.right),
           unitUp: v3Norm(cf.up),
-          segRightOut: cf.right,
-          segUpOut: isPlanarXY ? uSeg : v3Norm(cf.up),
+          segRightOut: cf.segRightOut ?? cf.right,
+          segUpOut: cf.segUpOut ?? (isPlanarXY ? uSeg : v3Norm(cf.up)),
           tangent: cf.tangent,
         };
       })
@@ -3222,6 +3228,102 @@ export function sweepMitreProfile(
   });
 }
 
+function buildPedimentRoofPrism(
+  halfWOuter: number,
+  yEave: number,
+  alphaRad: number,
+  returnDepth: number,
+  lod: LodConfig,
+  hasApproxSplines: boolean,
+  warnings: string[]
+): TessellationResult {
+  const mesh = new MeshAccumulator();
+  const yApex = yEave + halfWOuter * Math.tan(alphaRad);
+
+  const fl = v3(-halfWOuter, yEave, 0);
+  const fr = v3(halfWOuter, yEave, 0);
+  const fc = v3(0, yApex, 0);
+  const bl = v3(-halfWOuter, yEave, -returnDepth);
+  const br = v3(halfWOuter, yEave, -returnDepth);
+  const bc = v3(0, yApex, -returnDepth);
+
+  const id = '__pediment_roof__';
+  const name = 'Скат крыши фронтона';
+
+  // Front triangle (+Z)
+  const nFront = v3(0, 0, 1);
+  mesh.addTriangle(
+    mesh.addVertex(fl, nFront),
+    mesh.addVertex(fr, nFront),
+    mesh.addVertex(fc, nFront),
+    id,
+    name
+  );
+
+  // Back triangle (-Z)
+  const nBack = v3(0, 0, -1);
+  mesh.addTriangle(
+    mesh.addVertex(br, nBack),
+    mesh.addVertex(bl, nBack),
+    mesh.addVertex(bc, nBack),
+    id,
+    name
+  );
+
+  // Left roof slope (-sin(a), +cos(a), 0)
+  const nLeftSlope = v3(-Math.sin(alphaRad), Math.cos(alphaRad), 0);
+  mesh.addQuad(
+    mesh.addVertex(fl, nLeftSlope),
+    mesh.addVertex(fc, nLeftSlope),
+    mesh.addVertex(bc, nLeftSlope),
+    mesh.addVertex(bl, nLeftSlope),
+    id,
+    name
+  );
+
+  // Right roof slope (+sin(a), +cos(a), 0)
+  const nRightSlope = v3(Math.sin(alphaRad), Math.cos(alphaRad), 0);
+  mesh.addQuad(
+    mesh.addVertex(fc, nRightSlope),
+    mesh.addVertex(fr, nRightSlope),
+    mesh.addVertex(br, nRightSlope),
+    mesh.addVertex(bc, nRightSlope),
+    id,
+    name
+  );
+
+  // Bottom horizontal soffit (-Y)
+  const nBottom = v3(0, -1, 0);
+  mesh.addQuad(
+    mesh.addVertex(fl, nBottom),
+    mesh.addVertex(bl, nBottom),
+    mesh.addVertex(br, nBottom),
+    mesh.addVertex(fr, nBottom),
+    id,
+    name
+  );
+
+  mesh.addEdge(fc, bc);
+  mesh.addEdge(fl, bl);
+  mesh.addEdge(fr, br);
+  mesh.addEdge(fl, fc);
+  mesh.addEdge(fc, fr);
+  mesh.addEdge(fl, fr);
+  mesh.addEdge(bl, bc);
+  mesh.addEdge(bc, br);
+  mesh.addEdge(bl, br);
+
+  return mesh.finalize({
+    operator: 'pediment',
+    lodLevel: lod.level,
+    effectiveTargetSegmentPx: lod.targetSegmentPx,
+    lodDowngraded: false,
+    maxChordErrorMm: 0,
+    hasApproxSplines,
+    warnings,
+  });
+}
+
 /**
  * Builds a complete watertight 3D Vignola classical pediment assembly (horizontal cornice +
  * left & right sloped raking cornices) supporting both exact bisector mitre joints (`'mitre'`)
@@ -3270,9 +3372,19 @@ export function buildPedimentMesh(
         }
         return s;
       });
+      let newMaxX = profile.bounds.maxX;
+      for (const s of newSegs) {
+        if (s.start.x > newMaxX) newMaxX = s.start.x;
+        if (s.end.x > newMaxX) newMaxX = s.end.x;
+      }
       const candidateProfile: Profile2D = {
         ...profile,
         segments: newSegs,
+        bounds: {
+          ...profile.bounds,
+          maxX: newMaxX,
+          widthMm: Math.max(0, newMaxX - profile.bounds.minX),
+        },
       };
       if (validateProfile(newSegs, profile.closingSegments).isValid) {
         workingProfile = candidateProfile;
@@ -3307,13 +3419,15 @@ export function buildPedimentMesh(
     tangent: v3(-Math.cos(alphaRad), -Math.sin(alphaRad), 0),
   };
 
+  const returnDepth = Math.max(0, params.returnDepthMm ?? 0);
+  const hasReturn = returnDepth > 1e-3;
   const explicitPlacements = params.elementPlacements ?? {};
   const hasCustomPlacement = workingProfile.segments.some((s) => {
     const p = explicitPlacements[s.elementId];
     return p === 'top' || p === 'bottom';
   });
 
-  if (!hasCustomPlacement) {
+  if (!hasCustomPlacement && !hasReturn) {
     return sweepMitreProfile(
       workingProfile,
       [pLeft, pRight, pApex],
@@ -3331,7 +3445,7 @@ export function buildPedimentMesh(
   const pxPerMm = params.pxPerMm ?? 4;
   const { lod, downgraded } = buildAdaptiveLodWithBudget(params, (candidate) => {
     const s = buildSampledProfile(workingProfile, pxPerMm, candidate, false);
-    return s.vertices.length * 6;
+    return s.vertices.length * (hasReturn ? 8 : 6);
   });
 
   const warnings = workingProfile.validation.warnings.map((w) => w.message);
@@ -3394,6 +3508,7 @@ export function buildPedimentMesh(
   }
 
   const axisMinX = workingProfile.bounds.minX;
+  const axisMinY = workingProfile.bounds.minY;
   const parts: TessellationResult[] = [];
   const commonSubOpts: TessellationOptions = {
     lodLevel: lod.level,
@@ -3403,6 +3518,99 @@ export function buildPedimentMesh(
     targetSegmentPxOverride: lod.targetSegmentPx,
   };
 
+  // U-shaped ("П-образный") horizontal sweep path when 90° corner returns are active
+  const pLeftBack = v3(-halfW, 0, -returnDepth);
+  const pRightBack = v3(halfW, 0, -returnDepth);
+  const uFrames = [
+    {
+      origin: pLeftBack,
+      right: v3(-1, 0, 0),
+      up: v3(0, 1, 0),
+      tangent: v3(0, 0, 1),
+      segRightOut: v3(-1, 0, 0),
+      segUpOut: v3(0, 1, 0),
+    },
+    {
+      origin: pLeft,
+      right: v3(-1, 0, 1),
+      up: v3(0, 1, 0),
+      tangent: v3(1, 0, 0),
+      segRightOut: v3(0, 0, 1),
+      segUpOut: v3(0, 1, 0),
+    },
+    {
+      origin: pRight,
+      right: v3(1, 0, 1),
+      up: v3(0, 1, 0),
+      tangent: v3(0, 0, -1),
+      segRightOut: v3(1, 0, 0),
+      segUpOut: v3(0, 1, 0),
+    },
+    {
+      origin: pRightBack,
+      right: v3(1, 0, 0),
+      up: v3(0, 1, 0),
+      tangent: v3(0, 0, -1),
+      segRightOut: v3(1, 0, 0),
+      segUpOut: v3(0, 1, 0),
+    },
+  ];
+  const uPath = [pLeftBack, pLeft, pRight, pRightBack];
+
+  // Straight 90° side-return leg frames for 'top' elements so 90° turns always carry the full profile
+  const leftReturnFrames = [
+    {
+      origin: pLeftBack,
+      right: v3(-1, 0, 0),
+      up: v3(0, 1, 0),
+      tangent: v3(0, 0, 1),
+      segRightOut: v3(-1, 0, 0),
+      segUpOut: v3(0, 1, 0),
+    },
+    {
+      origin: pLeft,
+      right: v3(-1, 0, 0),
+      up: v3(0, 1, 0),
+      tangent: v3(0, 0, 1),
+      segRightOut: v3(-1, 0, 0),
+      segUpOut: v3(0, 1, 0),
+    },
+  ];
+  const rightReturnFrames = [
+    {
+      origin: pRight,
+      right: v3(1, 0, 0),
+      up: v3(0, 1, 0),
+      tangent: v3(0, 0, -1),
+      segRightOut: v3(1, 0, 0),
+      segUpOut: v3(0, 1, 0),
+    },
+    {
+      origin: pRightBack,
+      right: v3(1, 0, 0),
+      up: v3(0, 1, 0),
+      tangent: v3(0, 0, -1),
+      segRightOut: v3(1, 0, 0),
+      segUpOut: v3(0, 1, 0),
+    },
+  ];
+
+  const sinA = Math.max(1e-4, Math.sin(alphaRad));
+  const cotA = Math.cos(alphaRad) / sinA;
+
+  // Compute horizontal-cornice top elevation & raking top elevation across non-zero-height blocks
+  let maxHorizPy = 0;
+  let rakingMaxPy = 0;
+  let hasRakingBlocks = false;
+  let hasHorizBlocks = false;
+  const activeBlocks: Array<{
+    placement: PedimentElementPlacement;
+    segments: ProfileSegment2D[];
+    sub: Profile2D;
+    relMinY: number;
+    relMaxY: number;
+  }> = [];
+
   for (const block of blocks) {
     let minBlockY = Infinity;
     let maxBlockY = -Infinity;
@@ -3410,9 +3618,7 @@ export function buildPedimentMesh(
       minBlockY = Math.min(minBlockY, s.start.y, s.end.y);
       maxBlockY = Math.max(maxBlockY, s.start.y, s.end.y);
     }
-    if (maxBlockY - minBlockY < 1e-4) {
-      continue;
-    }
+    if (maxBlockY - minBlockY < 1e-4) continue;
 
     const sub = buildSubProfileForBlock(
       workingProfile,
@@ -3420,38 +3626,288 @@ export function buildPedimentMesh(
       axisMinX,
       workingProfile.closed
     );
-
-    if (block.placement === 'both') {
-      parts.push(
-        sweepMitreProfile(sub, [pLeft, pRight, pApex], [pLeft, pRight, pApex], {
-          ...commonSubOpts,
-          closedPath: true,
-          planarXY: true,
-          orient: 'tangent',
-          customFrames: [fLeft, fRight, fApex],
-        })
-      );
-    } else if (block.placement === 'top') {
-      parts.push(
-        sweepMitreProfile(sub, [pRight, pApex, pLeft], [pRight, pApex, pLeft], {
-          ...commonSubOpts,
-          closedPath: false,
-          planarXY: true,
-          orient: 'tangent',
-          customFrames: [fRight, fApex, fLeft],
-        })
-      );
-    } else {
-      parts.push(
-        sweepMitreProfile(sub, [pLeft, pRight], [pLeft, pRight], {
-          ...commonSubOpts,
-          closedPath: false,
-          planarXY: true,
-          orient: 'tangent',
-          customFrames: [fLeft, fRight],
-        })
-      );
+    const subSampled = buildSampledProfile(sub, pxPerMm, lod, false);
+    let relMinY = Infinity;
+    let relMaxY = -Infinity;
+    for (const v of subSampled.vertices) {
+      if (v.y < relMinY) relMinY = v.y;
+      if (v.y > relMaxY) relMaxY = v.y;
     }
+    if (!Number.isFinite(relMinY) || relMaxY - relMinY < 1e-4) continue;
+
+    activeBlocks.push({
+      placement: block.placement,
+      segments: block.segments,
+      sub,
+      relMinY,
+      relMaxY,
+    });
+
+    if (block.placement === 'both' || block.placement === 'bottom') {
+      hasHorizBlocks = true;
+      if (relMaxY > maxHorizPy) maxHorizPy = relMaxY;
+    }
+    if (block.placement === 'both' || block.placement === 'top') {
+      hasRakingBlocks = true;
+      if (relMaxY > rakingMaxPy) rakingMaxPy = relMaxY;
+    }
+  }
+
+  let actualMaxX = workingProfile.bounds.maxX;
+  for (const s of [...workingProfile.segments, ...workingProfile.closingSegments]) {
+    if (s.start.x > actualMaxX) actualMaxX = s.start.x;
+    if (s.end.x > actualMaxX) actualMaxX = s.end.x;
+  }
+  const actualProfWidth = Math.max(workingProfile.bounds.widthMm, actualMaxX - axisMinX);
+  const fullHeight = workingProfile.bounds.heightMm;
+  const halfWOuter = halfW + actualProfWidth;
+  const topSlopeYAtApex = fullHeight + halfWOuter * Math.tan(alphaRad);
+  const apexOriginYOuter = topSlopeYAtApex - apexScaleY * rakingMaxPy;
+  const pApexOuter = v3(0, apexOriginYOuter, 0);
+  const fApexOuter = {
+    origin: pApexOuter,
+    right: v3(0, 0, 1),
+    up: v3(0, apexScaleY, 0),
+    tangent: v3(-Math.cos(alphaRad), -Math.sin(alphaRad), 0),
+  };
+
+  const emitRakingArmWithOuterClamp = (
+    armSub: Profile2D,
+    armMinY: number,
+    armMaxY: number,
+    armSegments?: ProfileSegment2D[]
+  ) => {
+    const clipY = maxHorizPy;
+    const armYTopAtOuter = fullHeight - apexScaleY * (rakingMaxPy - armMaxY);
+    const armYBotAtOuter = fullHeight - apexScaleY * (rakingMaxPy - armMinY);
+
+    if (armYBotAtOuter >= clipY - 1e-3) {
+      // Whole block sits above clipY all the way out to x = ±halfWOuter: clean plumb end caps
+      const outerOriginY = fullHeight - apexScaleY * rakingMaxPy;
+      const pRightOuter = v3(halfWOuter, outerOriginY, 0);
+      const pLeftOuter = v3(-halfWOuter, outerOriginY, 0);
+      const fRightOuter = {
+        origin: pRightOuter,
+        right: v3(0, 0, 1),
+        up: v3(0, apexScaleY, 0),
+        tangent: v3(-Math.cos(alphaRad), Math.sin(alphaRad), 0),
+      };
+      const fLeftOuter = {
+        origin: pLeftOuter,
+        right: v3(0, 0, 1),
+        up: v3(0, apexScaleY, 0),
+        tangent: v3(-Math.cos(alphaRad), -Math.sin(alphaRad), 0),
+      };
+      parts.push(
+        sweepMitreProfile(
+          armSub,
+          [pRightOuter, pApexOuter, pLeftOuter],
+          [pRightOuter, pApexOuter, pLeftOuter],
+          {
+            ...commonSubOpts,
+            closedPath: false,
+            planarXY: true,
+            orient: 'tangent',
+            customFrames: [fRightOuter, fApexOuter, fLeftOuter],
+          }
+        )
+      );
+      return;
+    }
+
+    if (armYTopAtOuter <= clipY + 1e-3) {
+      // Whole block meets y = clipY at x <= halfWOuter: clean horizontal cut at y = clipY
+      const cutUpMag = apexScaleY * cotA;
+      const cutOriginRightX = (apexOriginYOuter - clipY) * cotA;
+      const maxClearX = cutOriginRightX + armMaxY * cutUpMag;
+      if (maxClearX > 1.0) {
+        const pRightCut = v3(cutOriginRightX, clipY, 0);
+        const pLeftCut = v3(-cutOriginRightX, clipY, 0);
+        const fRightCut = {
+          origin: pRightCut,
+          right: v3(0, 0, 1),
+          up: v3(cutUpMag, 0, 0),
+          tangent: v3(-Math.cos(alphaRad), Math.sin(alphaRad), 0),
+        };
+        const fLeftCut = {
+          origin: pLeftCut,
+          right: v3(0, 0, 1),
+          up: v3(-cutUpMag, 0, 0),
+          tangent: v3(-Math.cos(alphaRad), -Math.sin(alphaRad), 0),
+        };
+        parts.push(
+          sweepMitreProfile(
+            armSub,
+            [pRightCut, pApexOuter, pLeftCut],
+            [pRightCut, pApexOuter, pLeftCut],
+            {
+              ...commonSubOpts,
+              closedPath: false,
+              planarXY: true,
+              orient: 'tangent',
+              customFrames: [fRightCut, fApexOuter, fLeftCut],
+            }
+          )
+        );
+      }
+      return;
+    }
+
+    // Block straddles y = clipY at x = ±halfWOuter (e.g. unscaled 'mitre' thickness on top-only band):
+    // split cleanly along horizontal plane py = splitLocalPy so upper arm caps plumb at ±halfWOuter
+    // and lower arm caps horizontally on y = clipY with zero overlap.
+    if (armSegments && armSegments.length > 0) {
+      const splitLocalPy = rakingMaxPy - (fullHeight - clipY) / apexScaleY;
+      const splitProfileY = axisMinY + splitLocalPy;
+      const splitPlane: Line2D = {
+        start: { x: axisMinX - 100, y: splitProfileY },
+        end: { x: axisMinX + actualProfWidth + 100, y: splitProfileY },
+      };
+
+      const upperSegs = trimProfileSegmentsAgainstMitreLine(
+        armSegments,
+        splitPlane,
+        'left'
+      );
+      if (upperSegs.length > 0 && armMaxY - splitLocalPy > 1e-2) {
+        const upperSub = buildSubProfileForBlock(
+          workingProfile,
+          upperSegs,
+          axisMinX,
+          workingProfile.closed
+        );
+        if (validateProfile(upperSub.segments, upperSub.closingSegments).isValid) {
+          emitRakingArmWithOuterClamp(upperSub, splitLocalPy, armMaxY);
+        }
+      }
+
+      const lowerSegs = trimProfileSegmentsAgainstMitreLine(
+        armSegments,
+        splitPlane,
+        'right'
+      );
+      if (lowerSegs.length > 0 && splitLocalPy - armMinY > 1e-2) {
+        const lowerSub = buildSubProfileForBlock(
+          workingProfile,
+          lowerSegs,
+          axisMinX,
+          workingProfile.closed
+        );
+        if (validateProfile(lowerSub.segments, lowerSub.closingSegments).isValid) {
+          emitRakingArmWithOuterClamp(lowerSub, armMinY, splitLocalPy);
+        }
+      }
+    }
+  };
+
+  for (const item of activeBlocks) {
+    const { placement, segments: blockSegments, sub, relMinY, relMaxY } = item;
+
+    if (placement === 'both') {
+      if (!hasReturn) {
+        parts.push(
+          sweepMitreProfile(sub, [pLeft, pRight, pApex], [pLeft, pRight, pApex], {
+            ...commonSubOpts,
+            closedPath: true,
+            planarXY: true,
+            orient: 'tangent',
+            customFrames: [fLeft, fRight, fApex],
+          })
+        );
+      } else {
+        // 1) Horizontal U-shaped ("П-образный") sweep across middle + both 90° returns
+        parts.push(
+          sweepMitreProfile(sub, uPath, [pLeft, pRight], {
+            ...commonSubOpts,
+            closedPath: false,
+            planarXY: false,
+            alignProfileSpineToPath: true,
+            orient: 'tangent',
+            customFrames: uFrames,
+          })
+        );
+
+        // 2) Raking slope arms extending out to halfWOuter and clipped cleanly to horizontal cornice
+        emitRakingArmWithOuterClamp(sub, relMinY, relMaxY, blockSegments);
+      }
+    } else if (placement === 'top') {
+      if (!hasReturn) {
+        parts.push(
+          sweepMitreProfile(sub, [pRight, pApex, pLeft], [pRight, pApex, pLeft], {
+            ...commonSubOpts,
+            closedPath: false,
+            planarXY: true,
+            orient: 'tangent',
+            customFrames: [fRight, fApex, fLeft],
+          })
+        );
+      } else {
+        // 1) 90° corner returns turn the ENTIRE profile unconditionally (including 'top' elements)
+        parts.push(
+          sweepMitreProfile(sub, [pLeftBack, pLeft], [], {
+            ...commonSubOpts,
+            closedPath: false,
+            planarXY: false,
+            alignProfileSpineToPath: true,
+            orient: 'tangent',
+            customFrames: leftReturnFrames,
+          })
+        );
+        parts.push(
+          sweepMitreProfile(sub, [pRight, pRightBack], [], {
+            ...commonSubOpts,
+            closedPath: false,
+            planarXY: false,
+            alignProfileSpineToPath: true,
+            orient: 'tangent',
+            customFrames: rightReturnFrames,
+          })
+        );
+
+        // 2) Middle section omits 'top' horizontally and uses 'top' on the raking slope
+        emitRakingArmWithOuterClamp(sub, relMinY, relMaxY, blockSegments);
+      }
+    } else {
+      if (!hasReturn) {
+        parts.push(
+          sweepMitreProfile(sub, [pLeft, pRight], [pLeft, pRight], {
+            ...commonSubOpts,
+            closedPath: false,
+            planarXY: true,
+            orient: 'tangent',
+            customFrames: [fLeft, fRight],
+          })
+        );
+      } else {
+        parts.push(
+          sweepMitreProfile(sub, uPath, [pLeft, pRight], {
+            ...commonSubOpts,
+            closedPath: false,
+            planarXY: false,
+            alignProfileSpineToPath: true,
+            orient: 'tangent',
+            customFrames: uFrames,
+          })
+        );
+      }
+    }
+  }
+
+  // When 90° returns and raking slopes are active, close the sloped gable roof surface over
+  // z ∈ [-returnDepth, 0] and x ∈ [-halfWOuter, +halfWOuter] so Top View is completely covered
+  if (hasReturn && hasRakingBlocks) {
+    const roofEaveY = hasHorizBlocks || fullHeight > 0 ? fullHeight : 0;
+    parts.push(
+      buildPedimentRoofPrism(
+        halfWOuter,
+        roofEaveY,
+        alphaRad,
+        returnDepth,
+        lod,
+        workingProfile.hasApproxSplines,
+        warnings
+      )
+    );
   }
 
   if (parts.length === 0) {

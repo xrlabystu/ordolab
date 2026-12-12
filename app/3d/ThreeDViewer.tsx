@@ -585,6 +585,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               pedimentAngle: threeDState.pediment.angleDeg,
               moldingMode: threeDState.pediment.moldingMode,
               jointMode: threeDState.pediment.jointMode,
+              returnDepthMm: threeDState.pediment.returnDepthMm,
               elementPlacements: threeDState.pediment.elementPlacements,
             },
           };
@@ -3329,6 +3330,80 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                         }`}
                       >
                         {deg}°
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Поворот по углам (90°)</span>
+                    <span className="font-mono text-slate-500 dark:text-neutral-400">
+                      {formatMmInUnit(
+                        threeDState.pediment.returnDepthMm,
+                        threeDState.displayUnit,
+                        activeProfile.partMm,
+                        activeProfile.moduleParts
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min={0}
+                      max={2000}
+                      step={10}
+                      aria-label="Глубина поворота по углам (90°)"
+                      value={threeDState.pediment.returnDepthMm}
+                      onChange={(e) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          pediment: {
+                            ...prev.pediment,
+                            returnDepthMm: Math.max(0, Number(e.target.value) || 0),
+                          },
+                        }))
+                      }
+                      className="flex-1 accent-amber-600"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={5000}
+                      step={10}
+                      aria-label="Величина поворота по углам (мм)"
+                      value={threeDState.pediment.returnDepthMm}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          pediment: {
+                            ...prev.pediment,
+                            returnDepthMm: Number.isFinite(raw) ? Math.max(0, raw) : 0,
+                          },
+                        }));
+                      }}
+                      className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 font-mono text-[11px] text-right"
+                    />
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[0, 150, 300, 500].map((val) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            pediment: { ...prev.pediment, returnDepthMm: val },
+                          }))
+                        }
+                        className={`py-1 px-1 rounded border text-[11px] font-mono cursor-pointer ${
+                          Math.abs(threeDState.pediment.returnDepthMm - val) < 0.5
+                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        {val === 0 ? 'Без' : `${val}`}
                       </button>
                     ))}
                   </div>

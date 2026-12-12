@@ -765,5 +765,162 @@ describe('Vignola Pediment Builder & Mitred 3D Sweep', () => {
       returnDepthMm: returnDepth,
     });
     assert.equal(ped2d.returnDepthMm, returnDepth);
+
+    // Tuscan window pediment regression: recessed narrow 'both' polochka + overhanging 'top' molding
+    const tuscan = compileElementsToProfile2D(
+      DEFAULT_PARTS_DATASET,
+      [
+        { id: 't_top_arc', name: 'quarter_val_top', args: { height: ['part', '*', 4] } },
+        { id: 't_top_step', name: 'line', args: { width: ['part', '*', -1], height: 0 } },
+        { id: 't_top_fillet', name: 'polochka', args: { length: ['part', '*', 1] } },
+        { id: 't_mid_strip', name: 'polochka', args: { length: ['part', '*', 1] } },
+        { id: 't_bot_cove', name: 'vikruzhka_up', args: { height: ['part', '*', 3] } },
+        { id: 't_bot_corona', name: 'polochka', args: { length: ['part', '*', 4] } },
+      ],
+      {
+        partMm: 10,
+        moduleParts: 12,
+        startXParts: 16.5,
+        close: true,
+        name: 'Тосканский карниз окна',
+      }
+    );
+    const tuscanW = 1000;
+    const tuscanHalfW = tuscanW * 0.5;
+    const tuscanReturn = 240;
+    const tuscanAngle = 22.5;
+    const tuscanAlpha = (tuscanAngle * Math.PI) / 180;
+    const tuscanProfW = tuscan.bounds.widthMm; // 165 mm
+    const tuscanH = tuscan.bounds.heightMm; // 130 mm
+    const stripX = 115; // t_mid_strip sits recessed at 11.5p < 16.5p (165 mm)
+    const maxHorizTuscanY = 80; // t_bot_corona (40) + t_bot_cove (30) + t_mid_strip (10)
+
+    for (const jointMode of ['mitre', 'vignola'] as const) {
+      const tuscanMesh = buildPedimentMesh(tuscan, {
+        pedimentWidth: tuscanW,
+        pedimentAngle: tuscanAngle,
+        jointMode,
+        moldingMode: 'denticular',
+        returnDepthMm: tuscanReturn,
+        lodLevel: 'mid',
+        elementPlacements: {
+          t_top_arc: 'top',
+          t_top_step: 'top',
+          t_top_fillet: 'top',
+          t_mid_strip: 'both',
+          t_bot_cove: 'bottom',
+          t_bot_corona: 'bottom',
+        },
+      });
+      assertMeshCleanAndWatertight(tuscanMesh, `TuscanReturnJunction(${jointMode})`);
+
+      // 1) Zero overhanging corner box artifact: for all z > 0, |x| <= halfW + z
+      for (let i = 0; i < tuscanMesh.positions.length; i += 3) {
+        const x = tuscanMesh.positions[i];
+        const z = tuscanMesh.positions[i + 2];
+        if (z > 1e-2) {
+          assert.ok(
+            Math.abs(x) <= tuscanHalfW + z + 1e-2,
+            `Overhanging vertex past 45° miter (${jointMode}): (${x.toFixed(3)}, ${tuscanMesh.positions[i + 1].toFixed(3)}, ${z.toFixed(3)})`
+          );
+        }
+      }
+
+      // 2) Top molding on 90° return reaches the 45° miter plane (z > 0), no flat z=0 seam
+      const topArcRange = tuscanMesh.meta.elementRanges.find(
+        (e) => e.elementId === 't_top_arc'
+      );
+      assert.ok(topArcRange, 'Expected t_top_arc range');
+      let maxTopArcReturnZ = -Infinity;
+      for (let i = topArcRange.startIndex; i < topArcRange.startIndex + topArcRange.count; i += 3) {
+        for (let k = 0; k < 3; k++) {
+          const vi = tuscanMesh.indices[i + k];
+          const x = tuscanMesh.positions[vi * 3];
+          const y = tuscanMesh.positions[vi * 3 + 1];
+          const z = tuscanMesh.positions[vi * 3 + 2];
+          if (x < -tuscanHalfW - 10 && y <= tuscanH + 1e-2) {
+            maxTopArcReturnZ = Math.max(maxTopArcReturnZ, z);
+          }
+        }
+      }
+      assert.ok(
+        Math.abs(maxTopArcReturnZ - tuscanProfW) < 1e-1,
+        `Expected 90° return t_top_arc to miter at z≈${tuscanProfW}, got ${maxTopArcReturnZ}`
+      );
+
+      // 3) Sloped narrow 'both' strip converges cleanly onto the exact 45° horizontal strip corner
+      const stripRange = tuscanMesh.meta.elementRanges.find(
+        (e) => e.elementId === 't_mid_strip'
+      );
+      assert.ok(stripRange, 'Expected t_mid_strip range');
+      let foundLeftSlopedTipAtCorner = false;
+      let foundRightSlopedTipAtCorner = false;
+      for (let i = stripRange.startIndex; i < stripRange.startIndex + stripRange.count; i += 3) {
+        let triMaxY = -Infinity;
+        let triHasApexSlope = false;
+        const pts: Array<{ x: number; y: number; z: number }> = [];
+        for (let k = 0; k < 3; k++) {
+          const vi = tuscanMesh.indices[i + k];
+          const pt = {
+            x: tuscanMesh.positions[vi * 3],
+            y: tuscanMesh.positions[vi * 3 + 1],
+            z: tuscanMesh.positions[vi * 3 + 2],
+          };
+          pts.push(pt);
+          triMaxY = Math.max(triMaxY, pt.y);
+          if (pt.y > maxHorizTuscanY + 1e-2) triHasApexSlope = true;
+        }
+        if (triHasApexSlope) {
+          for (const pt of pts) {
+            assert.ok(
+              Math.abs(pt.x) <= tuscanHalfW + stripX + 1e-2,
+              `Sloped strip overshot horizontal corner (${jointMode}): x=${pt.x}`
+            );
+            if (
+              Math.abs(pt.x + (tuscanHalfW + stripX)) < 1e-1 &&
+              Math.abs(pt.y - maxHorizTuscanY) < 1e-1 &&
+              Math.abs(pt.z - stripX) < 1e-1
+            ) {
+              foundLeftSlopedTipAtCorner = true;
+            }
+            if (
+              Math.abs(pt.x - (tuscanHalfW + stripX)) < 1e-1 &&
+              Math.abs(pt.y - maxHorizTuscanY) < 1e-1 &&
+              Math.abs(pt.z - stripX) < 1e-1
+            ) {
+              foundRightSlopedTipAtCorner = true;
+            }
+          }
+        }
+        assert.ok(triMaxY > 0);
+      }
+      assert.equal(
+        foundLeftSlopedTipAtCorner,
+        true,
+        `Expected sloped narrow strip to meet exact left 45° corner (${jointMode})`
+      );
+      assert.equal(
+        foundRightSlopedTipAtCorner,
+        true,
+        `Expected sloped narrow strip to meet exact right 45° corner (${jointMode})`
+      );
+
+      // 4) Top-view roof covers both 90° returns and 45° corner wedges seamlessly
+      const tuscanOuterW = tuscanHalfW + tuscanProfW;
+      const wedgePoints = [
+        { x: -(tuscanHalfW + 80), z: 20 },
+        { x: -(tuscanHalfW + 140), z: 10 },
+        { x: tuscanHalfW + 80, z: 20 },
+        { x: tuscanHalfW + 140, z: 10 },
+      ];
+      for (const wp of wedgePoints) {
+        const expectedY = tuscanH + (tuscanOuterW - Math.abs(wp.x)) * Math.tan(tuscanAlpha);
+        const hitY = raycastMaxYAtXZ(tuscanMesh, wp.x, wp.z);
+        assert.ok(
+          Math.abs(hitY - expectedY) < 0.15,
+          `45° wedge top-view mismatch at (${wp.x}, ${wp.z}): expected ${expectedY.toFixed(3)}, got ${hitY.toFixed(3)}`
+        );
+      }
+    }
   });
 });

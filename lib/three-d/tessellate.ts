@@ -3228,8 +3228,9 @@ export function sweepMitreProfile(
   });
 }
 
-function buildPedimentRoofPrism(
-  halfWOuter: number,
+function buildPedimentRoofWithWedges(
+  halfW: number,
+  actualProfWidth: number,
   yEave: number,
   alphaRad: number,
   returnDepth: number,
@@ -3238,80 +3239,82 @@ function buildPedimentRoofPrism(
   warnings: string[]
 ): TessellationResult {
   const mesh = new MeshAccumulator();
-  const yApex = yEave + halfWOuter * Math.tan(alphaRad);
+  const halfWOuter = halfW + actualProfWidth;
+  const tanA = Math.tan(alphaRad);
+  const yApex = yEave + halfWOuter * tanA;
+  const yShoulder = yEave + actualProfWidth * tanA;
 
-  const fl = v3(-halfWOuter, yEave, 0);
-  const fr = v3(halfWOuter, yEave, 0);
-  const fc = v3(0, yApex, 0);
-  const bl = v3(-halfWOuter, yEave, -returnDepth);
-  const br = v3(halfWOuter, yEave, -returnDepth);
-  const bc = v3(0, yApex, -returnDepth);
+  const blOut = v3(-halfWOuter, yEave, -returnDepth);
+  const brOut = v3(halfWOuter, yEave, -returnDepth);
+  const bApex = v3(0, yApex, -returnDepth);
+  const flOut = v3(-halfWOuter, yEave, actualProfWidth);
+  const frOut = v3(halfWOuter, yEave, actualProfWidth);
+  const flIn = v3(-halfW, yEave, 0);
+  const flTop = v3(-halfW, yShoulder, 0);
+  const frIn = v3(halfW, yEave, 0);
+  const frTop = v3(halfW, yShoulder, 0);
+  const fApex = v3(0, yApex, 0);
 
   const id = '__pediment_roof__';
   const name = 'Скат крыши фронтона';
 
-  // Front triangle (+Z)
+  const emitTri = (p0: Vec3, p1: Vec3, p2: Vec3, n: Vec3) => {
+    mesh.addTriangle(
+      mesh.addVertex(p0, n),
+      mesh.addVertex(p1, n),
+      mesh.addVertex(p2, n),
+      id,
+      name
+    );
+  };
+
+  // Front face at z = 0 (+Z)
   const nFront = v3(0, 0, 1);
-  mesh.addTriangle(
-    mesh.addVertex(fl, nFront),
-    mesh.addVertex(fr, nFront),
-    mesh.addVertex(fc, nFront),
-    id,
-    name
-  );
+  emitTri(flIn, frIn, frTop, nFront);
+  emitTri(flIn, frTop, flTop, nFront);
+  emitTri(flTop, frTop, fApex, nFront);
 
-  // Back triangle (-Z)
+  // Back face at z = -returnDepth (-Z)
   const nBack = v3(0, 0, -1);
-  mesh.addTriangle(
-    mesh.addVertex(br, nBack),
-    mesh.addVertex(bl, nBack),
-    mesh.addVertex(bc, nBack),
-    id,
-    name
-  );
+  emitTri(brOut, blOut, bApex, nBack);
 
-  // Left roof slope (-sin(a), +cos(a), 0)
+  // Left roof slope 5-gon fanned from reflex vertex flTop (-sinA, +cosA, 0)
   const nLeftSlope = v3(-Math.sin(alphaRad), Math.cos(alphaRad), 0);
-  mesh.addQuad(
-    mesh.addVertex(fl, nLeftSlope),
-    mesh.addVertex(fc, nLeftSlope),
-    mesh.addVertex(bc, nLeftSlope),
-    mesh.addVertex(bl, nLeftSlope),
-    id,
-    name
-  );
+  emitTri(flTop, fApex, bApex, nLeftSlope);
+  emitTri(flTop, bApex, blOut, nLeftSlope);
+  emitTri(flTop, blOut, flOut, nLeftSlope);
 
-  // Right roof slope (+sin(a), +cos(a), 0)
+  // Right roof slope 5-gon fanned from reflex vertex frTop (+sinA, +cosA, 0)
   const nRightSlope = v3(Math.sin(alphaRad), Math.cos(alphaRad), 0);
-  mesh.addQuad(
-    mesh.addVertex(fc, nRightSlope),
-    mesh.addVertex(fr, nRightSlope),
-    mesh.addVertex(br, nRightSlope),
-    mesh.addVertex(bc, nRightSlope),
-    id,
-    name
-  );
+  emitTri(frTop, bApex, fApex, nRightSlope);
+  emitTri(frTop, brOut, bApex, nRightSlope);
+  emitTri(frTop, frOut, brOut, nRightSlope);
 
-  // Bottom horizontal soffit (-Y)
+  // Bottom horizontal soffit 6-gon at y = yEave (-Y)
   const nBottom = v3(0, -1, 0);
-  mesh.addQuad(
-    mesh.addVertex(fl, nBottom),
-    mesh.addVertex(bl, nBottom),
-    mesh.addVertex(br, nBottom),
-    mesh.addVertex(fr, nBottom),
-    id,
-    name
-  );
+  emitTri(flOut, blOut, flIn, nBottom);
+  emitTri(flIn, blOut, brOut, nBottom);
+  emitTri(flIn, brOut, frIn, nBottom);
+  emitTri(frIn, brOut, frOut, nBottom);
 
-  mesh.addEdge(fc, bc);
-  mesh.addEdge(fl, bl);
-  mesh.addEdge(fr, br);
-  mesh.addEdge(fl, fc);
-  mesh.addEdge(fc, fr);
-  mesh.addEdge(fl, fr);
-  mesh.addEdge(bl, bc);
-  mesh.addEdge(bc, br);
-  mesh.addEdge(bl, br);
+  // Left & right 45-degree corner wedge caps
+  const invSqrt2 = 1 / Math.SQRT2;
+  emitTri(flOut, flIn, flTop, v3(invSqrt2, 0, invSqrt2));
+  emitTri(frIn, frOut, frTop, v3(-invSqrt2, 0, invSqrt2));
+
+  mesh.addEdge(fApex, bApex);
+  mesh.addEdge(flOut, blOut);
+  mesh.addEdge(frOut, brOut);
+  mesh.addEdge(flOut, flTop);
+  mesh.addEdge(flTop, fApex);
+  mesh.addEdge(fApex, frTop);
+  mesh.addEdge(frTop, frOut);
+  mesh.addEdge(blOut, bApex);
+  mesh.addEdge(bApex, brOut);
+  mesh.addEdge(blOut, brOut);
+  mesh.addEdge(flOut, flIn);
+  mesh.addEdge(flIn, frIn);
+  mesh.addEdge(frIn, frOut);
 
   return mesh.finalize({
     operator: 'pediment',
@@ -3320,6 +3323,448 @@ function buildPedimentRoofPrism(
     lodDowngraded: false,
     maxChordErrorMm: 0,
     hasApproxSplines,
+    warnings,
+  });
+}
+
+interface RawMeshTri {
+  a: Vec3;
+  b: Vec3;
+  c: Vec3;
+  n: Vec3;
+  elementId: string;
+  elementName: string;
+}
+
+function quantKey3D(p: Vec3): string {
+  return `${Math.round(p.x * 1000)},${Math.round(p.y * 1000)},${Math.round(p.z * 1000)}`;
+}
+
+function intersectEdgeAtY(p: Vec3, q: Vec3, targetY: number): Vec3 {
+  const low = p.y <= q.y ? p : q;
+  const high = p.y <= q.y ? q : p;
+  const dy = high.y - low.y;
+  if (dy < 1e-9) return { x: low.x, y: targetY, z: low.z };
+  const t = (targetY - low.y) / dy;
+  return {
+    x: low.x + (high.x - low.x) * t,
+    y: targetY,
+    z: low.z + (high.z - low.z) * t,
+  };
+}
+
+function clipClosedTrisAboveY(
+  tris: RawMeshTri[],
+  clipY: number
+): RawMeshTri[] {
+  const snapY = (p: Vec3): Vec3 =>
+    Math.abs(p.y - clipY) < 1e-3 ? { x: p.x, y: clipY, z: p.z } : p;
+
+  let hasAnyBelow = false;
+  for (const t of tris) {
+    if (
+      t.a.y < clipY - 1e-3 ||
+      t.b.y < clipY - 1e-3 ||
+      t.c.y < clipY - 1e-3
+    ) {
+      hasAnyBelow = true;
+      break;
+    }
+  }
+  if (!hasAnyBelow) {
+    return tris;
+  }
+
+  const candidateTris: RawMeshTri[] = [];
+  for (const t of tris) {
+    const a = snapY(t.a);
+    const b = snapY(t.b);
+    const c = snapY(t.c);
+
+    const verts = [a, b, c];
+    const aboveFlags = verts.map((v) => v.y > clipY);
+    const aboveCount =
+      (aboveFlags[0] ? 1 : 0) +
+      (aboveFlags[1] ? 1 : 0) +
+      (aboveFlags[2] ? 1 : 0);
+
+    if (aboveCount === 0) continue;
+
+    if (
+      a.y >= clipY &&
+      b.y >= clipY &&
+      c.y >= clipY
+    ) {
+      candidateTris.push({ ...t, a, b, c });
+      continue;
+    }
+
+    // Standard Sutherland-Hodgman polygon clip against half-space y >= clipY
+    const polyOut: Vec3[] = [];
+    for (let i = 0; i < 3; i++) {
+      const curr = verts[i];
+      const next = verts[(i + 1) % 3];
+      const currIn = curr.y >= clipY;
+      const nextIn = next.y >= clipY;
+      if (currIn && nextIn) {
+        polyOut.push(next);
+      } else if (currIn && !nextIn) {
+        polyOut.push(intersectEdgeAtY(curr, next, clipY));
+      } else if (!currIn && nextIn) {
+        polyOut.push(intersectEdgeAtY(curr, next, clipY));
+        polyOut.push(next);
+      }
+    }
+
+    if (polyOut.length === 3) {
+      candidateTris.push({ ...t, a: polyOut[0], b: polyOut[1], c: polyOut[2] });
+    } else if (polyOut.length === 4) {
+      candidateTris.push({ ...t, a: polyOut[0], b: polyOut[1], c: polyOut[2] });
+      candidateTris.push({ ...t, a: polyOut[0], b: polyOut[2], c: polyOut[3] });
+    }
+  }
+
+  // Canonicalize vertices by 1e-3 mm key so kept triangles & bottom cap match 1-to-1
+  const keyToVec = new Map<string, Vec3>();
+  const canon = (p: Vec3): { key: string; vec: Vec3 } => {
+    const key = quantKey3D(p);
+    let vec = keyToVec.get(key);
+    if (!vec) {
+      vec = p;
+      keyToVec.set(key, vec);
+    }
+    return { key, vec };
+  };
+
+  const keptTris: RawMeshTri[] = [];
+  const directedEdges = new Map<string, { u: string; v: string; count: number }>();
+
+  const addDirected = (u: string, v: string) => {
+    const ek = `${u}->${v}`;
+    const existing = directedEdges.get(ek);
+    if (existing) {
+      existing.count++;
+    } else {
+      directedEdges.set(ek, { u, v, count: 1 });
+    }
+  };
+
+  for (const t of candidateTris) {
+    const ca = canon(t.a);
+    const cb = canon(t.b);
+    const cc = canon(t.c);
+    if (ca.key === cb.key || cb.key === cc.key || cc.key === ca.key) continue;
+
+    // Also skip true zero-area collinear slivers while keeping edge counts consistent
+    const ux = cb.vec.x - ca.vec.x;
+    const uy = cb.vec.y - ca.vec.y;
+    const uz = cb.vec.z - ca.vec.z;
+    const vx = cc.vec.x - ca.vec.x;
+    const vy = cc.vec.y - ca.vec.y;
+    const vz = cc.vec.z - ca.vec.z;
+    const area =
+      0.5 *
+      Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+    if (area < 1e-6) continue;
+
+    keptTris.push({ ...t, a: ca.vec, b: cb.vec, c: cc.vec });
+    addDirected(ca.key, cb.key);
+    addDirected(cb.key, cc.key);
+    addDirected(cc.key, ca.key);
+  }
+
+  if (keptTris.length === 0) return [];
+
+  // Collect unmatched boundary half-edges (u -> v) and reverse to (v -> u) for bottom cap
+  const revAdj = new Map<string, string[]>();
+  for (const entry of directedEdges.values()) {
+    const opp = directedEdges.get(`${entry.v}->${entry.u}`);
+    const oppCount = opp ? opp.count : 0;
+    const diff = entry.count - oppCount;
+    for (let k = 0; k < diff; k++) {
+      const list = revAdj.get(entry.v) ?? [];
+      list.push(entry.u);
+      revAdj.set(entry.v, list);
+    }
+  }
+
+  const nBottom = v3(0, -1, 0);
+  while (true) {
+    let startNode: string | null = null;
+    for (const [k, nexts] of revAdj.entries()) {
+      if (nexts.length > 0) {
+        startNode = k;
+        break;
+      }
+    }
+    if (!startNode) break;
+
+    const loopKeys: string[] = [startNode];
+    let curr = startNode;
+    while (true) {
+      const nexts = revAdj.get(curr);
+      if (!nexts || nexts.length === 0) break;
+      const next = nexts.pop()!;
+      if (next === startNode) break;
+      loopKeys.push(next);
+      curr = next;
+      if (loopKeys.length > 20000) break;
+    }
+
+    if (loopKeys.length < 3) continue;
+    const pts2D: Point2D[] = loopKeys.map((k) => {
+      const pv = keyToVec.get(k)!;
+      return { x: pv.x, y: pv.z };
+    });
+    const tri2D = triangulatePolygonStrict2D(pts2D);
+    if (tri2D.triangles.length < 3) continue;
+
+    const ptByKey = new Map<string, Vec3>();
+    for (const k of loopKeys) {
+      ptByKey.set(k, keyToVec.get(k)!);
+    }
+    const resolve3D = (pt: Point2D): Vec3 => {
+      const exactKey = `${Math.round(pt.x * 1000)},${Math.round(clipY * 1000)},${Math.round(pt.y * 1000)}`;
+      return ptByKey.get(exactKey) ?? v3(pt.x, clipY, pt.y);
+    };
+
+    const pts3D = tri2D.points.map(resolve3D);
+    for (let i = 0; i < tri2D.triangles.length; i += 3) {
+      const p0 = pts3D[tri2D.triangles[i]];
+      const p1 = pts3D[tri2D.triangles[i + 1]];
+      const p2 = pts3D[tri2D.triangles[i + 2]];
+      // Ensure normal faces -Y (CCW in (x, z) has (p1-p0)x(p2-p0) along -Y)
+      const crY =
+        (p1.z - p0.z) * (p2.x - p0.x) - (p1.x - p0.x) * (p2.z - p0.z);
+      if (crY <= 0) {
+        keptTris.push({
+          a: p0,
+          b: p1,
+          c: p2,
+          n: nBottom,
+          elementId: '__cap__',
+          elementName: 'Торцевая грань',
+        });
+      } else {
+        keptTris.push({
+          a: p0,
+          b: p2,
+          c: p1,
+          n: nBottom,
+          elementId: '__cap__',
+          elementName: 'Торцевая грань',
+        });
+      }
+    }
+  }
+
+  return keptTris;
+}
+
+function buildSlopedGableArmMesh(
+  sub: Profile2D,
+  side: 'left' | 'right',
+  halfW: number,
+  axisMinX: number,
+  actualProfWidth: number,
+  fullHeight: number,
+  rakingMaxPy: number,
+  topSlopeYAtApex: number,
+  apexScaleY: number,
+  alphaRad: number,
+  clipY: number,
+  lod: LodConfig,
+  pxPerMm: number,
+  downgraded: boolean,
+  warnings: string[]
+): TessellationResult {
+  const signX = side === 'left' ? -1 : 1;
+  const tanA = Math.tan(alphaRad);
+  const sampled = buildSampledProfile(sub, pxPerMm, lod, false);
+  const isClosed = sub.closed && sampled.closedLoop.length >= 3;
+  const loopArea = isClosed ? signedArea2D(sampled.closedLoop) : -1;
+  const normalSign = loopArea >= 0 ? 1 : -1;
+
+  const mapCorner = (rawX: number, localPy: number): Vec3 => {
+    const localX = rawX - axisMinX;
+    const y =
+      localPy >= rakingMaxPy - 1e-4
+        ? fullHeight + Math.max(0, actualProfWidth - localX) * tanA
+        : localPy;
+    return v3(signX * (halfW + localX), y, localX);
+  };
+
+  const mapApex = (rawX: number, localPy: number): Vec3 => {
+    const localX = rawX - axisMinX;
+    const y = topSlopeYAtApex - apexScaleY * (rakingMaxPy - localPy);
+    return v3(0, y, localX);
+  };
+
+  const mapLeftEnd = side === 'left' ? mapCorner : mapApex;
+  const mapRightEnd = side === 'left' ? mapApex : mapCorner;
+
+  const rawTris: RawMeshTri[] = [];
+  const allSegs = [...sub.segments, ...sub.closingSegments];
+  const creaseTable = buildSegmentCreaseTable(
+    allSegs,
+    sub.bounds.minY,
+    pxPerMm,
+    lod,
+    isClosed
+  );
+
+  for (const entry of creaseTable) {
+    const { seg, pts } = entry;
+    for (let p = 0; p < pts.length - 1; p++) {
+      const a = pts[p];
+      const b = pts[p + 1];
+      if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) continue;
+
+      const p00 = mapLeftEnd(a.x, a.y);
+      const p10 = mapLeftEnd(b.x, b.y);
+      const p11 = mapRightEnd(b.x, b.y);
+      const p01 = mapRightEnd(a.x, a.y);
+
+      const q00 = normalSign >= 0 ? p00 : p00;
+      const q10 = normalSign >= 0 ? p01 : p10;
+      const q11 = normalSign >= 0 ? p11 : p11;
+      const q01 = normalSign >= 0 ? p10 : p01;
+
+      const addQuadFace = (v0: Vec3, v1: Vec3, v2: Vec3, v3p: Vec3) => {
+        const computeTriN = (t0: Vec3, t1: Vec3, t2: Vec3) =>
+          v3Norm(v3Cross(v3Sub(t1, t0), v3Sub(t2, t0)));
+        rawTris.push({
+          a: v0,
+          b: v1,
+          c: v2,
+          n: computeTriN(v0, v1, v2),
+          elementId: seg.elementId,
+          elementName: seg.elementName,
+        });
+        rawTris.push({
+          a: v0,
+          b: v2,
+          c: v3p,
+          n: computeTriN(v0, v2, v3p),
+          elementId: seg.elementId,
+          elementName: seg.elementName,
+        });
+      };
+
+      addQuadFace(q00, q10, q11, q01);
+    }
+  }
+
+  if (isClosed) {
+    const emitCap = (
+      mapFn: (rawX: number, localPy: number) => Vec3,
+      desiredNorm: Vec3
+    ) => {
+      const cap2D = sampled.closedLoop.map((pt) => {
+        const p3 = mapFn(pt.x, pt.y);
+        return { x: pt.x - axisMinX, y: p3.y, p3 };
+      });
+      const tri = triangulatePolygonStrict2D(
+        cap2D.map((d) => ({ x: d.x, y: d.y }))
+      );
+      if (tri.triangles.length < 3) return;
+      const pts3D = tri.points.map((pt) => {
+        const found = cap2D.find(
+          (d) => Math.hypot(d.x - pt.x, d.y - pt.y) < 1e-4
+        );
+        return found ? found.p3 : mapFn(pt.x + axisMinX, pt.y);
+      });
+      const nCap = v3Norm(desiredNorm);
+      for (let i = 0; i < tri.triangles.length; i += 3) {
+        const p0 = pts3D[tri.triangles[i]];
+        const p1 = pts3D[tri.triangles[i + 1]];
+        const p2 = pts3D[tri.triangles[i + 2]];
+        const cr = v3Cross(v3Sub(p1, p0), v3Sub(p2, p0));
+        if (v3Dot(cr, nCap) >= 0) {
+          rawTris.push({
+            a: p0,
+            b: p1,
+            c: p2,
+            n: nCap,
+            elementId: '__cap__',
+            elementName: 'Торцевая грань',
+          });
+        } else {
+          rawTris.push({
+            a: p0,
+            b: p2,
+            c: p1,
+            n: nCap,
+            elementId: '__cap__',
+            elementName: 'Торцевая грань',
+          });
+        }
+      }
+    };
+
+    const invSqrt2 = 1 / Math.SQRT2;
+    if (side === 'left') {
+      emitCap(mapCorner, v3(-invSqrt2, 0, -invSqrt2));
+      emitCap(mapApex, v3(1, 0, 0));
+    } else {
+      emitCap(mapApex, v3(-1, 0, 0));
+      emitCap(mapCorner, v3(invSqrt2, 0, -invSqrt2));
+    }
+  }
+
+  const clippedTris = clipClosedTrisAboveY(rawTris, clipY);
+  const mesh = new MeshAccumulator();
+  for (const t of clippedTris) {
+    mesh.addTriangle(
+      mesh.addVertex(t.a, t.n),
+      mesh.addVertex(t.b, t.n),
+      mesh.addVertex(t.c, t.n),
+      t.elementId,
+      t.elementName
+    );
+  }
+
+  const clipLineAboveY = (p0: Vec3, p1: Vec3) => {
+    const a = Math.abs(p0.y - clipY) < 1e-3 ? v3(p0.x, clipY, p0.z) : p0;
+    const b = Math.abs(p1.y - clipY) < 1e-3 ? v3(p1.x, clipY, p1.z) : p1;
+    if (a.y < clipY && b.y < clipY) return;
+    if (a.y >= clipY && b.y >= clipY) {
+      mesh.addEdge(a, b);
+      return;
+    }
+    const mid = intersectEdgeAtY(a, b, clipY);
+    if (a.y >= clipY) mesh.addEdge(a, mid);
+    else mesh.addEdge(mid, b);
+  };
+
+  for (const entry of creaseTable) {
+    const { pts, isCrease } = entry;
+    for (let p = 0; p < pts.length - 1; p++) {
+      clipLineAboveY(
+        mapLeftEnd(pts[p].x, pts[p].y),
+        mapLeftEnd(pts[p + 1].x, pts[p + 1].y)
+      );
+      clipLineAboveY(
+        mapRightEnd(pts[p].x, pts[p].y),
+        mapRightEnd(pts[p + 1].x, pts[p + 1].y)
+      );
+    }
+    for (let p = 0; p < pts.length; p++) {
+      if (!isCrease[p]) continue;
+      clipLineAboveY(
+        mapLeftEnd(pts[p].x, pts[p].y),
+        mapRightEnd(pts[p].x, pts[p].y)
+      );
+    }
+  }
+
+  return mesh.finalize({
+    operator: 'pediment',
+    lodLevel: lod.level,
+    effectiveTargetSegmentPx: lod.targetSegmentPx,
+    lodDowngraded: downgraded,
+    maxChordErrorMm: sampled.maxChordErrorMm,
+    hasApproxSplines: sub.hasApproxSplines,
     warnings,
   });
 }
@@ -3557,43 +4002,8 @@ export function buildPedimentMesh(
   ];
   const uPath = [pLeftBack, pLeft, pRight, pRightBack];
 
-  // Straight 90° side-return leg frames for 'top' elements so 90° turns always carry the full profile
-  const leftReturnFrames = [
-    {
-      origin: pLeftBack,
-      right: v3(-1, 0, 0),
-      up: v3(0, 1, 0),
-      tangent: v3(0, 0, 1),
-      segRightOut: v3(-1, 0, 0),
-      segUpOut: v3(0, 1, 0),
-    },
-    {
-      origin: pLeft,
-      right: v3(-1, 0, 0),
-      up: v3(0, 1, 0),
-      tangent: v3(0, 0, 1),
-      segRightOut: v3(-1, 0, 0),
-      segUpOut: v3(0, 1, 0),
-    },
-  ];
-  const rightReturnFrames = [
-    {
-      origin: pRight,
-      right: v3(1, 0, 0),
-      up: v3(0, 1, 0),
-      tangent: v3(0, 0, -1),
-      segRightOut: v3(1, 0, 0),
-      segUpOut: v3(0, 1, 0),
-    },
-    {
-      origin: pRightBack,
-      right: v3(1, 0, 0),
-      up: v3(0, 1, 0),
-      tangent: v3(0, 0, -1),
-      segRightOut: v3(1, 0, 0),
-      segUpOut: v3(0, 1, 0),
-    },
-  ];
+  const leftReturnMiterFrames = [uFrames[0], uFrames[1]];
+  const rightReturnMiterFrames = [uFrames[2], uFrames[3]];
 
   const sinA = Math.max(1e-4, Math.sin(alphaRad));
   const cotA = Math.cos(alphaRad) / sinA;
@@ -3677,12 +4087,38 @@ export function buildPedimentMesh(
     armMaxY: number,
     armSegments?: ProfileSegment2D[]
   ) => {
+    if (hasReturn) {
+      const clipY = maxHorizPy;
+      for (const side of ['left', 'right'] as const) {
+        const armMesh = buildSlopedGableArmMesh(
+          armSub,
+          side,
+          halfW,
+          axisMinX,
+          actualProfWidth,
+          fullHeight,
+          rakingMaxPy,
+          topSlopeYAtApex,
+          apexScaleY,
+          alphaRad,
+          clipY,
+          lod,
+          pxPerMm,
+          downgraded,
+          warnings
+        );
+        if (armMesh.meta.triangleCount > 0) {
+          parts.push(armMesh);
+        }
+      }
+      return;
+    }
+
     const clipY = maxHorizPy;
     const armYTopAtOuter = fullHeight - apexScaleY * (rakingMaxPy - armMaxY);
     const armYBotAtOuter = fullHeight - apexScaleY * (rakingMaxPy - armMinY);
 
     if (armYBotAtOuter >= clipY - 1e-3) {
-      // Whole block sits above clipY all the way out to x = ±halfWOuter: clean plumb end caps
       const outerOriginY = fullHeight - apexScaleY * rakingMaxPy;
       const pRightOuter = v3(halfWOuter, outerOriginY, 0);
       const pLeftOuter = v3(-halfWOuter, outerOriginY, 0);
@@ -3716,7 +4152,6 @@ export function buildPedimentMesh(
     }
 
     if (armYTopAtOuter <= clipY + 1e-3) {
-      // Whole block meets y = clipY at x <= halfWOuter: clean horizontal cut at y = clipY
       const cutUpMag = apexScaleY * cotA;
       const cutOriginRightX = (apexOriginYOuter - clipY) * cotA;
       const maxClearX = cutOriginRightX + armMaxY * cutUpMag;
@@ -3753,9 +4188,6 @@ export function buildPedimentMesh(
       return;
     }
 
-    // Block straddles y = clipY at x = ±halfWOuter (e.g. unscaled 'mitre' thickness on top-only band):
-    // split cleanly along horizontal plane py = splitLocalPy so upper arm caps plumb at ±halfWOuter
-    // and lower arm caps horizontally on y = clipY with zero overlap.
     if (armSegments && armSegments.length > 0) {
       const splitLocalPy = rakingMaxPy - (fullHeight - clipY) / apexScaleY;
       const splitProfileY = axisMinY + splitLocalPy;
@@ -3827,7 +4259,7 @@ export function buildPedimentMesh(
           })
         );
 
-        // 2) Raking slope arms extending out to halfWOuter and clipped cleanly to horizontal cornice
+        // 2) Raking slope arms meeting exact 45° corner miters & clipped cleanly to horizontal cornice
         emitRakingArmWithOuterClamp(sub, relMinY, relMaxY, blockSegments);
       }
     } else if (placement === 'top') {
@@ -3842,7 +4274,7 @@ export function buildPedimentMesh(
           })
         );
       } else {
-        // 1) 90° corner returns turn the ENTIRE profile unconditionally (including 'top' elements)
+        // 1) 90° corner returns turn the ENTIRE profile unconditionally up to the 45° miter planes
         parts.push(
           sweepMitreProfile(sub, [pLeftBack, pLeft], [], {
             ...commonSubOpts,
@@ -3850,7 +4282,7 @@ export function buildPedimentMesh(
             planarXY: false,
             alignProfileSpineToPath: true,
             orient: 'tangent',
-            customFrames: leftReturnFrames,
+            customFrames: leftReturnMiterFrames,
           })
         );
         parts.push(
@@ -3860,7 +4292,7 @@ export function buildPedimentMesh(
             planarXY: false,
             alignProfileSpineToPath: true,
             orient: 'tangent',
-            customFrames: rightReturnFrames,
+            customFrames: rightReturnMiterFrames,
           })
         );
 
@@ -3894,12 +4326,13 @@ export function buildPedimentMesh(
   }
 
   // When 90° returns and raking slopes are active, close the sloped gable roof surface over
-  // z ∈ [-returnDepth, 0] and x ∈ [-halfWOuter, +halfWOuter] so Top View is completely covered
+  // both the back footprint and the 45° corner wedges so Top View is completely covered
   if (hasReturn && hasRakingBlocks) {
     const roofEaveY = hasHorizBlocks || fullHeight > 0 ? fullHeight : 0;
     parts.push(
-      buildPedimentRoofPrism(
-        halfWOuter,
+      buildPedimentRoofWithWedges(
+        halfW,
+        actualProfWidth,
         roofEaveY,
         alphaRad,
         returnDepth,

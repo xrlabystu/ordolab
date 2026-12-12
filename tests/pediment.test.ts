@@ -1,0 +1,538 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { DEFAULT_PARTS_DATASET } from '../lib/parts-library';
+import {
+  compileElementsToProfile2D,
+  computeMitreLine,
+  trimProfileSegmentsAgainstMitreLine,
+  trimSegmentAgainstMitreLine,
+  validateProfile,
+  type ProfileSegment2D,
+} from '../lib/three-d/profile';
+import {
+  buildPediment2D,
+  buildRakingSectionProfile,
+  exportPedimentToDxf,
+} from '../lib/pediment-engine';
+import {
+  buildPedimentMesh,
+  countBoundaryEdgesByPosition,
+  sweepMitreProfile,
+  type TessellationResult,
+} from '../lib/three-d/tessellate';
+
+function buildClassicalCorniceProfile() {
+  return compileElementsToProfile2D(
+    DEFAULT_PARTS_DATASET,
+    [
+      { id: 'c1', name: 'polochka', args: { length: ['part', '*', 1] } },
+      { id: 'c2', name: 'gusek', args: { width: ['part', '*', 3], height: ['part', '*', 3] } },
+      { id: 'c3', name: 'line', args: { width: ['part', '*', 1.5], height: 0 } },
+      { id: 'c4', name: 'polochka', args: { length: ['part', '*', 2] } },
+      { id: 'c5', name: 'quarter_val_top', args: { height: ['part', '*', 1.5] } },
+      { id: 'c6', name: 'skocia', args: { width: ['part', '*', 1.5], height: ['part', '*', 2.5] } },
+      { id: 'c7', name: 'val', args: { height: ['part', '*', 0.75] } },
+      { id: 'c8', name: 'polochka', args: { length: ['part', '*', 1.5] } },
+    ],
+    {
+      partMm: 15,
+      moduleParts: 12,
+      startXParts: 18,
+      close: true,
+      name: 'Корниз классический',
+    }
+  );
+}
+
+function assertMeshCleanAndWatertight(mesh: TessellationResult, label: string) {
+  assert.ok(mesh.meta.triangleCount > 0, `${label}: expected non-empty mesh`);
+  assert.equal(
+    mesh.positions.length,
+    mesh.normals.length,
+    `${label}: positions/normals mismatch`
+  );
+
+  for (let i = 0; i < mesh.positions.length; i++) {
+    assert.ok(Number.isFinite(mesh.positions[i]), `${label}: NaN position at ${i}`);
+    assert.ok(Number.isFinite(mesh.normals[i]), `${label}: NaN normal at ${i}`);
+  }
+
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const a = mesh.indices[i];
+    const b = mesh.indices[i + 1];
+    const c = mesh.indices[i + 2];
+    const ax = mesh.positions[a * 3];
+    const ay = mesh.positions[a * 3 + 1];
+    const az = mesh.positions[a * 3 + 2];
+    const bx = mesh.positions[b * 3] - ax;
+    const by = mesh.positions[b * 3 + 1] - ay;
+    const bz = mesh.positions[b * 3 + 2] - az;
+    const cx = mesh.positions[c * 3] - ax;
+    const cy = mesh.positions[c * 3 + 1] - ay;
+    const cz = mesh.positions[c * 3 + 2] - az;
+    const rx = by * cz - bz * cy;
+    const ry = bz * cx - bx * cz;
+    const rz = bx * cy - by * cx;
+    const area = 0.5 * Math.hypot(rx, ry, rz);
+    assert.ok(
+      area >= 1e-6,
+      `${label}: degenerate triangle #${i / 3} with area=${area}`
+    );
+  }
+
+  const boundaryEdges = countBoundaryEdgesByPosition(mesh);
+  assert.equal(
+    boundaryEdges,
+    0,
+    `${label}: expected watertight 0 boundary edges, got ${boundaryEdges}`
+  );
+}
+
+interface ParsedDxfLine {
+  layer: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function parseDxfLines(dxfText: string): ParsedDxfLine[] {
+  const raw = dxfText.split(/\r?\n/);
+  const lines: ParsedDxfLine[] = [];
+  let inEntities = false;
+  let i = 0;
+  while (i + 1 < raw.length) {
+    const code = raw[i].trim();
+    const val = raw[i + 1].trim();
+    i += 2;
+    if (code === '0' && val === 'SECTION') {
+      if (i + 1 < raw.length && raw[i].trim() === '2' && raw[i + 1].trim() === 'ENTITIES') {
+        inEntities = true;
+        i += 2;
+      }
+      continue;
+    }
+    if (inEntities && code === '0' && val === 'ENDSEC') {
+      break;
+    }
+    if (inEntities && code === '0' && val === 'LINE') {
+      let layer = '0';
+      let x1 = 0;
+      let y1 = 0;
+      let x2 = 0;
+      let y2 = 0;
+      while (i + 1 < raw.length) {
+        const c = raw[i].trim();
+        const v = raw[i + 1].trim();
+        if (c === '0') break;
+        i += 2;
+        if (c === '8') layer = v;
+        else if (c === '10') x1 = Number(v);
+        else if (c === '20') y1 = Number(v);
+        else if (c === '11') x2 = Number(v);
+        else if (c === '21') y2 = Number(v);
+      }
+      lines.push({ layer, x1, y1, x2, y2 });
+    }
+  }
+  return lines;
+}
+
+describe('Vignola Pediment Builder & Mitred 3D Sweep', () => {
+  it('builds closed, non-self-intersecting 2D pediment contours across 15°, 22.5°, and 30°', () => {
+    const base = buildClassicalCorniceProfile();
+    assert.equal(base.validation.isValid, true);
+    assert.ok(base.segments.some((s) => s.kind === 'relo_arc'));
+    assert.ok(base.segments.some((s) => s.kind === 'compound_arc' || s.kind === 'arc'));
+    assert.ok(base.segments.some((s) => s.kind === 'ellipse_arc'));
+
+    for (const angle of [15, 22.5, 30]) {
+      for (const jointMode of ['mitre', 'vignola'] as const) {
+        for (const moldingMode of ['denticular', 'mutular'] as const) {
+          const ped = buildPediment2D(base, {
+            pedimentWidth: 2000,
+            pedimentAngle: angle,
+            jointMode,
+            moldingMode,
+          });
+
+          assert.equal(
+            ped.horizontalCornice.validation.isValid,
+            true,
+            `Horiz invalid at ${angle} ${jointMode} ${moldingMode}`
+          );
+          assert.equal(
+            ped.rakingCornices.left.validation.isValid,
+            true,
+            `Left raking invalid at ${angle} ${jointMode}`
+          );
+          assert.equal(
+            ped.rakingCornices.right.validation.isValid,
+            true,
+            `Right raking invalid at ${angle} ${jointMode}`
+          );
+          assert.equal(
+            ped.combinedContour2D.validation.isValid,
+            true,
+            `Combined contour invalid at ${angle} ${jointMode}`
+          );
+          assert.equal(
+            ped.rakingSectionProfile.validation.isValid,
+            true,
+            `Raking section invalid at ${angle} ${jointMode}`
+          );
+          assert.equal(ped.rakingSectionProfile.isRaking, true);
+          assert.equal(ped.rakingSectionProfile.rakeAngle, angle);
+          assert.ok(ped.rakingSectionProfile.mitrePlane);
+
+          // Exact C0 vertex coincidence along right eave mitre seam
+          const horizTopRight = ped.horizontalCornice.segments[1].end;
+          const mitreRightEnd = ped.mitreLines.rightEave.end;
+          assert.ok(
+            Math.hypot(
+              horizTopRight.x - mitreRightEnd.x,
+              horizTopRight.y - mitreRightEnd.y
+            ) < 1e-6
+          );
+          const rightRakingTop = ped.rakingCornices.right.segments[0].end;
+          assert.ok(
+            Math.hypot(
+              rightRakingTop.x - mitreRightEnd.x,
+              rightRakingTop.y - mitreRightEnd.y
+            ) < 1e-6
+          );
+
+          // Verify Vignola vertical projection scaling rule
+          if (jointMode === 'vignola') {
+            const expectedScale = Math.cos((angle * Math.PI) / 180);
+            assert.ok(
+              Math.abs(ped.projectionScaleFactor - expectedScale) < 1e-6
+            );
+          } else {
+            assert.ok(Math.abs(ped.projectionScaleFactor - 1.0) < 1e-6);
+          }
+        }
+      }
+    }
+  });
+
+  it('accurately clips line, arc, compound_arc, ellipse_arc, relo_arc, and chord_arc along mitre line', () => {
+    const horizBounds = { minX: 0, maxX: 100, minY: 0, maxY: 60 };
+    const rakingBounds = { minX: 0, maxX: 100, minY: 0, maxY: 60 };
+    const mitre = computeMitreLine(horizBounds, rakingBounds, 30, {
+      corner: { x: 100, y: 0 },
+      side: 'right',
+      mode: 'bisector',
+    });
+    // Expected top intersection: x = 100 + 60 * tan(15°)
+    const expectedTopX = 100 + 60 * Math.tan((15 * Math.PI) / 180);
+    assert.ok(Math.abs(mitre.end.x - expectedTopX) < 1e-6);
+
+    // Circular arc crossing vertical cut x = 10
+    const cutLine = { start: { x: 10, y: -50 }, end: { x: 10, y: 50 } };
+    const arcSeg: ProfileSegment2D = {
+      kind: 'arc',
+      isApprox: false,
+      start: { x: 20, y: 0 },
+      end: { x: 0, y: 20 },
+      center: { x: 0, y: 0 },
+      radius: 20,
+      startAngleDeg: 0,
+      endAngleDeg: 90,
+      elementId: 'a1',
+      elementName: 'arc',
+    };
+    const clippedArc = trimSegmentAgainstMitreLine(arcSeg, cutLine, 'left');
+    assert.equal(clippedArc.length, 1);
+    assert.ok(Math.abs(clippedArc[0].start.x - 10) < 1e-4);
+    assert.ok(
+      Math.abs(clippedArc[0].start.y - Math.sqrt(300)) < 1e-4,
+      `Expected y=sqrt(300), got ${clippedArc[0].start.y}`
+    );
+
+    // Elliptical arc crossing cutLine
+    const ellSeg: ProfileSegment2D = {
+      kind: 'ellipse_arc',
+      isApprox: false,
+      start: { x: 20, y: 0 },
+      end: { x: 0, y: 10 },
+      center: { x: 0, y: 0 },
+      rx: 20,
+      ry: 10,
+      startAngleDeg: 0,
+      endAngleDeg: 90,
+      elementId: 'e1',
+      elementName: 'ellipse',
+    };
+    const clippedEll = trimSegmentAgainstMitreLine(ellSeg, cutLine, 'left');
+    assert.equal(clippedEll.length, 1);
+    assert.ok(Math.abs(clippedEll[0].start.x - 10) < 1e-4);
+    // On ellipse (10/20)^2 + (y/10)^2 = 1 => y = 10 * sqrt(0.75)
+    assert.ok(Math.abs(clippedEll[0].start.y - 10 * Math.sqrt(0.75)) < 1e-4);
+
+    // Full raking section with relo_arc & compound_arc mitre clip stays valid
+    const cornice = buildClassicalCorniceProfile();
+    const rakingClipped = buildRakingSectionProfile(cornice, {
+      rakeAngle: 22.5,
+      jointMode: 'mitre',
+      moldingMode: 'denticular',
+      applyMitreClip: true,
+    });
+    assert.equal(rakingClipped.validation.isValid, true);
+
+    const trimmedList = trimProfileSegmentsAgainstMitreLine(
+      rakingClipped.segments,
+      { start: { x: cornice.bounds.maxX - 5, y: -10 }, end: { x: cornice.bounds.maxX - 5, y: cornice.bounds.maxY + 50 } },
+      'left'
+    );
+    assert.ok(trimmedList.length >= 2);
+  });
+
+  it('validator flags degenerate clipped arc slices and coincident duplicate vertices in mitre zones', () => {
+    const degenerateArc: ProfileSegment2D[] = [
+      {
+        kind: 'chord_arc',
+        isApprox: false,
+        start: { x: 10, y: 10 },
+        end: { x: 10.00001, y: 10.00001 },
+        center: { x: 0, y: 10 },
+        radius: 10,
+        startAngleDeg: 0,
+        endAngleDeg: 0.0001,
+        elementId: 'd1',
+        elementName: 'micro',
+      },
+    ];
+    const resDeg = validateProfile(degenerateArc);
+    assert.equal(resDeg.isValid, false);
+    assert.ok(resDeg.errors.some((e) => e.code === 'degenerate'));
+
+    const dupMitreLoop: ProfileSegment2D[] = [
+      {
+        kind: 'line',
+        isApprox: false,
+        start: { x: 0, y: 0 },
+        end: { x: 20, y: 0 },
+        elementId: 'm1',
+        elementName: 'L1',
+        mitrePlane: { start: { x: 20, y: 0 }, end: { x: 25, y: 20 } },
+      },
+      {
+        kind: 'line',
+        isApprox: false,
+        start: { x: 20, y: 0 },
+        end: { x: 20, y: 10 },
+        elementId: 'm2',
+        elementName: 'L2',
+      },
+      {
+        kind: 'line',
+        isApprox: false,
+        start: { x: 20, y: 10 },
+        end: { x: 20, y: 0 },
+        elementId: 'm3',
+        elementName: 'L3_dup',
+      },
+      {
+        kind: 'line',
+        isApprox: false,
+        start: { x: 20, y: 0 },
+        end: { x: 0, y: 10 },
+        elementId: 'm4',
+        elementName: 'L4',
+      },
+    ];
+    const resDup = validateProfile(dupMitreLoop);
+    assert.equal(resDup.isValid, false);
+  });
+
+  it('generates watertight 3D pediment meshes with zero degenerate triangles (area >= 1e-6)', () => {
+    const cornice = buildClassicalCorniceProfile();
+
+    for (const angle of [15, 22.5, 30]) {
+      for (const jointMode of ['mitre', 'vignola'] as const) {
+        for (const moldingMode of ['denticular', 'mutular'] as const) {
+          const mesh = buildPedimentMesh(cornice, {
+            pedimentWidth: 1600,
+            pedimentAngle: angle,
+            jointMode,
+            moldingMode,
+            lodLevel: 'mid',
+          });
+          assertMeshCleanAndWatertight(
+            mesh,
+            `Pediment(${angle}°, ${jointMode}, ${moldingMode})`
+          );
+          assert.equal(mesh.meta.operator, 'pediment');
+          assert.ok(mesh.meta.elementRanges.length >= 2);
+        }
+      }
+    }
+
+    // Also verify direct sweepMitreProfile on open architectural corner path
+    const openSweep = sweepMitreProfile(
+      cornice,
+      [
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 0, z: 400 },
+        { x: 350, y: 0, z: 400 },
+        { x: 350, y: 0, z: 700 },
+      ],
+      [
+        { x: 0, y: 0, z: 400 },
+        { x: 350, y: 0, z: 400 },
+      ],
+      { lodLevel: 'mid' }
+    );
+    assertMeshCleanAndWatertight(openSweep, 'OpenMitreSweep');
+  });
+
+  it('DXF export snapshot matches analytical mitre junction coordinates within 1e-4', () => {
+    const cornice = buildClassicalCorniceProfile();
+    const width = 2000;
+    const angle = 22.5;
+    const ped = buildPediment2D(cornice, {
+      pedimentWidth: width,
+      pedimentAngle: angle,
+      jointMode: 'mitre',
+      moldingMode: 'denticular',
+    });
+
+    const dxf = exportPedimentToDxf(ped);
+    assert.ok(dxf.includes('AC1015'));
+    assert.ok(dxf.includes('MITRE_JOINTS'));
+
+    const parsed = parseDxfLines(dxf);
+    const mitreLines = parsed.filter((l) => l.layer === 'MITRE_JOINTS');
+    assert.equal(mitreLines.length, 3);
+
+    const alphaRad = (angle * Math.PI) / 180;
+    const H = cornice.bounds.heightMm;
+    const expectedDxTop = H * Math.tan(alphaRad * 0.5);
+    const expectedApexY = (width * 0.5) * Math.tan(alphaRad);
+    const expectedApexTopY = expectedApexY + H / Math.cos(alphaRad);
+
+    const rightMitre = mitreLines.find((l) => Math.abs(l.x1 - 1000) < 1e-3);
+    assert.ok(rightMitre, 'Expected right eave mitre line starting at X=1000');
+    assert.ok(Math.abs(rightMitre.y1 - 0) < 1e-4);
+    assert.ok(
+      Math.abs(rightMitre.x2 - (1000 + expectedDxTop)) < 1e-4,
+      `Expected right mitre top X=${1000 + expectedDxTop}, got ${rightMitre.x2}`
+    );
+    assert.ok(Math.abs(rightMitre.y2 - H) < 1e-4);
+
+    const leftMitre = mitreLines.find((l) => Math.abs(l.x1 + 1000) < 1e-3);
+    assert.ok(leftMitre, 'Expected left eave mitre line starting at X=-1000');
+    assert.ok(Math.abs(leftMitre.x2 - -(1000 + expectedDxTop)) < 1e-4);
+    assert.ok(Math.abs(leftMitre.y2 - H) < 1e-4);
+
+    const apexMitre = mitreLines.find((l) => Math.abs(l.x1) < 1e-4);
+    assert.ok(apexMitre, 'Expected vertical apex mitre line at X=0');
+    assert.ok(Math.abs(apexMitre.y1 - expectedApexY) < 1e-4);
+    assert.ok(Math.abs(apexMitre.y2 - expectedApexTopY) < 1e-4);
+  });
+
+  it('respects per-element Верх/низ, Верх, and Низ pediment placements with watertight caps', () => {
+    const cornice = buildClassicalCorniceProfile();
+    const width = 1600;
+    const angle = 22.5;
+    const alphaRad = (angle * Math.PI) / 180;
+    const apexY = (width * 0.5) * Math.tan(alphaRad);
+    const H = cornice.bounds.heightMm;
+
+    const placements = {
+      c1: 'top' as const,
+      c2: 'top' as const,
+      c4: 'both' as const,
+      c5: 'both' as const,
+      c6: 'bottom' as const,
+      c7: 'bottom' as const,
+      c8: 'bottom' as const,
+    };
+
+    for (const jointMode of ['mitre', 'vignola'] as const) {
+      const mesh = buildPedimentMesh(cornice, {
+        pedimentWidth: width,
+        pedimentAngle: angle,
+        jointMode,
+        moldingMode: 'denticular',
+        lodLevel: 'mid',
+        elementPlacements: placements,
+      });
+
+      assertMeshCleanAndWatertight(mesh, `PedimentMixed(${jointMode})`);
+
+      const rangeStats = (elId: string) => {
+        const range = mesh.meta.elementRanges.find((r) => r.elementId === elId);
+        assert.ok(range, `Expected triangle range for ${elId}`);
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let hasWideHorizontalSpan = false;
+        let centerApexCount = 0;
+        for (let i = range.startIndex; i < range.startIndex + range.count; i += 3) {
+          let triMinX = Infinity;
+          let triMaxX = -Infinity;
+          for (let k = 0; k < 3; k++) {
+            const vi = mesh.indices[i + k];
+            const x = mesh.positions[vi * 3];
+            const y = mesh.positions[vi * 3 + 1];
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+            minY = Math.min(minY, y);
+            maxY = Math.max(maxY, y);
+            triMinX = Math.min(triMinX, x);
+            triMaxX = Math.max(triMaxX, x);
+            if (Math.abs(x) < 10 && y > apexY) {
+              centerApexCount++;
+            }
+          }
+          if (triMinX < -width * 0.4 && triMaxX > width * 0.4) {
+            hasWideHorizontalSpan = true;
+          }
+        }
+        return { minX, maxX, minY, maxY, hasWideHorizontalSpan, centerApexCount };
+      };
+
+      // 'top' element c2: exists only on raking eaves (reaches apex, never spans directly across horizontal base)
+      const c2Stats = rangeStats('c2');
+      assert.ok(c2Stats.maxY > apexY, `Expected c2 ('top') above apexY=${apexY}`);
+      assert.ok(c2Stats.centerApexCount > 0, 'Expected c2 ("Верх") at pediment apex');
+      assert.equal(c2Stats.hasWideHorizontalSpan, false, 'Expected c2 ("Верх") absent from horizontal base');
+
+      // 'bottom' element c8: exists only horizontally (spans full width at y <= H, never reaches apex)
+      const c8Stats = rangeStats('c8');
+      assert.ok(c8Stats.maxY <= H + 1e-2, `Expected c8 ('bottom') <= H=${H}, got ${c8Stats.maxY}`);
+      assert.equal(c8Stats.hasWideHorizontalSpan, true, 'Expected c8 ("Низ") spanning full horizontal base');
+
+      // 'both' element c4: spans both horizontal base and raking eaves up to apex
+      const c4Stats = rangeStats('c4');
+      assert.ok(c4Stats.maxY > apexY, 'Expected c4 ("Верх/низ") to reach apex');
+      assert.equal(c4Stats.hasWideHorizontalSpan, true, 'Expected c4 ("Верх/низ") along horizontal base');
+    }
+
+    // 2D & DXF band verification for elementPlacements
+    const ped2d = buildPediment2D(cornice, {
+      pedimentWidth: width,
+      pedimentAngle: angle,
+      jointMode: 'mitre',
+      elementPlacements: placements,
+    });
+    const topBand = ped2d.moldingBands.find((b) => b.elementId === 'c1');
+    assert.ok(topBand);
+    assert.equal(topBand.placement, 'top');
+    assert.equal(topBand.horizontal, undefined);
+    assert.ok(topBand.leftRaking && topBand.rightRaking);
+
+    const bottomBand = ped2d.moldingBands.find((b) => b.elementId === 'c6');
+    assert.ok(bottomBand);
+    assert.equal(bottomBand.placement, 'bottom');
+    assert.ok(bottomBand.horizontal);
+    assert.equal(bottomBand.leftRaking, undefined);
+    assert.equal(bottomBand.rightRaking, undefined);
+
+    const dxfMixed = exportPedimentToDxf(ped2d);
+    assert.ok(dxfMixed.includes('MOLDING_BANDS'));
+  });
+});

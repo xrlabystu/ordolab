@@ -53,6 +53,7 @@ import {
   useCadSession,
   type LightPreset,
   type LightingMode,
+  type PedimentElementPlacement,
   type ThreeDCameraPose,
   type ThreeDOperator,
 } from '@/components/CadSessionProvider';
@@ -574,6 +575,20 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             },
           };
           break;
+        case 'pediment':
+          payload = {
+            operator: 'pediment',
+            profile: activeProfile,
+            params: {
+              ...commonOpts,
+              pedimentWidth: threeDState.pediment.widthMm,
+              pedimentAngle: threeDState.pediment.angleDeg,
+              moldingMode: threeDState.pediment.moldingMode,
+              jointMode: threeDState.pediment.jointMode,
+              elementPlacements: threeDState.pediment.elementPlacements,
+            },
+          };
+          break;
       }
 
       try {
@@ -606,6 +621,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     threeDState.loft,
     threeDState.hybrid,
     threeDState.square,
+    threeDState.pediment,
     threeDState.mobileMode,
     threeDState.economyMode,
   ]);
@@ -1445,6 +1461,14 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       } else {
         mapPt2DTo3D = (px, py) => new THREE.Vector3(px, py, -0.35);
       }
+    } else if (threeDState.operator === 'pediment') {
+      const halfW = Math.max(20, threeDState.pediment.widthMm * 0.5);
+      const alphaRad = (Math.max(2, Math.min(60, threeDState.pediment.angleDeg)) * Math.PI) / 180;
+      const dxMitre =
+        threeDState.pediment.jointMode === 'vignola' ? 0 : Math.tan(alphaRad * 0.5);
+      const xOff = activeProfile.bounds.minX;
+      mapPt2DTo3D = (px, py) =>
+        new THREE.Vector3(-halfW - dxMitre * py, py, px - xOff);
     } else {
       // Revolve & Hybrid: source meridian cross-section lies at Z = 0
       mapPt2DTo3D = (px, py) => new THREE.Vector3(px, py, 0);
@@ -2043,6 +2067,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     { id: 'loft', label: 'Лофт' },
     { id: 'square', label: 'Квадрат' },
     { id: 'hybrid', label: 'Вращение + путь' },
+    { id: 'pediment', label: 'Фронтон' },
   ];
 
   return (
@@ -3224,6 +3249,179 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 </div>
               </div>
             )}
+
+            {threeDState.operator === 'pediment' && (
+              <div className="space-y-3 pt-1">
+                <label className="block space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span>Ширина фронтона</span>
+                    <span className="font-mono text-slate-500 dark:text-neutral-400">
+                      {formatMmInUnit(
+                        threeDState.pediment.widthMm,
+                        threeDState.displayUnit,
+                        activeProfile.partMm,
+                        activeProfile.moduleParts
+                      )}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={400}
+                    max={4000}
+                    step={20}
+                    aria-label="Ширина фронтона"
+                    value={threeDState.pediment.widthMm}
+                    onChange={(e) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        pediment: {
+                          ...prev.pediment,
+                          widthMm: Number(e.target.value),
+                        },
+                      }))
+                    }
+                    className="w-full accent-amber-600"
+                  />
+                </label>
+
+                <div className="space-y-1.5 text-xs">
+                  <label className="block space-y-1">
+                    <div className="flex justify-between">
+                      <span>Угол наклона ската</span>
+                      <span className="font-mono text-slate-500 dark:text-neutral-400">
+                        {threeDState.pediment.angleDeg.toFixed(1)}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={40}
+                      step={0.5}
+                      aria-label="Угол наклона ската"
+                      value={threeDState.pediment.angleDeg}
+                      onChange={(e) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          pediment: {
+                            ...prev.pediment,
+                            angleDeg: Number(e.target.value),
+                          },
+                        }))
+                      }
+                      className="w-full accent-amber-600"
+                    />
+                  </label>
+                  <div className="grid grid-cols-3 gap-1">
+                    {[15, 22.5, 30].map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            pediment: { ...prev.pediment, angleDeg: deg },
+                          }))
+                        }
+                        className={`py-1 px-2 rounded border text-[11px] font-mono cursor-pointer ${
+                          Math.abs(threeDState.pediment.angleDeg - deg) < 0.05
+                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        {deg}°
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1 text-xs">
+                  <span>Тип ордерного фронтона (Pl. 26)</span>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        ['denticular', 'Дентикулярный'],
+                        ['mutular', 'Мутулярный'],
+                      ] as const
+                    ).map(([mode, lbl]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={threeDState.pediment.moldingMode === mode}
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            pediment: { ...prev.pediment, moldingMode: mode },
+                          }))
+                        }
+                        className={`py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                          threeDState.pediment.moldingMode === mode
+                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1 text-xs">
+                  <span>Сопряжение карнизов</span>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        ['vignola', 'Прямой стык (Vignola)'],
+                        ['mitre', 'Митре-соединение'],
+                      ] as const
+                    ).map(([jm, lbl]) => (
+                      <button
+                        key={jm}
+                        type="button"
+                        aria-pressed={threeDState.pediment.jointMode === jm}
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            pediment: { ...prev.pediment, jointMode: jm },
+                          }))
+                        }
+                        className={`py-1 px-1.5 rounded border text-[11px] cursor-pointer ${
+                          threeDState.pediment.jointMode === jm
+                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="text-[11px] font-mono text-slate-600 dark:text-neutral-400 px-2.5 py-1.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 space-y-0.5">
+                  <div className="flex justify-between">
+                    <span>Высота тимпана:</span>
+                    <span>
+                      {formatMmInUnit(
+                        threeDState.pediment.widthMm *
+                          0.5 *
+                          Math.tan((threeDState.pediment.angleDeg * Math.PI) / 180),
+                        threeDState.displayUnit,
+                        activeProfile.partMm,
+                        activeProfile.moduleParts
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Коэфф. проекции:</span>
+                    <span>
+                      {(threeDState.pediment.jointMode === 'vignola'
+                        ? Math.cos((threeDState.pediment.angleDeg * Math.PI) / 180)
+                        : 1
+                      ).toFixed(4)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Interactive Source Profile Elements List (for all non-hybrid modes) */}
@@ -3255,6 +3453,14 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     dataset[el.elementName].label !== el.elementName
                       ? dataset[el.elementName].label
                       : el.elementName) || el.elementName;
+                  const placement: PedimentElementPlacement =
+                    threeDState.pediment.elementPlacements[el.elementId] ?? 'both';
+                  const placementTag =
+                    placement === 'top'
+                      ? 'Верх'
+                      : placement === 'bottom'
+                        ? 'Низ'
+                        : 'В/Н';
                   return (
                     <li key={el.elementId}>
                       <button
@@ -3273,19 +3479,151 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                         <span className="truncate">
                           {idx + 1}. {label}
                         </span>
-                        <span className="text-[10px] font-mono text-slate-500 dark:text-neutral-400 shrink-0">
-                          {formatMmInUnit(
-                            el.heightMm,
-                            threeDState.displayUnit,
-                            activeProfile.partMm,
-                            activeProfile.moduleParts
-                          )}
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`text-[10px] font-mono ${
+                              placement === 'top'
+                                ? 'text-amber-700 dark:text-amber-300 font-semibold'
+                                : placement === 'bottom'
+                                  ? 'text-sky-700 dark:text-sky-300 font-semibold'
+                                  : 'text-slate-400 dark:text-neutral-500'
+                            }`}
+                          >
+                            {placementTag}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-500 dark:text-neutral-400">
+                            {formatMmInUnit(
+                              el.heightMm,
+                              threeDState.displayUnit,
+                              activeProfile.partMm,
+                              activeProfile.moduleParts
+                            )}
+                          </span>
                         </span>
                       </button>
                     </li>
                   );
                 })}
               </ul>
+
+              <div className="pt-2 border-t border-slate-200 dark:border-neutral-800 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-slate-700 dark:text-neutral-200">
+                    Во фронтоне:
+                  </span>
+                  {Object.values(threeDState.pediment.elementPlacements).some(
+                    (v) => v !== 'both'
+                  ) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          pediment: {
+                            ...prev.pediment,
+                            elementPlacements: {},
+                          },
+                        }))
+                      }
+                      className="text-[10px] text-slate-500 hover:text-slate-800 dark:hover:text-neutral-200 cursor-pointer"
+                    >
+                      Всё Верх/низ
+                    </button>
+                  )}
+                </div>
+
+                {activeSelectedElementInfo ? (
+                  (() => {
+                    const selPlacement: PedimentElementPlacement =
+                      threeDState.pediment.elementPlacements[
+                        activeSelectedElementInfo.elementId
+                      ] ?? 'both';
+                    const selLabel =
+                      (dataset[activeSelectedElementInfo.elementName]?.label &&
+                      dataset[activeSelectedElementInfo.elementName].label !==
+                        activeSelectedElementInfo.elementName
+                        ? dataset[activeSelectedElementInfo.elementName].label
+                        : activeSelectedElementInfo.elementName) ||
+                      activeSelectedElementInfo.elementName;
+                    return (
+                      <div className="space-y-1">
+                        <div className="text-[10px] text-slate-600 dark:text-neutral-400 truncate">
+                          Элемент: <span className="font-medium text-slate-800 dark:text-neutral-200">{selLabel}</span>
+                        </div>
+                        <div
+                          role="group"
+                          aria-label="Размещение выбранного элемента во фронтоне"
+                          className="grid grid-cols-3 gap-1"
+                        >
+                          {(
+                            [
+                              [
+                                'both',
+                                'Верх/низ',
+                                'Горизонтален и под углом наклона ската',
+                              ],
+                              [
+                                'top',
+                                'Верх',
+                                'Только под углом наклона ската',
+                              ],
+                              [
+                                'bottom',
+                                'Низ',
+                                'Только горизонтален',
+                              ],
+                            ] as const
+                          ).map(([val, lbl, hint]) => (
+                            <button
+                              key={val}
+                              type="button"
+                              aria-pressed={selPlacement === val}
+                              title={hint}
+                              onClick={() =>
+                                setThreeDState((prev) => {
+                                  const nextMap = {
+                                    ...prev.pediment.elementPlacements,
+                                  };
+                                  if (val === 'both') {
+                                    delete nextMap[activeSelectedElementInfo.elementId];
+                                  } else {
+                                    nextMap[activeSelectedElementInfo.elementId] = val;
+                                  }
+                                  return {
+                                    ...prev,
+                                    pediment: {
+                                      ...prev.pediment,
+                                      elementPlacements: nextMap,
+                                    },
+                                  };
+                                })
+                              }
+                              className={`py-1 px-1.5 rounded border text-[11px] cursor-pointer ${
+                                selPlacement === val
+                                  ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                                  : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-neutral-400">
+                          {selPlacement === 'both'
+                            ? 'Горизонтально и под углом наклона ската'
+                            : selPlacement === 'top'
+                              ? 'Только под углом наклона ската'
+                              : 'Только горизонтально'}
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <p className="text-[10px] text-slate-500 dark:text-neutral-400 leading-snug">
+                    Выберите элемент в списке выше, чтобы задать свойство для фронтона: Верх/низ, Верх или Низ.
+                  </p>
+                )}
+              </div>
             </div>
           )}
 

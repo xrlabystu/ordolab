@@ -6,7 +6,11 @@ import {
   type LodConfig,
   type LodLevel,
 } from './lod';
-import type { Profile2D, ProfileSegment2D } from './profile';
+import {
+  validateProfile,
+  type Profile2D,
+  type ProfileSegment2D,
+} from './profile';
 
 export interface Vec3 {
   x: number;
@@ -22,7 +26,14 @@ export interface ElementTriangleRange {
 }
 
 export interface TessellationMeta {
-  operator: 'extrude' | 'sweep' | 'revolve' | 'loft' | 'hybrid' | 'square';
+  operator:
+    | 'extrude'
+    | 'sweep'
+    | 'revolve'
+    | 'loft'
+    | 'hybrid'
+    | 'square'
+    | 'pediment';
   triangleCount: number;
   vertexCount: number;
   lodLevel: LodLevel;
@@ -112,6 +123,28 @@ export interface HybridParams extends TessellationOptions {
 export interface SquareParams extends TessellationOptions {
   axisOrigin?: Vec3;
   closed?: boolean;
+}
+
+export type PedimentElementPlacement = 'both' | 'top' | 'bottom';
+
+export interface PedimentParams extends TessellationOptions {
+  pedimentWidth: number;
+  pedimentAngle: number;
+  moldingMode?: 'denticular' | 'mutular';
+  jointMode?: 'vignola' | 'mitre';
+  elementPlacements?: Record<string, PedimentElementPlacement>;
+}
+
+export interface SweepMitreOptions extends TessellationOptions {
+  closedPath?: boolean;
+  orient?: 'tangent' | 'fixed';
+  planarXY?: boolean;
+  customFrames?: Array<{
+    origin: Vec3;
+    right: Vec3;
+    up: Vec3;
+    tangent: Vec3;
+  }>;
 }
 
 interface SampledPolylineVertex {
@@ -561,6 +594,121 @@ export function triangulatePolygon2D(rawPoly: Point2D[]): {
   return { points: pts, triangles, wasReversed };
 }
 
+/**
+ * Ear-clipping triangulation that preserves every deduplicated boundary vertex (including
+ * collinear tangent points between adjacent moldings) so triangulated caps match side walls
+ * 1-to-1 with zero T-junction boundary edges.
+ */
+export function triangulatePolygonStrict2D(rawPoly: Point2D[]): {
+  points: Point2D[];
+  triangles: number[];
+  wasReversed: boolean;
+} {
+  const clean = deduplicateLoopPoints(rawPoly);
+  if (clean.length < 3) {
+    return { points: clean, triangles: [], wasReversed: false };
+  }
+
+  const area = signedArea2D(clean);
+  if (Math.abs(area) < 1e-6) {
+    return { points: clean, triangles: [], wasReversed: false };
+  }
+
+  const wasReversed = area < 0;
+  const basePts = wasReversed ? [...clean].reverse() : [...clean];
+  const n = basePts.length;
+
+  const keptIndices: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const prev = basePts[(i - 1 + n) % n];
+    const curr = basePts[i];
+    const next = basePts[(i + 1) % n];
+    const cross =
+      (curr.x - prev.x) * (next.y - curr.y) -
+      (curr.y - prev.y) * (next.x - curr.x);
+    const len1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    const len2 = Math.hypot(next.x - curr.x, next.y - curr.y);
+    if (Math.abs(cross) > 1e-6 * Math.max(1, len1 * len2)) {
+      keptIndices.push(i);
+    }
+  }
+
+  if (keptIndices.length === n || keptIndices.length < 3) {
+    const fallback = triangulatePolygon2D(basePts);
+    return { ...fallback, wasReversed };
+  }
+
+  const simplified = keptIndices.map((idx) => basePts[idx]);
+  const tri = triangulatePolygon2D(simplified);
+  if (tri.triangles.length < 3 || tri.points.length !== keptIndices.length) {
+    return { ...tri, wasReversed };
+  }
+
+  // Note: simplified is already CCW, so tri.wasReversed is false and indices map directly via keptIndices.
+  let outTris: number[] = [];
+  for (let i = 0; i < tri.triangles.length; i += 3) {
+    outTris.push(
+      keptIndices[tri.triangles[i]],
+      keptIndices[tri.triangles[i + 1]],
+      keptIndices[tri.triangles[i + 2]]
+    );
+  }
+
+  // Re-split any boundary triangle edge (iA -> iB) that skipped intermediate collinear vertices
+  const kLen = keptIndices.length;
+  for (let k = 0; k < kLen; k++) {
+    const iA = keptIndices[k];
+    const iB = keptIndices[(k + 1) % kLen];
+    const mids: number[] = [];
+    let cur = (iA + 1) % n;
+    while (cur !== iB) {
+      mids.push(cur);
+      cur = (cur + 1) % n;
+    }
+    if (mids.length === 0) continue;
+
+    const nextTris: number[] = [];
+    for (let t = 0; t < outTris.length; t += 3) {
+      const a = outTris[t];
+      const b = outTris[t + 1];
+      const c = outTris[t + 2];
+
+      let opp = -1;
+      let chain: number[] | null = null;
+      if (a === iA && b === iB) {
+        opp = c;
+        chain = [iA, ...mids, iB];
+      } else if (b === iA && c === iB) {
+        opp = a;
+        chain = [iA, ...mids, iB];
+      } else if (c === iA && a === iB) {
+        opp = b;
+        chain = [iA, ...mids, iB];
+      } else if (a === iB && b === iA) {
+        opp = c;
+        chain = [iB, ...[...mids].reverse(), iA];
+      } else if (b === iB && c === iA) {
+        opp = a;
+        chain = [iB, ...[...mids].reverse(), iA];
+      } else if (c === iB && a === iA) {
+        opp = b;
+        chain = [iB, ...[...mids].reverse(), iA];
+      }
+
+      if (chain !== null) {
+        for (let m = 0; m < chain.length - 1; m++) {
+          nextTris.push(chain[m], chain[m + 1], opp);
+        }
+      } else {
+        nextTris.push(a, b, c);
+      }
+    }
+    outTris = nextTris;
+  }
+
+  return { points: basePts, triangles: outTris, wasReversed };
+}
+
 interface SegmentCreaseEntry {
   seg: ProfileSegment2D;
   pts: Point2D[];
@@ -755,14 +903,32 @@ class MeshAccumulator {
     this.edgePositions.push(a.x, a.y, a.z, b.x, b.y, b.z);
   }
 
+  public triangleArea(a: number, b: number, c: number): number {
+    const ax = this.positions[a * 3];
+    const ay = this.positions[a * 3 + 1];
+    const az = this.positions[a * 3 + 2];
+    const bx = this.positions[b * 3] - ax;
+    const by = this.positions[b * 3 + 1] - ay;
+    const bz = this.positions[b * 3 + 2] - az;
+    const cx = this.positions[c * 3] - ax;
+    const cy = this.positions[c * 3 + 1] - ay;
+    const cz = this.positions[c * 3 + 2] - az;
+    const rx = by * cz - bz * cy;
+    const ry = bz * cx - bx * cz;
+    const rz = bx * cy - by * cx;
+    return 0.5 * Math.hypot(rx, ry, rz);
+  }
+
   public addTriangle(
     a: number,
     b: number,
     c: number,
     elementId?: string,
-    elementName?: string
+    elementName?: string,
+    minArea = 1e-6
   ): void {
     if (a === b || b === c || c === a) return;
+    if (minArea > 0 && this.triangleArea(a, b, c) < minArea) return;
     if (elementId) {
       let entry = this.rangeMap.get(elementId);
       if (!entry) {
@@ -2576,6 +2742,731 @@ export function squareProfile(
     lodDowngraded: downgraded,
     maxChordErrorMm: sampled.maxChordErrorMm,
     hasApproxSplines: profile.hasApproxSplines,
+    warnings,
+  });
+}
+
+function buildMitreSweepFramesFromPath(
+  path: Vec3[],
+  mitreCorners: Vec3[],
+  options: {
+    closedPath: boolean;
+    orient: 'tangent' | 'fixed';
+    planarXY: boolean;
+  }
+): SweepFrame[] {
+  if (path.length < 2) return [];
+  const n = path.length;
+  const segCount = options.closedPath ? n : n - 1;
+  const segT: Vec3[] = [];
+  for (let k = 0; k < segCount; k++) {
+    const a = path[k];
+    const b = path[(k + 1) % n];
+    segT.push(v3Norm(v3Sub(b, a), v3(1, 0, 0)));
+  }
+
+  const isMitreVertex = (p: Vec3): boolean => {
+    if (mitreCorners.length === 0) return true;
+    return mitreCorners.some(
+      (c) => Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z) < 1e-2
+    );
+  };
+
+  if (options.orient === 'fixed') {
+    return path.map((origin, idx) => ({
+      origin,
+      right: v3(1, 0, 0),
+      up: v3(0, 1, 0),
+      unitRight: v3(1, 0, 0),
+      unitUp: v3(0, 1, 0),
+      segRightOut: v3(1, 0, 0),
+      segUpOut: v3(0, 1, 0),
+      tangent: segT[Math.min(idx, segT.length - 1)],
+    }));
+  }
+
+  const segRight: Vec3[] = [];
+  const segUp: Vec3[] = [];
+
+  if (options.planarXY) {
+    // Facade XY sweep: profile projection X always faces +Z toward viewer;
+    // profile height Y always stays orthogonal to segment tangent in XY plane.
+    for (let k = 0; k < segCount; k++) {
+      const t = segT[k];
+      const r = v3(0, 0, 1);
+      let u = v3Norm(v3(-t.y, t.x, 0), v3(0, 1, 0));
+      if (u.y < -1e-4) {
+        u = v3Scale(u, -1);
+      }
+      segRight.push(r);
+      segUp.push(u);
+    }
+  } else {
+    let up0 = v3(0, 1, 0);
+    const t0 = segT[0];
+    if (Math.abs(v3Dot(up0, t0)) > 0.96) {
+      up0 = v3(0, 0, -1);
+    }
+    const r0 = v3Norm(v3Cross(up0, t0), v3(1, 0, 0));
+    up0 = v3Norm(v3Cross(t0, r0), v3(0, 1, 0));
+    segRight.push(r0);
+    segUp.push(up0);
+
+    for (let k = 1; k < segCount; k++) {
+      const prevT = segT[k - 1];
+      const currT = segT[k];
+      const rotAxis = v3Cross(prevT, currT);
+      const sinA = v3Len(rotAxis);
+      const cosA = Math.max(-1, Math.min(1, v3Dot(prevT, currT)));
+      let rk = segRight[k - 1];
+      let uk = segUp[k - 1];
+      if (sinA > 1e-6) {
+        const axisUnit = v3Scale(rotAxis, 1 / sinA);
+        const angle = Math.atan2(sinA, cosA);
+        rk = v3Norm(rotateVectorAroundAxis(rk, axisUnit, angle), rk);
+        uk = v3Norm(rotateVectorAroundAxis(uk, axisUnit, angle), uk);
+      } else if (cosA < -0.999) {
+        rk = v3Scale(rk, -1);
+      }
+      segRight.push(rk);
+      segUp.push(uk);
+    }
+  }
+
+  const frames: SweepFrame[] = [];
+  for (let i = 0; i < n; i++) {
+    const hasPrev = options.closedPath || i > 0;
+    const hasNext = options.closedPath || i < n - 1;
+
+    if (!hasPrev) {
+      frames.push({
+        origin: path[0],
+        right: segRight[0],
+        up: segUp[0],
+        unitRight: segRight[0],
+        unitUp: segUp[0],
+        segRightOut: segRight[0],
+        segUpOut: segUp[0],
+        tangent: segT[0],
+      });
+      continue;
+    }
+    if (!hasNext) {
+      const last = segT.length - 1;
+      frames.push({
+        origin: path[i],
+        right: segRight[last],
+        up: segUp[last],
+        unitRight: segRight[last],
+        unitUp: segUp[last],
+        tangent: segT[last],
+      });
+      continue;
+    }
+
+    const prevIdx = (i - 1 + segCount) % segCount;
+    const nextIdx = i % segCount;
+    const tPrev = segT[prevIdx];
+    const tNext = segT[nextIdx];
+    const rIn = segRight[prevIdx];
+    const uIn = segUp[prevIdx];
+    const rOut = segRight[nextIdx];
+    const uOut = segUp[nextIdx];
+
+    if (!isMitreVertex(path[i])) {
+      frames.push({
+        origin: path[i],
+        right: rIn,
+        up: uIn,
+        unitRight: rIn,
+        unitUp: uIn,
+        segRightOut: rOut,
+        segUpOut: uOut,
+        tangent: tNext,
+      });
+      continue;
+    }
+
+    if (options.planarXY) {
+      // Intersect incoming molding line P + py*uIn + s*tPrev with outgoing P + py*uOut + q*tNext
+      // Solve s*tPrev - q*tNext = uOut - uIn in XY plane
+      const det = tPrev.x * -tNext.y - tPrev.y * -tNext.x;
+      if (Math.abs(det) > 1e-4) {
+        const diff = v3Sub(uOut, uIn);
+        const s = (diff.x * -tNext.y - diff.y * -tNext.x) / det;
+        const miterUp = v3Add(uIn, v3Scale(tPrev, s));
+        const unitU = v3Norm(miterUp, uIn);
+        frames.push({
+          origin: path[i],
+          right: rIn,
+          up: miterUp,
+          unitRight: rIn,
+          unitUp: unitU,
+          segRightOut: rOut,
+          segUpOut: uOut,
+          tangent: v3Norm(v3Add(tPrev, tNext), tNext),
+        });
+        continue;
+      }
+    }
+
+    const sum = v3Add(tPrev, tNext);
+    if (v3Len(sum) <= 1e-5) {
+      frames.push({
+        origin: path[i],
+        right: rIn,
+        up: uIn,
+        unitRight: rIn,
+        unitUp: uIn,
+        segRightOut: rOut,
+        segUpOut: uOut,
+        tangent: tNext,
+      });
+      continue;
+    }
+
+    const miterNormal = v3Norm(sum);
+    const halfAxis = v3Cross(tPrev, miterNormal);
+    const sinHalf = v3Len(halfAxis);
+    const cosHalf = Math.max(-1, Math.min(1, v3Dot(tPrev, miterNormal)));
+    let unitR = rIn;
+    let unitU = uIn;
+    if (sinHalf > 1e-6) {
+      const axisUnit = v3Scale(halfAxis, 1 / sinHalf);
+      const halfAngle = Math.atan2(sinHalf, cosHalf);
+      unitR = v3Norm(rotateVectorAroundAxis(rIn, axisUnit, halfAngle), rIn);
+      unitU = v3Norm(rotateVectorAroundAxis(uIn, axisUnit, halfAngle), uIn);
+    }
+
+    const denom = Math.max(0.12, v3Dot(tPrev, miterNormal));
+    const miterRight = v3Sub(rIn, v3Scale(tPrev, v3Dot(rIn, miterNormal) / denom));
+    const miterUp = v3Sub(uIn, v3Scale(tPrev, v3Dot(uIn, miterNormal) / denom));
+
+    frames.push({
+      origin: path[i],
+      right: miterRight,
+      up: miterUp,
+      unitRight: unitR,
+      unitUp: unitU,
+      segRightOut: rOut,
+      segUpOut: uOut,
+      tangent: miterNormal,
+    });
+  }
+
+  return frames;
+}
+
+/**
+ * Watertight edge-to-edge mitered 3D sweep along a polyline or closed pediment loop.
+ * Uses exact shared miter vertices between consecutive segments so zero Z-fighting,
+ * zero boundary gaps, and zero degenerate micro-triangles occur.
+ */
+export function sweepMitreProfile(
+  profile: Profile2D,
+  rawPath: Vec3[],
+  mitreCorners: Vec3[] = [],
+  options: SweepMitreOptions = {}
+): TessellationResult {
+  const pxPerMm = options.pxPerMm ?? 4;
+  const orient = options.orient ?? 'tangent';
+
+  // Deduplicate closing endpoint if rawPath repeats path[0] at the end
+  let path = rawPath.slice();
+  let closedPath = Boolean(options.closedPath);
+  if (
+    path.length >= 3 &&
+    Math.hypot(
+      path[0].x - path[path.length - 1].x,
+      path[0].y - path[path.length - 1].y,
+      path[0].z - path[path.length - 1].z
+    ) < 1e-3
+  ) {
+    closedPath = true;
+    path = path.slice(0, -1);
+  }
+
+  const isPlanarXY =
+    options.planarXY ??
+    (path.length >= 2 &&
+      path.every((p) => Math.abs(p.z - path[0].z) < 1e-3));
+
+  const { lod, downgraded } = buildAdaptiveLodWithBudget(options, (candidate) => {
+    const s = buildSampledProfile(profile, pxPerMm, candidate, false);
+    return s.vertices.length * Math.max(2, path.length) * 2;
+  });
+
+  const warnings = profile.validation.warnings.map((w) => w.message);
+  if (!profile.validation.isValid || path.length < 2) {
+    return buildEmptyResult('pediment', profile, lod, [
+      ...profile.validation.errors.map((e) => e.message),
+      ...warnings,
+    ]);
+  }
+
+  const sampled = buildSampledProfile(profile, pxPerMm, lod, false);
+  const yOffset = profile.bounds.minY;
+  const xOffset = isPlanarXY ? profile.bounds.minX : 0;
+  const isClosed = profile.closed && sampled.closedLoop.length >= 3;
+  const allSegs = [...profile.segments, ...profile.closingSegments];
+  const creaseTable = buildSegmentCreaseTable(
+    allSegs,
+    yOffset,
+    pxPerMm,
+    lod,
+    isClosed
+  );
+
+  const frames: SweepFrame[] = options.customFrames
+    ? options.customFrames.map((cf, idx) => {
+        const hasNextFrame = closedPath || idx < options.customFrames!.length - 1;
+        const nextIdx = (idx + 1) % options.customFrames!.length;
+        const tSeg = hasNextFrame
+          ? v3Norm(
+              v3Sub(options.customFrames![nextIdx].origin, cf.origin),
+              cf.tangent
+            )
+          : cf.tangent;
+        let uSeg = v3Norm(v3(-tSeg.y, tSeg.x, 0), v3(0, 1, 0));
+        if (uSeg.y < -1e-4) uSeg = v3Scale(uSeg, -1);
+        return {
+          origin: cf.origin,
+          right: cf.right,
+          up: cf.up,
+          unitRight: v3Norm(cf.right),
+          unitUp: v3Norm(cf.up),
+          segRightOut: cf.right,
+          segUpOut: isPlanarXY ? uSeg : v3Norm(cf.up),
+          tangent: cf.tangent,
+        };
+      })
+    : buildMitreSweepFramesFromPath(path, mitreCorners, {
+        closedPath,
+        orient,
+        planarXY: isPlanarXY,
+      });
+
+  const mesh = new MeshAccumulator();
+  const loopArea = isClosed ? signedArea2D(sampled.closedLoop) : -1;
+  const normalSign = loopArea >= 0 ? 1 : -1;
+
+  const mapPoint = (frame: SweepFrame, px: number, py: number): Vec3 => {
+    const localX = px - xOffset;
+    return {
+      x: frame.origin.x + frame.right.x * localX + frame.up.x * py,
+      y: frame.origin.y + frame.right.y * localX + frame.up.y * py,
+      z: frame.origin.z + frame.right.z * localX + frame.up.z * py,
+    };
+  };
+
+  const mapUnitNormal = (
+    rightVec: Vec3,
+    upVec: Vec3,
+    nx: number,
+    ny: number
+  ): Vec3 =>
+    v3Norm({
+      x: rightVec.x * nx + upVec.x * ny,
+      y: rightVec.y * nx + upVec.y * ny,
+      z: rightVec.z * nx + upVec.z * ny,
+    });
+
+  const segSpanCount = closedPath ? frames.length : frames.length - 1;
+
+  for (const entry of creaseTable) {
+    const { seg, pts, isCrease } = entry;
+    for (let p = 0; p < pts.length - 1; p++) {
+      const a = pts[p];
+      const b = pts[p + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-6) continue;
+
+      const nx = (normalSign * dy) / len;
+      const ny = (-normalSign * dx) / len;
+
+      for (let f = 0; f < segSpanCount; f++) {
+        const f0 = frames[f];
+        const f1 = frames[(f + 1) % frames.length];
+        const segT = v3Norm(v3Sub(f1.origin, f0.origin), f0.tangent);
+        const segR = v3Norm(f0.segRightOut ?? f0.unitRight ?? f0.right);
+        const segU = v3Norm(f0.segUpOut ?? f0.unitUp ?? f0.up);
+        const segNorm = mapUnitNormal(segR, segU, nx, ny);
+        const handedness = v3Dot(v3Cross(segR, segU), segT);
+        const flipWinding = handedness < 0;
+
+        const p00 = mapPoint(f0, a.x, a.y);
+        const p10 = mapPoint(f0, b.x, b.y);
+        const p11 = mapPoint(f1, b.x, b.y);
+        const p01 = mapPoint(f1, a.x, a.y);
+
+        const v00 = mesh.addVertex(p00, segNorm);
+        const v10 = mesh.addVertex(p10, segNorm);
+        const v11 = mesh.addVertex(p11, segNorm);
+        const v01 = mesh.addVertex(p01, segNorm);
+
+        const forwardQuad = normalSign >= 0 ? !flipWinding : flipWinding;
+        if (forwardQuad) {
+          mesh.addQuad(v00, v10, v11, v01, seg.elementId, seg.elementName);
+        } else {
+          mesh.addQuad(v00, v01, v11, v10, seg.elementId, seg.elementName);
+        }
+
+        if (!isClosed) {
+          const b00 = mesh.addVertex(p00, v3Scale(segNorm, -1));
+          const b10 = mesh.addVertex(p10, v3Scale(segNorm, -1));
+          const b11 = mesh.addVertex(p11, v3Scale(segNorm, -1));
+          const b01 = mesh.addVertex(p01, v3Scale(segNorm, -1));
+          if (forwardQuad) {
+            mesh.addQuad(b00, b01, b11, b10, seg.elementId, seg.elementName);
+          } else {
+            mesh.addQuad(b00, b10, b11, b01, seg.elementId, seg.elementName);
+          }
+        }
+      }
+    }
+
+    for (let f = 0; f < frames.length; f++) {
+      for (let p = 0; p < pts.length - 1; p++) {
+        mesh.addEdge(
+          mapPoint(frames[f], pts[p].x, pts[p].y),
+          mapPoint(frames[f], pts[p + 1].x, pts[p + 1].y)
+        );
+      }
+    }
+
+    for (let p = 0; p < pts.length; p++) {
+      if (!isCrease[p]) continue;
+      for (let f = 0; f < segSpanCount; f++) {
+        const fNext = (f + 1) % frames.length;
+        mesh.addEdge(
+          mapPoint(frames[f], pts[p].x, pts[p].y),
+          mapPoint(frames[fNext], pts[p].x, pts[p].y)
+        );
+      }
+    }
+  }
+
+  if (isClosed && !closedPath) {
+    const tri = triangulatePolygonStrict2D(sampled.closedLoop);
+    if (tri.triangles.length >= 3) {
+      const fStart = frames[0];
+      const fEnd = frames[frames.length - 1];
+      const tStart = v3Norm(v3Sub(frames[1].origin, fStart.origin), fStart.tangent);
+      const tEnd = v3Norm(
+        v3Sub(fEnd.origin, frames[frames.length - 2].origin),
+        fEnd.tangent
+      );
+      const planeStartNorm = v3Norm(
+        v3Cross(v3Norm(fStart.right), v3Norm(fStart.up)),
+        v3Scale(tStart, -1)
+      );
+      const planeEndNorm = v3Norm(
+        v3Cross(v3Norm(fEnd.right), v3Norm(fEnd.up)),
+        tEnd
+      );
+      const startHand = v3Dot(planeStartNorm, tStart);
+      const endHand = v3Dot(planeEndNorm, tEnd);
+
+      const startNorm =
+        startHand >= 0 ? v3Scale(planeStartNorm, -1) : planeStartNorm;
+      const endNorm =
+        endHand >= 0 ? planeEndNorm : v3Scale(planeEndNorm, -1);
+
+      const startIdx = tri.points.map((pt) =>
+        mesh.addVertex(mapPoint(fStart, pt.x, pt.y), startNorm)
+      );
+      const endIdx = tri.points.map((pt) =>
+        mesh.addVertex(mapPoint(fEnd, pt.x, pt.y), endNorm)
+      );
+
+      for (let i = 0; i < tri.triangles.length; i += 3) {
+        const i0 = tri.triangles[i];
+        const i1 = tri.triangles[i + 1];
+        const i2 = tri.triangles[i + 2];
+        if (endHand >= 0) {
+          mesh.addTriangle(endIdx[i0], endIdx[i1], endIdx[i2], '__cap__', 'Торцевая грань');
+        } else {
+          mesh.addTriangle(endIdx[i0], endIdx[i2], endIdx[i1], '__cap__', 'Торцевая грань');
+        }
+        if (startHand >= 0) {
+          mesh.addTriangle(
+            startIdx[i0],
+            startIdx[i2],
+            startIdx[i1],
+            '__cap__',
+            'Торцевая грань'
+          );
+        } else {
+          mesh.addTriangle(
+            startIdx[i0],
+            startIdx[i1],
+            startIdx[i2],
+            '__cap__',
+            'Торцевая грань'
+          );
+        }
+      }
+    }
+  }
+
+  return mesh.finalize({
+    operator: 'pediment',
+    lodLevel: lod.level,
+    effectiveTargetSegmentPx: lod.targetSegmentPx,
+    lodDowngraded: downgraded,
+    maxChordErrorMm: sampled.maxChordErrorMm,
+    hasApproxSplines: profile.hasApproxSplines,
+    warnings,
+  });
+}
+
+/**
+ * Builds a complete watertight 3D Vignola classical pediment assembly (horizontal cornice +
+ * left & right sloped raking cornices) supporting both exact bisector mitre joints (`'mitre'`)
+ * and Vignola optical vertical-projection joints (`'vignola'`), as well as Denticular (Section RS)
+ * and Mutular (Section VX) profiles.
+ */
+export function buildPedimentMesh(
+  profile: Profile2D,
+  params: PedimentParams
+): TessellationResult {
+  const width = Math.max(40, params.pedimentWidth || 1600);
+  const angleDeg = Math.max(2, Math.min(60, params.pedimentAngle || 22.5));
+  const moldingMode = params.moldingMode ?? 'denticular';
+  const jointMode = params.jointMode ?? 'mitre';
+
+  const alphaRad = (angleDeg * Math.PI) / 180;
+  const halfW = width * 0.5;
+  const apexY = halfW * Math.tan(alphaRad);
+
+  const pLeft = v3(-halfW, 0, 0);
+  const pRight = v3(halfW, 0, 0);
+  const pApex = v3(0, apexY, 0);
+
+  // Subtle architectural distinction for mutular Section VX:
+  // widen profile overhang step slightly on top fillet if profile has >= 2 segments,
+  // preserving exact segment count & continuity.
+  let workingProfile = profile;
+  if (moldingMode === 'mutular' && profile.segments.length >= 2) {
+    const first = profile.segments[0];
+    const isHorizTop =
+      first.kind === 'line' && Math.abs(first.end.y - first.start.y) < 1e-4;
+    if (isHorizTop) {
+      const bonusOut = Math.min(6, Math.max(1, profile.partMm * 0.15));
+      const newSegs = profile.segments.map((s, idx) => {
+        if (idx === 0) {
+          return {
+            ...s,
+            end: { x: s.end.x + bonusOut, y: s.end.y },
+          };
+        }
+        if (idx === 1) {
+          return {
+            ...s,
+            start: { x: s.start.x + bonusOut, y: s.start.y },
+          };
+        }
+        return s;
+      });
+      const candidateProfile: Profile2D = {
+        ...profile,
+        segments: newSegs,
+      };
+      if (validateProfile(newSegs, profile.closingSegments).isValid) {
+        workingProfile = candidateProfile;
+      }
+    }
+  }
+
+  // In 'vignola' mode, raking normal thickness scales by cos(alpha) so plumb vertical cuts at
+  // +/-W/2 and apex (x=0) match horizontal height H exactly (vertical up = (0, 1, 0)).
+  // In 'mitre' mode, bisector cuts at +/-W/2 use up = (±tan(alpha/2), 1, 0) and apex vertical
+  // cut uses up = (0, 1/cos(alpha), 0), keeping unscaled cornice thickness H on all three arms.
+  const dxMitre = jointMode === 'vignola' ? 0 : Math.tan(alphaRad * 0.5);
+  const apexScaleY =
+    jointMode === 'vignola' ? 1 : 1 / Math.max(1e-4, Math.cos(alphaRad));
+
+  const fLeft = {
+    origin: pLeft,
+    right: v3(0, 0, 1),
+    up: v3(-dxMitre, 1, 0),
+    tangent: v3(1, 0, 0),
+  };
+  const fRight = {
+    origin: pRight,
+    right: v3(0, 0, 1),
+    up: v3(dxMitre, 1, 0),
+    tangent: v3(-Math.cos(alphaRad), Math.sin(alphaRad), 0),
+  };
+  const fApex = {
+    origin: pApex,
+    right: v3(0, 0, 1),
+    up: v3(0, apexScaleY, 0),
+    tangent: v3(-Math.cos(alphaRad), -Math.sin(alphaRad), 0),
+  };
+
+  const explicitPlacements = params.elementPlacements ?? {};
+  const hasCustomPlacement = workingProfile.segments.some((s) => {
+    const p = explicitPlacements[s.elementId];
+    return p === 'top' || p === 'bottom';
+  });
+
+  if (!hasCustomPlacement) {
+    return sweepMitreProfile(
+      workingProfile,
+      [pLeft, pRight, pApex],
+      [pLeft, pRight, pApex],
+      {
+        ...params,
+        closedPath: true,
+        planarXY: true,
+        orient: 'tangent',
+        customFrames: [fLeft, fRight, fApex],
+      }
+    );
+  }
+
+  const pxPerMm = params.pxPerMm ?? 4;
+  const { lod, downgraded } = buildAdaptiveLodWithBudget(params, (candidate) => {
+    const s = buildSampledProfile(workingProfile, pxPerMm, candidate, false);
+    return s.vertices.length * 6;
+  });
+
+  const warnings = workingProfile.validation.warnings.map((w) => w.message);
+  if (!workingProfile.validation.isValid) {
+    return buildEmptyResult('pediment', workingProfile, lod, [
+      ...workingProfile.validation.errors.map((e) => e.message),
+      ...warnings,
+    ]);
+  }
+
+  // Resolve per-segment placement; bridge untouched zero-height steps between identical neighbors
+  const segCount = workingProfile.segments.length;
+  const resolvedPlacements: PedimentElementPlacement[] = new Array(segCount).fill('both');
+  for (let i = 0; i < segCount; i++) {
+    const s = workingProfile.segments[i];
+    resolvedPlacements[i] = explicitPlacements[s.elementId] ?? 'both';
+  }
+  for (let i = 0; i < segCount; i++) {
+    const s = workingProfile.segments[i];
+    if (
+      explicitPlacements[s.elementId] === undefined &&
+      s.kind === 'line' &&
+      Math.abs(s.end.y - s.start.y) < 1e-4
+    ) {
+      let prevP: PedimentElementPlacement | null = null;
+      for (let j = i - 1; j >= 0; j--) {
+        const sj = workingProfile.segments[j];
+        if (Math.abs(sj.end.y - sj.start.y) >= 1e-4) {
+          prevP = resolvedPlacements[j];
+          break;
+        }
+      }
+      let nextP: PedimentElementPlacement | null = null;
+      for (let j = i + 1; j < segCount; j++) {
+        const sj = workingProfile.segments[j];
+        if (Math.abs(sj.end.y - sj.start.y) >= 1e-4) {
+          nextP = resolvedPlacements[j];
+          break;
+        }
+      }
+      if (prevP && nextP && prevP === nextP) {
+        resolvedPlacements[i] = prevP;
+      }
+    }
+  }
+
+  const blocks: Array<{
+    placement: PedimentElementPlacement;
+    segments: ProfileSegment2D[];
+  }> = [];
+  for (let i = 0; i < segCount; i++) {
+    const seg = workingProfile.segments[i];
+    const placement = resolvedPlacements[i];
+    const prev = blocks[blocks.length - 1];
+    if (prev && prev.placement === placement) {
+      prev.segments.push(seg);
+    } else {
+      blocks.push({ placement, segments: [seg] });
+    }
+  }
+
+  const axisMinX = workingProfile.bounds.minX;
+  const parts: TessellationResult[] = [];
+  const commonSubOpts: TessellationOptions = {
+    lodLevel: lod.level,
+    pxPerMm,
+    mobileMode: params.mobileMode,
+    economyMode: params.economyMode,
+    targetSegmentPxOverride: lod.targetSegmentPx,
+  };
+
+  for (const block of blocks) {
+    let minBlockY = Infinity;
+    let maxBlockY = -Infinity;
+    for (const s of block.segments) {
+      minBlockY = Math.min(minBlockY, s.start.y, s.end.y);
+      maxBlockY = Math.max(maxBlockY, s.start.y, s.end.y);
+    }
+    if (maxBlockY - minBlockY < 1e-4) {
+      continue;
+    }
+
+    const sub = buildSubProfileForBlock(
+      workingProfile,
+      block.segments,
+      axisMinX,
+      workingProfile.closed
+    );
+
+    if (block.placement === 'both') {
+      parts.push(
+        sweepMitreProfile(sub, [pLeft, pRight, pApex], [pLeft, pRight, pApex], {
+          ...commonSubOpts,
+          closedPath: true,
+          planarXY: true,
+          orient: 'tangent',
+          customFrames: [fLeft, fRight, fApex],
+        })
+      );
+    } else if (block.placement === 'top') {
+      parts.push(
+        sweepMitreProfile(sub, [pRight, pApex, pLeft], [pRight, pApex, pLeft], {
+          ...commonSubOpts,
+          closedPath: false,
+          planarXY: true,
+          orient: 'tangent',
+          customFrames: [fRight, fApex, fLeft],
+        })
+      );
+    } else {
+      parts.push(
+        sweepMitreProfile(sub, [pLeft, pRight], [pLeft, pRight], {
+          ...commonSubOpts,
+          closedPath: false,
+          planarXY: true,
+          orient: 'tangent',
+          customFrames: [fLeft, fRight],
+        })
+      );
+    }
+  }
+
+  if (parts.length === 0) {
+    return buildEmptyResult('pediment', workingProfile, lod, [
+      'Ни один элемент профиля не имеет ненулевой высоты для построения фронтона.',
+      ...warnings,
+    ]);
+  }
+
+  return mergeTessellationResults(parts, {
+    operator: 'pediment',
+    lodLevel: lod.level,
+    effectiveTargetSegmentPx: lod.targetSegmentPx,
+    lodDowngraded: downgraded,
+    hasApproxSplines: workingProfile.hasApproxSplines,
     warnings,
   });
 }

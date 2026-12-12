@@ -28,9 +28,11 @@ export type ThreeDOperator =
   | 'revolve'
   | 'loft'
   | 'hybrid'
-  | 'square';
+  | 'square'
+  | 'pediment';
 export type LightingMode = 'draft' | 'analysis' | 'realistic' | 'pathtraced';
 export type LightPreset = 'daylight' | 'studio' | 'antique' | 'shadow_study';
+export type PedimentElementPlacement = 'both' | 'top' | 'bottom';
 
 export interface ThreeDCameraPose {
   position: [number, number, number];
@@ -84,6 +86,13 @@ export interface ThreeDSessionState {
   };
   square: {
     closed: boolean;
+  };
+  pediment: {
+    widthMm: number;
+    angleDeg: number;
+    moldingMode: 'denticular' | 'mutular';
+    jointMode: 'vignola' | 'mitre';
+    elementPlacements: Record<string, PedimentElementPlacement>;
   };
   lightingMode: LightingMode;
   lightPreset: LightPreset;
@@ -165,6 +174,13 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
   },
   square: {
     closed: true,
+  },
+  pediment: {
+    widthMm: 1600,
+    angleDeg: 22.5,
+    moldingMode: 'denticular',
+    jointMode: 'mitre',
+    elementPlacements: {},
   },
   lightingMode: 'realistic',
   lightPreset: 'daylight',

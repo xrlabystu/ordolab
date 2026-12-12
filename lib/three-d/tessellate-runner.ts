@@ -1,4 +1,5 @@
 import {
+  buildPedimentMesh,
   extrudeProfile,
   hybridRevolveSweepProfile,
   loftProfiles,
@@ -8,6 +9,7 @@ import {
   type ExtrudeParams,
   type HybridParams,
   type LoftParams,
+  type PedimentParams,
   type RevolveParams,
   type SquareParams,
   type SweepParams,
@@ -52,6 +54,12 @@ export type WorkerTessellateRequest =
       operator: 'square';
       profile: Profile2D;
       params: SquareParams;
+    }
+  | {
+      requestId: number;
+      operator: 'pediment';
+      profile: Profile2D;
+      params: PedimentParams;
     };
 
 export interface WorkerTessellateSuccess {
@@ -91,5 +99,7 @@ export function executeTessellationRequest(
       return hybridRevolveSweepProfile(req.profile, req.params);
     case 'square':
       return squareProfile(req.profile, req.params);
+    case 'pediment':
+      return buildPedimentMesh(req.profile, req.params);
   }
 }

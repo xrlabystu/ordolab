@@ -5,6 +5,11 @@ export interface Point2D {
   y: number;
 }
 
+export interface Line2D {
+  start: Point2D;
+  end: Point2D;
+}
+
 export interface GeometryPrimitive {
   kind: 'line' | 'arc' | 'ellipse' | 'spline' | 'polyline';
   op?: 'line' | 'quart_arc' | 'relo_part' | 'spec_arc' | 'chord_arc' | 'column';
@@ -21,6 +26,10 @@ export interface GeometryPrimitive {
   controlPoints?: [Point2D, Point2D, Point2D, Point2D];
   lineEnd?: Point2D;
   points?: Point2D[];
+  // Optional metadata for raking / pediment mitre joints
+  isRaking?: boolean;
+  rakeAngle?: number;
+  mitrePlane?: Line2D;
 }
 
 export type GroupLevel = 0 | 1 | 2;

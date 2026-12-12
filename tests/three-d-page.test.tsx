@@ -414,6 +414,56 @@ describe('/3d ThreeDViewer smoke test', () => {
       view.container.querySelector('[data-testid="sketch-plane-badge"]')?.textContent,
       'XY'
     );
+
+    // Switch to Фронтон (pediment) operator and verify controls & joint toggle
+    fireEvent.click(view.getByRole('button', { name: 'Фронтон' }));
+    assert.ok(view.getByLabelText('Ширина фронтона'));
+    assert.ok(view.getByLabelText('Угол наклона ската'));
+    assert.ok(view.getByRole('button', { name: 'Дентикулярный' }));
+    assert.ok(view.getByRole('button', { name: 'Мутулярный' }));
+    const vignolaBtn = view.getByRole('button', { name: 'Прямой стык (Vignola)' });
+    const mitreBtn = view.getByRole('button', { name: 'Митре-соединение' });
+    assert.equal(mitreBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(vignolaBtn.getAttribute('aria-pressed'), 'false');
+    fireEvent.click(vignolaBtn);
+    assert.equal(vignolaBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(mitreBtn.getAttribute('aria-pressed'), 'false');
+
+    // Per-element pediment placement assignment inside "Элементы профиля" block
+    assert.ok(
+      view.getByText(/Выберите элемент в списке выше, чтобы задать свойство для фронтона/)
+    );
+    const pedElList = view.getByRole('list', {
+      name: 'Список элементов исходного профиля',
+    });
+    const firstPedElBtn = pedElList.querySelector('button');
+    assert.ok(firstPedElBtn);
+    fireEvent.click(firstPedElBtn);
+
+    const placementGroup = view.getByRole('group', {
+      name: 'Размещение выбранного элемента во фронтоне',
+    });
+    assert.ok(placementGroup);
+    const bothBtn = view.getByRole('button', { name: 'Верх/низ' });
+    const topBtn = view.getByRole('button', { name: 'Верх' });
+    const bottomBtn = view.getByRole('button', { name: 'Низ' });
+
+    assert.equal(bothBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(topBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(bottomBtn.getAttribute('aria-pressed'), 'false');
+
+    fireEvent.click(topBtn);
+    assert.equal(topBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(bothBtn.getAttribute('aria-pressed'), 'false');
+    assert.ok(view.getByText('Только под углом наклона ската'));
+
+    fireEvent.click(bottomBtn);
+    assert.equal(bottomBtn.getAttribute('aria-pressed'), 'true');
+    assert.ok(view.getByText('Только горизонтально'));
+
+    const resetAllBtn = view.getByRole('button', { name: 'Всё Верх/низ' });
+    fireEvent.click(resetAllBtn);
+    assert.equal(bothBtn.getAttribute('aria-pressed'), 'true');
   });
 });
 

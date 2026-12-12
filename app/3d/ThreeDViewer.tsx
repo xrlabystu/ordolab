@@ -850,6 +850,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     }
 
     // ResizeObserver
+    let resizeRafId = 0;
     const applySize = () => {
       if (!container || !rendererRef.current || !cameraRef.current) return;
       const w = Math.max(100, container.clientWidth);
@@ -859,8 +860,15 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       rendererRef.current.setSize(w, h, false);
       composerRef.current?.setSize(w, h);
     };
+    const scheduleResize = () => {
+      if (resizeRafId) window.cancelAnimationFrame(resizeRafId);
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = 0;
+        applySize();
+      });
+    };
     applySize();
-    const ro = new ResizeObserver(applySize);
+    const ro = new ResizeObserver(scheduleResize);
     ro.observe(container);
 
     // WebGL Context Loss/Restore handlers
@@ -970,6 +978,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (resizeRafId) window.cancelAnimationFrame(resizeRafId);
       if (lodDebounce) window.clearTimeout(lodDebounce);
       document.removeEventListener('visibilitychange', onVisibility);
       controls.removeEventListener('change', onControlsChange);

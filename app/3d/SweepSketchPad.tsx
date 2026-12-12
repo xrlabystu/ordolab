@@ -373,6 +373,7 @@ export default function SweepSketchPad({
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
+    let frameId = 0;
     const update = () => {
       const w = Math.max(160, Math.round(el.clientWidth));
       const h = Math.max(160, Math.round(el.clientHeight));
@@ -380,10 +381,20 @@ export default function SweepSketchPad({
         prev.w === w && prev.h === h ? prev : { w, h }
       );
     };
+    const scheduleUpdate = () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      frameId = window.requestAnimationFrame(() => {
+        frameId = 0;
+        update();
+      });
+    };
     update();
-    const ro = new ResizeObserver(update);
+    const ro = new ResizeObserver(scheduleUpdate);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      ro.disconnect();
+    };
   }, [isFullscreen]);
 
   const fitToPoints = useCallback(

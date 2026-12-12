@@ -1035,16 +1035,31 @@ export default function CadDesigner() {
   useEffect(() => {
     const svgEl = svgRef.current;
     if (!svgEl) return;
+    let frameId = 0;
     const updateSize = () => {
       const rect = svgEl.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        setViewportSize({ w: rect.width, h: rect.height });
+        setViewportSize((prev) =>
+          prev.w === rect.width && prev.h === rect.height
+            ? prev
+            : { w: rect.width, h: rect.height }
+        );
       }
     };
+    const scheduleUpdate = () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      frameId = window.requestAnimationFrame(() => {
+        frameId = 0;
+        updateSize();
+      });
+    };
     updateSize();
-    const observer = new ResizeObserver(updateSize);
+    const observer = new ResizeObserver(scheduleUpdate);
     observer.observe(svgEl);
-    return () => observer.disconnect();
+    return () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      observer.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -4440,8 +4455,15 @@ export default function CadDesigner() {
       });
     };
 
-    const rafId = window.requestAnimationFrame(syncObstacles);
-    const observer = new ResizeObserver(syncObstacles);
+    let rafId = window.requestAnimationFrame(syncObstacles);
+    const scheduleSync = () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncObstacles();
+      });
+    };
+    const observer = new ResizeObserver(scheduleSync);
     observer.observe(svgEl);
     for (const el of [
       axisLegendRef.current,
@@ -4453,7 +4475,7 @@ export default function CadDesigner() {
       if (el) observer.observe(el);
     }
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (rafId) window.cancelAnimationFrame(rafId);
       observer.disconnect();
     };
   }, [

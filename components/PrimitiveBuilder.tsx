@@ -562,16 +562,31 @@ export default function PrimitiveBuilder() {
   useEffect(() => {
     const el = canvasWrapRef.current;
     if (!el) return;
+    let frameId = 0;
     const update = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        setViewportSize({ w: rect.width, h: rect.height });
+        setViewportSize((prev) =>
+          prev.w === rect.width && prev.h === rect.height
+            ? prev
+            : { w: rect.width, h: rect.height }
+        );
       }
     };
+    const scheduleUpdate = () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      frameId = window.requestAnimationFrame(() => {
+        frameId = 0;
+        update();
+      });
+    };
     update();
-    const obs = new ResizeObserver(update);
+    const obs = new ResizeObserver(scheduleUpdate);
     obs.observe(el);
-    return () => obs.disconnect();
+    return () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      obs.disconnect();
+    };
   }, []);
 
   // Coordinate helpers

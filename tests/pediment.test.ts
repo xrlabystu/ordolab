@@ -921,6 +921,34 @@ describe('Vignola Pediment Builder & Mitred 3D Sweep', () => {
           `45° wedge top-view mismatch at (${wp.x}, ${wp.z}): expected ${expectedY.toFixed(3)}, got ${hitY.toFixed(3)}`
         );
       }
+
+      // 5) Every longitudinal edge on each gable slope is strictly parallel (exact tan(alpha))
+      let checkedSlopedEdges = 0;
+      const expectedTanA = Math.tan(tuscanAlpha);
+      const edgePositions = tuscanMesh.edgePositions ?? new Float32Array(0);
+      for (let i = 0; i < edgePositions.length; i += 6) {
+        const ax = edgePositions[i];
+        const ay = edgePositions[i + 1];
+        const az = edgePositions[i + 2];
+        const bx = edgePositions[i + 3];
+        const by = edgePositions[i + 4];
+        const bz = edgePositions[i + 5];
+        const dx = Math.abs(bx - ax);
+        const dy = Math.abs(by - ay);
+        const dz = Math.abs(bz - az);
+        if (dx > 50 && dy > 10 && dz < 1e-3) {
+          checkedSlopedEdges++;
+          const slope = dy / dx;
+          assert.ok(
+            Math.abs(slope - expectedTanA) < 1e-5,
+            `Non-parallel gable slope edge (${jointMode}): expected tanA=${expectedTanA.toFixed(6)}, got ${slope.toFixed(6)} from (${ax.toFixed(2)},${ay.toFixed(2)},${az.toFixed(2)}) to (${bx.toFixed(2)},${by.toFixed(2)},${bz.toFixed(2)})`
+          );
+        }
+      }
+      assert.ok(
+        checkedSlopedEdges >= 8,
+        `Expected >= 8 sloped gable crease edges checked, got ${checkedSlopedEdges}`
+      );
     }
   });
 });

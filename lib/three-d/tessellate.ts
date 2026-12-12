@@ -3570,7 +3570,6 @@ function buildSlopedGableArmMesh(
   fullHeight: number,
   rakingMaxPy: number,
   topSlopeYAtApex: number,
-  apexScaleY: number,
   alphaRad: number,
   clipY: number,
   lod: LodConfig,
@@ -3596,7 +3595,10 @@ function buildSlopedGableArmMesh(
 
   const mapApex = (rawX: number, localPy: number): Vec3 => {
     const localX = rawX - axisMinX;
-    const y = topSlopeYAtApex - apexScaleY * (rakingMaxPy - localPy);
+    const y =
+      localPy >= rakingMaxPy - 1e-4
+        ? topSlopeYAtApex
+        : localPy + (halfW + localX) * tanA;
     return v3(0, y, localX);
   };
 
@@ -4099,7 +4101,6 @@ export function buildPedimentMesh(
           fullHeight,
           rakingMaxPy,
           topSlopeYAtApex,
-          apexScaleY,
           alphaRad,
           clipY,
           lod,

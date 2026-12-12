@@ -2258,7 +2258,7 @@ export function hybridRevolveSweepProfile(
 
   const horizontalSweepPath: SweepPathSpec = {
     ...params.sweep.path,
-    horizontal: true,
+    horizontal: params.sweep.path.horizontal ?? true,
   };
 
   const { lod, downgraded } = buildAdaptiveLodWithBudget(params, (candidate) => {

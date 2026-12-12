@@ -552,7 +552,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   radius_mm: threeDState.hybrid.sweepRadiusMm,
                   angleDeg: threeDState.hybrid.sweepAngleDeg,
                   points: threeDState.hybrid.sweepCustomPoints,
-                  horizontal: true,
+                  horizontal: threeDState.hybrid.sweepPathKind !== 'custom',
                 },
                 orient: threeDState.hybrid.sweepOrient,
               },
@@ -1461,7 +1461,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               radius_mm: threeDState.hybrid.sweepRadiusMm,
               angleDeg: threeDState.hybrid.sweepAngleDeg,
               points: threeDState.hybrid.sweepCustomPoints,
-              horizontal: true,
+              horizontal: threeDState.hybrid.sweepPathKind !== 'custom',
             }
           : {
               kind: threeDState.sweep.pathKind,
@@ -3039,7 +3039,9 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 {/* Horizontal XZ sweep settings */}
                 <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-neutral-800">
                   <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                    Траектория в горизонтальной плоскости (XZ, Y=0)
+                    {threeDState.hybrid.sweepPathKind === 'custom'
+                      ? 'Траектория протяжки (плоскости XZ, XY, ZY)'
+                      : 'Траектория в горизонтальной плоскости (XZ, Y=0)'}
                   </div>
 
                   <div className="grid grid-cols-3 gap-1">
@@ -3206,6 +3208,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   {threeDState.hybrid.sweepPathKind === 'custom' && (
                     <SweepSketchPad
                       allowNegativeZ
+                      allowPlaneSwitch
                       points={threeDState.hybrid.sweepCustomPoints}
                       gridStepMm={activeProfile.partMm * 2}
                       partMm={activeProfile.partMm}

@@ -996,47 +996,88 @@ export default function SweepSketchPad({
     effectiveSelectedIdx !== null ? points[effectiveSelectedIdx] : null;
   const gridOpacity = Math.max(0.15, Math.min(1, gridBrightness / 100));
 
+  const renderPlaneSwitcher = (compact = false) => {
+    if (!allowPlaneSwitch) return null;
+    if (compact) {
+      return (
+        <div
+          role="group"
+          aria-label="Плоскость редактирования траектории"
+          className="inline-flex items-center gap-1"
+        >
+          {PLANE_ORDER.map((pid) => {
+            const meta = PLANE_CONFIG[pid];
+            const isActive = effectivePlane === pid;
+            return (
+              <button
+                key={pid}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => handleSelectPlane(pid)}
+                title={`Редактировать траекторию в плоскости ${meta.fullTitle}`}
+                className={`px-2 py-1 rounded border text-[11px] transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-amber-600 text-white border-amber-600 font-semibold'
+                    : 'bg-slate-50 dark:bg-neutral-950 text-slate-700 dark:text-neutral-300 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                }`}
+              >
+                {meta.fullTitle}
+              </button>
+            );
+          })}
+        </div>
+      );
+    }
+
+    return (
+      <div
+        role="group"
+        aria-label="Плоскость редактирования траектории"
+        className="space-y-1 text-xs"
+      >
+        <div className="flex items-center justify-between">
+          <span className="font-medium text-slate-700 dark:text-neutral-200">
+            Рабочая плоскость
+          </span>
+          <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400">
+            {planeMeta.fullTitle}
+          </span>
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {PLANE_ORDER.map((pid) => {
+            const meta = PLANE_CONFIG[pid];
+            const isActive = effectivePlane === pid;
+            return (
+              <button
+                key={pid}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => handleSelectPlane(pid)}
+                title={`Редактировать траекторию в плоскости ${meta.fullTitle}`}
+                className={`py-1 px-1.5 rounded border text-[11px] text-center leading-tight transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-amber-600 text-white border-amber-600 font-semibold'
+                    : 'bg-slate-50 dark:bg-neutral-950 text-slate-700 dark:text-neutral-300 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                }`}
+              >
+                <span className="block font-mono font-semibold">{meta.label}</span>
+                <span className="block text-[9px] opacity-90">
+                  ({meta.shortTitle.toLowerCase()})
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   const renderCoordinatePlane = () => (
     <div
       className={`relative flex flex-col border border-slate-200 dark:border-neutral-800 rounded overflow-hidden bg-slate-50 dark:bg-neutral-950 ${
         isFullscreen ? 'flex-1 min-h-0' : 'w-full'
       }`}
     >
-      {/* Plane Switcher Bar (enabled in Протяжка / Sweep mode) */}
-      {allowPlaneSwitch && (
-        <div
-          role="group"
-          aria-label="Плоскость редактирования траектории"
-          className="flex items-center justify-between gap-1 px-2 py-1 border-b border-slate-200 dark:border-neutral-800 bg-slate-100/80 dark:bg-neutral-900/90 text-[11px]"
-        >
-          <span className="text-[10px] font-medium text-slate-500 dark:text-neutral-400 shrink-0">
-            Плоскость:
-          </span>
-          <div className="grid grid-cols-3 gap-1 flex-1">
-            {PLANE_ORDER.map((pid) => {
-              const meta = PLANE_CONFIG[pid];
-              const isActive = effectivePlane === pid;
-              return (
-                <button
-                  key={pid}
-                  type="button"
-                  aria-pressed={isActive}
-                  onClick={() => handleSelectPlane(pid)}
-                  title={`Редактировать траекторию в плоскости ${meta.fullTitle}`}
-                  className={`px-1.5 py-0.5 rounded text-center font-medium transition-colors cursor-pointer ${
-                    isActive
-                      ? 'bg-slate-900 text-white dark:bg-amber-600 dark:text-white font-semibold'
-                      : 'bg-white dark:bg-neutral-950 text-slate-700 dark:text-neutral-300 border border-slate-200 dark:border-neutral-800 hover:bg-slate-50 dark:hover:bg-neutral-800'
-                  }`}
-                >
-                  {isFullscreen ? meta.fullTitle : `${meta.label} · ${meta.shortTitle}`}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-1 px-2 py-1 border-b border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-[11px]">
         <div className="flex items-center gap-0.5">
@@ -2010,15 +2051,18 @@ export default function SweepSketchPad({
         className="fixed inset-0 z-50 flex flex-col bg-slate-100 dark:bg-[#0f1115] text-slate-900 dark:text-neutral-100"
       >
         <header className="h-12 px-4 shrink-0 border-b border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Move className="w-4 h-4 text-amber-600" />
-            <span>
-              Редактор траектории протяжки (плоскость {planeMeta.fullTitle}
-              {!allowPlaneSwitch ? ', Y=0' : ''})
-            </span>
+          <div className="flex items-center gap-3 text-sm font-semibold min-w-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <Move className="w-4 h-4 text-amber-600" />
+              <span>
+                Редактор траектории протяжки (плоскость {planeMeta.fullTitle}
+                {!allowPlaneSwitch ? ', Y=0' : ''})
+              </span>
+            </div>
+            {renderPlaneSwitcher(true)}
           </div>
           <div className="flex items-center gap-2 text-xs">
-            <span className="hidden sm:inline font-mono text-slate-500 dark:text-neutral-400">
+            <span className="hidden xl:inline font-mono text-slate-500 dark:text-neutral-400">
               Стрелки — сдвиг узла • Delete — удалить • Колесо — зум • Esc — выйти
             </span>
             <button
@@ -2046,6 +2090,7 @@ export default function SweepSketchPad({
 
   return (
     <div className="space-y-2">
+      {renderPlaneSwitcher(false)}
       {renderCoordinatePlane()}
       {renderNodeEditorPanel()}
     </div>

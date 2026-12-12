@@ -402,6 +402,18 @@ describe('/3d ThreeDViewer smoke test', () => {
     assert.equal(inlineNodeList.querySelectorAll('li').length, initialCount + 1);
     fireEvent.click(view.getByRole('button', { name: 'Удалить выбранный узел' }));
     assert.equal(inlineNodeList.querySelectorAll('li').length, initialCount);
+
+    // Switch to Вращение + путь (hybrid) -> Мышью and verify plane switcher is also exposed
+    fireEvent.click(view.getByRole('button', { name: 'Вращение + путь' }));
+    fireEvent.click(view.getByRole('button', { name: 'Мышью' }));
+    assert.ok(
+      view.getByRole('group', { name: 'Плоскость редактирования траектории' })
+    );
+    fireEvent.click(view.getByRole('button', { name: /XY/ }));
+    assert.equal(
+      view.container.querySelector('[data-testid="sketch-plane-badge"]')?.textContent,
+      'XY'
+    );
   });
 });
 

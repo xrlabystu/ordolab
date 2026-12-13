@@ -67,6 +67,9 @@ export interface WorkerTessellateSuccess {
   ok: true;
   positionsBuffer: ArrayBuffer;
   normalsBuffer: ArrayBuffer;
+  uvsBuffer?: ArrayBuffer;
+  uv1sBuffer?: ArrayBuffer;
+  tangentsBuffer?: ArrayBuffer;
   indicesBuffer: ArrayBuffer;
   edgePositionsBuffer: ArrayBuffer;
   meta: TessellationMeta;

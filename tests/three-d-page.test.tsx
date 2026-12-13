@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import React from 'react';
 import { cleanup, fireEvent, render } from '@testing-library/react';
-import CadSessionProvider from '../components/CadSessionProvider';
+import CadSessionProvider, { useCadSession } from '../components/CadSessionProvider';
 import ThreeDViewer from '../app/3d/ThreeDViewer';
+import type { ConstructorElement } from '../lib/cad-engine';
 
 let dom: JSDOM | null = null;
 
@@ -145,7 +146,34 @@ describe('/3d ThreeDViewer smoke test', () => {
     assert.ok(view.getByText('Архитектурный анализ'));
     assert.ok(view.getByText('Реалистичный (PBR)'));
 
-    // Exports + disabled STEP/IFC tooltip
+    // Exports + Export Quality controls + disabled STEP/IFC tooltip
+    assert.ok(
+      view.getByText(/Viewer LOD не влияет на экспорт/i)
+    );
+    const qualityGroup = view.getByRole('group', {
+      name: 'Качество экспорта',
+    });
+    assert.ok(qualityGroup);
+    const chordInput = view.getByLabelText(
+      'Ошибка хорды экспорта (мм)'
+    ) as HTMLInputElement;
+    assert.equal(chordInput.value, '0.5');
+
+    fireEvent.click(view.getByRole('button', { name: 'Arch' }));
+    assert.equal(chordInput.value, '0.15');
+    fireEvent.click(view.getByRole('button', { name: 'High' }));
+    assert.equal(chordInput.value, '0.5');
+
+    const lodCheckbox = view.getByLabelText(
+      'Включить LOD (MSFT_lod)'
+    ) as HTMLInputElement;
+    assert.equal(lodCheckbox.checked, false);
+    const aoCheckbox = view.getByLabelText(
+      'Добавить UV1 (AO / lightmap)'
+    ) as HTMLInputElement;
+    assert.equal(aoCheckbox.checked, false);
+
+    assert.ok(view.getByLabelText('Оценка параметров экспорта'));
     assert.ok(view.getByRole('button', { name: 'Экспорт .glb' }));
     assert.ok(view.getByRole('button', { name: 'Экспорт .stl' }));
     const stepBtn = view.getByRole('button', { name: 'STEP (скоро)' });
@@ -477,6 +505,293 @@ describe('/3d ThreeDViewer smoke test', () => {
     const resetAllBtn = view.getByRole('button', { name: 'Всё Верх/низ' });
     fireEvent.click(resetAllBtn);
     assert.equal(bothBtn.getAttribute('aria-pressed'), 'true');
+
+    // 2-edge coplanar tympanum controls in Pediment mode
+    assert.ok(view.getByText('Тимпан по 2 рёбрам'));
+    assert.ok(view.getByText('0/2 рёбер'));
+    const pickEdgesBtn = view.getByRole('button', { name: 'Выбрать рёбра' });
+    assert.equal(pickEdgesBtn.getAttribute('aria-pressed'), 'false');
+    const createTympBtn = view.getByRole('button', {
+      name: 'Тимпан',
+    }) as HTMLButtonElement;
+    assert.equal(createTympBtn.disabled, true);
+    fireEvent.click(pickEdgesBtn);
+    assert.equal(pickEdgesBtn.getAttribute('aria-pressed'), 'true');
+  });
+
+  it('displays and removes created custom tympanums in Pediment mode', () => {
+    function TympanumSeeder() {
+      const { setThreeDState } = useCadSession();
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          onClick: () =>
+            setThreeDState((prev) => ({
+              ...prev,
+              operator: 'pediment',
+              pediment: {
+                ...prev.pediment,
+                tympanums: [
+                  {
+                    id: 'seed_tymp_1',
+                    edgeA: {
+                      a: { x: -400, y: 120, z: 0 },
+                      b: { x: 0, y: 300, z: 0 },
+                    },
+                    edgeB: {
+                      a: { x: 0, y: 300, z: 0 },
+                      b: { x: 400, y: 120, z: 0 },
+                    },
+                  },
+                ],
+              },
+            })),
+        },
+        'Seed tympanum'
+      );
+    }
+
+    const view = render(
+      React.createElement(
+        CadSessionProvider,
+        null,
+        React.createElement(TympanumSeeder),
+        React.createElement(ThreeDViewer)
+      )
+    );
+
+    fireEvent.click(view.getByRole('button', { name: 'Seed tympanum' }));
+
+    const tympList = view.getByRole('list', {
+      name: 'Список созданных тимпанов',
+    });
+    assert.ok(tympList);
+    assert.ok(view.getByText(/Тимпан #1/));
+
+    const deleteBtn = view.getByRole('button', { name: 'Удалить тимпан 1' });
+    fireEvent.click(deleteBtn);
+    assert.equal(
+      view.queryByRole('list', { name: 'Список созданных тимпанов' }),
+      null
+    );
+  });
+
+  it('displays attached source inside selected element info card only when bound to the line/element', () => {
+    function SourceSeeder() {
+      const { setHistory, setThreeDState } = useCadSession();
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          onClick: () => {
+            setThreeDState((prev) => ({
+              ...prev,
+              selectedAssemblyId: null,
+            }));
+            setHistory((prev) => ({
+              ...prev,
+              present: {
+                ...prev.present,
+                elements: [
+                  {
+                    id: 'line_with_source',
+                    name: 'polochka',
+                    args: { length: ['part', '*', 2] },
+                    source: {
+                      printed: {
+                        title: 'Правило пяти ордеров архитектуры',
+                        responsibility: 'Джакомо Бароцци да Виньола',
+                        pages: 'Табл. IV',
+                      },
+                      urls: [
+                        {
+                          url: 'https://example.org/vignola-pl-4',
+                          description: 'Скан таблицы IV',
+                        },
+                        {
+                          url: 'javascript:alert(1)',
+                          description: 'Небезопасная ссылка',
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    id: 'line_without_source',
+                    name: 'polochka',
+                    args: { length: ['part', '*', 1] },
+                  },
+                ],
+              },
+            }));
+          },
+        },
+        'Seed sources'
+      );
+    }
+
+    const view = render(
+      React.createElement(
+        CadSessionProvider,
+        null,
+        React.createElement(SourceSeeder),
+        React.createElement(ThreeDViewer)
+      )
+    );
+
+    fireEvent.click(view.getByRole('button', { name: 'Seed sources' }));
+
+    const elList = view.getByRole('list', {
+      name: 'Список элементов исходного профиля',
+    });
+    const elButtons = Array.from(elList.querySelectorAll('button'));
+    assert.equal(elButtons.length, 2);
+
+    // 1. Line without bound source: source block must NOT render
+    fireEvent.click(elButtons[1]);
+    const noSourceCard = view.getByRole('region', {
+      name: 'Информация о выбранном элементе профиля',
+    });
+    assert.ok(noSourceCard);
+    assert.equal(
+      view.queryByLabelText('Источник выбранного элемента'),
+      null
+    );
+
+    // 2. Line with bound source: source block renders printed metadata + safe external link only
+    fireEvent.click(elButtons[0]);
+    const sourceRegion = view.getByLabelText('Источник выбранного элемента');
+    assert.ok(sourceRegion);
+    assert.ok(view.getByText('Источник'));
+    assert.ok(view.getByText('Правило пяти ордеров архитектуры'));
+    assert.ok(view.getByText(/Джакомо Бароцци да Виньола/));
+    assert.ok(view.getByText(/Табл\. IV/));
+
+    const safeLink = view.getByRole('link', {
+      name: 'Скан таблицы IV',
+    }) as HTMLAnchorElement;
+    assert.equal(safeLink.getAttribute('href'), 'https://example.org/vignola-pl-4');
+    assert.equal(safeLink.getAttribute('target'), '_blank');
+
+    // Non-http(s) entry must NOT render as an anchor link
+    assert.equal(
+      view.queryByRole('link', { name: 'Небезопасная ссылка' }),
+      null
+    );
+    assert.ok(view.getByText('Небезопасная ссылка'));
+  });
+
+  it('displays glossary (i) info icon and tooltip inside selected element card only when bound to primitive, base element, molding, or construction', () => {
+    function TermSeeder() {
+      const { setDataset, setHistory, setThreeDState } = useCadSession();
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          onClick: () => {
+            setThreeDState((prev) => ({
+              ...prev,
+              selectedAssemblyId: null,
+            }));
+            setDataset((prev) => ({
+              ...prev,
+              custom_kabluk: {
+                level: 0,
+                label: 'Профиль заказной',
+                semanticTermId: 'kabluchok',
+                args: ['part'],
+                parts: [{ name: 'polochka', args: { length: ['part', '*', 2] } }],
+              },
+            }));
+            const seededElements: ConstructorElement[] = [
+              {
+                id: 'bare_line',
+                name: 'line',
+                args: { width: 0, height: ['part', '*', 2] },
+              },
+              {
+                id: 'custom_with_term',
+                name: 'custom_kabluk',
+                args: { part: 'part' },
+              },
+              {
+                id: 'group_architrave',
+                name: 'tuskanskiy_arhitrav',
+                label: 'Архитрав тосканский',
+                libraryKey: 'tuskanskiy_arhitrav',
+                isGroup: true,
+                args: {},
+                children: [
+                  {
+                    id: 'line_in_architrave',
+                    name: 'line',
+                    args: { width: ['part', '*', -1], height: 0 },
+                  },
+                ],
+              },
+            ];
+            setHistory((prev) => ({
+              ...prev,
+              present: {
+                ...prev.present,
+                elements: seededElements,
+              },
+            }));
+          },
+        },
+        'Seed terms'
+      );
+    }
+
+    const view = render(
+      React.createElement(
+        CadSessionProvider,
+        null,
+        React.createElement(TermSeeder),
+        React.createElement(ThreeDViewer)
+      )
+    );
+
+    fireEvent.click(view.getByRole('button', { name: 'Seed terms' }));
+
+    const elList = view.getByRole('list', {
+      name: 'Список элементов исходного профиля',
+    });
+    const elButtons = Array.from(elList.querySelectorAll('button'));
+    assert.equal(elButtons.length, 3);
+
+    // 1. Bare line with no bound term: no (i) glossary link in card
+    fireEvent.click(elButtons[0]);
+    const bareCard = view.getByRole('region', {
+      name: 'Информация о выбранном элементе профиля',
+    });
+    assert.equal(bareCard.querySelector('a[href^="/terms?term="]'), null);
+
+    // 2. Custom base element with semanticTermId -> (i) link + hover tooltip
+    fireEvent.click(elButtons[1]);
+    const customCard = view.getByRole('region', {
+      name: 'Информация о выбранном элементе профиля',
+    });
+    const kablukLink = customCard.querySelector(
+      'a[href="/terms?term=kabluchok"]'
+    ) as HTMLAnchorElement | null;
+    assert.ok(kablukLink);
+    assert.equal(kablukLink.textContent?.trim(), 'i');
+    fireEvent.mouseEnter(kablukLink);
+    assert.ok(view.getByRole('tooltip'));
+    assert.ok(view.getByText(/Нажмите, чтобы открыть в словаре/));
+    fireEvent.mouseLeave(kablukLink);
+    assert.equal(view.queryByRole('tooltip'), null);
+
+    // 3. Line inside grouped construction/molding (tuskanskiy_arhitrav) -> inherits architrave term
+    fireEvent.click(elButtons[2]);
+    const groupCard = view.getByRole('region', {
+      name: 'Информация о выбранном элементе профиля',
+    });
+    const archLink = groupCard.querySelector(
+      'a[href="/terms?term=architrave"]'
+    ) as HTMLAnchorElement | null;
+    assert.ok(archLink);
   });
 });
 

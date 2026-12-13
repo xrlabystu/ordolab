@@ -18,6 +18,8 @@ import type { ConstructionMethodSpec } from '@/lib/primitive-methods';
 import type { AnalysisReport } from '@/lib/primitive-analyzer';
 import type { UnderlayState } from '@/lib/primitive-project';
 import type { DrawingAnchorRef } from '@/lib/anchor-point';
+import type { ExportQuality } from '@/lib/three-d/lod';
+import type { PedimentTympanumSpec } from '@/lib/three-d/tessellate';
 
 export type UnitMode = 'parts' | 'mm';
 export type ViewportTheme = 'light' | 'dark';
@@ -38,6 +40,15 @@ export interface ThreeDCameraPose {
   position: [number, number, number];
   target: [number, number, number];
   label?: string;
+}
+
+export interface ThreeDExportSettings {
+  quality: ExportQuality;
+  chordErrorMm: number;
+  texelDensityPxPerMeter: 1024 | 2048 | 4096;
+  includeLods: boolean;
+  includeAO: boolean;
+  format: 'glb' | 'stl';
 }
 
 export interface ThreeDSessionState {
@@ -94,6 +105,7 @@ export interface ThreeDSessionState {
     jointMode: 'vignola' | 'mitre';
     returnDepthMm: number;
     elementPlacements: Record<string, PedimentElementPlacement>;
+    tympanums: PedimentTympanumSpec[];
   };
   lightingMode: LightingMode;
   lightPreset: LightPreset;
@@ -118,6 +130,7 @@ export interface ThreeDSessionState {
     ThreeDCameraPose | null,
   ];
   activeCameraSlot: number | null;
+  exportSettings: ThreeDExportSettings;
 }
 
 export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
@@ -183,6 +196,7 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
     jointMode: 'mitre',
     returnDepthMm: 220,
     elementPlacements: {},
+    tympanums: [],
   },
   lightingMode: 'realistic',
   lightPreset: 'daylight',
@@ -202,6 +216,14 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
   showGrid: true,
   cameraSlots: [null, null, null, null],
   activeCameraSlot: null,
+  exportSettings: {
+    quality: 'high',
+    chordErrorMm: 0.5,
+    texelDensityPxPerMeter: 2048,
+    includeLods: false,
+    includeAO: false,
+    format: 'glb',
+  },
 };
 
 export interface DrawingSnapshot {

@@ -13,11 +13,13 @@ import {
   AlertTriangle,
   ArrowLeft,
   Axis3d,
+  BookOpen,
   Box,
   Camera,
   CheckCircle2,
   Download,
   Expand,
+  ExternalLink,
   Eye,
   EyeOff,
   Grid3x3,
@@ -57,6 +59,12 @@ import {
   type ThreeDCameraPose,
   type ThreeDOperator,
 } from '@/components/CadSessionProvider';
+import type { ConstructorElement } from '@/lib/cad-engine';
+import { sanitizeSourceInfo, type ElementSourceInfo } from '@/lib/parts-library';
+import {
+  findGlossaryTermForElement,
+  type ArchitecturalTerm,
+} from '@/lib/terms-glossary';
 import {
   compileElementsToProfile2D,
   compileLibraryNodeToProfile2D,
@@ -68,19 +76,23 @@ import {
 } from '@/lib/three-d/profile';
 import {
   AutoLodMonitor,
+  EXPORT_QUALITY_PRESETS,
   downgradeLodLevel,
   estimatePxPerMm,
   getLodConfig,
   selectLodWithHysteresis,
+  type ExportQuality,
   type LodLevel,
 } from '@/lib/three-d/lod';
 import {
   buildSweepFrames,
   buildSweepPathPoints,
+  computeTympanumFromEdges,
   sampleSegmentPoints2D,
   type HybridElementMode,
   type TessellationMeta,
   type TessellationResult,
+  type Vec3Segment,
 } from '@/lib/three-d/tessellate';
 import {
   TessellationWorkerClient,
@@ -88,8 +100,10 @@ import {
 } from '@/lib/three-d/worker-client';
 import {
   downloadBinaryFile,
-  exportObjectToGlb,
-  exportObjectToStl,
+  estimateExportStats,
+  exportGLB,
+  exportSTL,
+  type ExportContextMetadata,
 } from '@/lib/three-d/exporters';
 import SweepSketchPad from './SweepSketchPad';
 
@@ -215,6 +229,77 @@ function formatSegmentKindRu(kind: ProfileSegmentKind): string {
     case 'spline':
       return 'сплайн (approx)';
   }
+}
+
+function segmentsEqual3D(s1: Vec3Segment, s2: Vec3Segment, eps = 0.08): boolean {
+  const dist = (
+    p1: { x: number; y: number; z: number },
+    p2: { x: number; y: number; z: number }
+  ) => Math.hypot(p1.x - p2.x, p1.y - p2.y, p1.z - p2.z);
+  return (
+    (dist(s1.a, s2.a) <= eps && dist(s1.b, s2.b) <= eps) ||
+    (dist(s1.a, s2.b) <= eps && dist(s1.b, s2.a) <= eps)
+  );
+}
+
+function appendPedimentEdgeHighlight(
+  group: THREE.Group,
+  seg: Vec3Segment,
+  colorHex: string,
+  renderOrder: number,
+  showEndpoints: boolean,
+  span: number
+): void {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute(
+      [seg.a.x, seg.a.y, seg.a.z, seg.b.x, seg.b.y, seg.b.z],
+      3
+    )
+  );
+  const mat = new THREE.LineBasicMaterial({
+    color: colorHex,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.98,
+  });
+  const line = new THREE.LineSegments(geo, mat);
+  line.renderOrder = renderOrder;
+  group.add(line);
+
+  if (showEndpoints) {
+    const radius = Math.max(2.2, Math.min(8, span * 0.0045));
+    const endpoints = [
+      [seg.a.x, seg.a.y, seg.a.z],
+      [seg.b.x, seg.b.y, seg.b.z],
+    ] as const;
+    for (const [x, y, z] of endpoints) {
+      const sGeo = new THREE.SphereGeometry(radius, 12, 10);
+      const sMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        depthTest: false,
+      });
+      const sphere = new THREE.Mesh(sGeo, sMat);
+      sphere.position.set(x, y, z);
+      sphere.renderOrder = renderOrder + 1;
+      group.add(sphere);
+    }
+  }
+}
+
+function findElementChainById(
+  list: ConstructorElement[],
+  targetId: string
+): ConstructorElement[] | null {
+  for (const el of list) {
+    if (el.id === targetId) return [el];
+    if (el.isGroup && el.children) {
+      const childChain = findElementChainById(el.children, targetId);
+      if (childChain) return [el, ...childChain];
+    }
+  }
+  return null;
 }
 
 export interface ThreeDViewerProps {
@@ -397,10 +482,121 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     return null;
   }, [rawSelectedElementId, profileElementsInfo, tessResult]);
 
+  const [termTooltipElementId, setTermTooltipElementId] = useState<string | null>(
+    null
+  );
+
   const activeSelectedElementInfo: ProfileElementInfo | null = useMemo(() => {
     if (!selectedElementId) return null;
     return profileElementsInfo.find((e) => e.elementId === selectedElementId) ?? null;
   }, [selectedElementId, profileElementsInfo]);
+
+  const activeSelectedElementSource: ElementSourceInfo | null = useMemo(() => {
+    if (!activeSelectedElementInfo) return null;
+
+    const resolveNodeSource = (
+      el: ConstructorElement
+    ): ElementSourceInfo | undefined => {
+      if (el.source) {
+        const s = sanitizeSourceInfo(el.source);
+        if (s) return s;
+      }
+      if (el.libraryKey && dataset[el.libraryKey]?.source) {
+        const s = sanitizeSourceInfo(dataset[el.libraryKey].source);
+        if (s) return s;
+      }
+      if (dataset[el.name]?.source) {
+        const s = sanitizeSourceInfo(dataset[el.name].source);
+        if (s) return s;
+      }
+      return undefined;
+    };
+
+    if (!activeAssemblyKey || !dataset[activeAssemblyKey]) {
+      const chain = findElementChainById(
+        present.elements,
+        activeSelectedElementInfo.elementId
+      );
+      if (chain) {
+        for (let i = chain.length - 1; i >= 0; i--) {
+          const src = resolveNodeSource(chain[i]);
+          if (src) return src;
+        }
+      }
+    }
+
+    const byName = dataset[activeSelectedElementInfo.elementName]?.source;
+    if (byName) {
+      const sanitized = sanitizeSourceInfo(byName);
+      if (sanitized) return sanitized;
+    }
+
+    if (activeAssemblyKey && dataset[activeAssemblyKey]?.source) {
+      return sanitizeSourceInfo(dataset[activeAssemblyKey].source) ?? null;
+    }
+
+    return null;
+  }, [
+    activeSelectedElementInfo,
+    activeAssemblyKey,
+    dataset,
+    present.elements,
+  ]);
+
+  const activeSelectedElementTerm: ArchitecturalTerm | null = useMemo(() => {
+    if (!activeSelectedElementInfo) return null;
+
+    const findTermForDatasetNode = (
+      key: string,
+      explicitLabel?: string
+    ): ArchitecturalTerm | undefined => {
+      const node = dataset[key];
+      return findGlossaryTermForElement(
+        key,
+        explicitLabel || node?.label,
+        node?.semanticTermId
+      );
+    };
+
+    if (!activeAssemblyKey || !dataset[activeAssemblyKey]) {
+      const chain = findElementChainById(
+        present.elements,
+        activeSelectedElementInfo.elementId
+      );
+      if (chain) {
+        for (let i = chain.length - 1; i >= 0; i--) {
+          const el = chain[i];
+          if (el.libraryKey) {
+            const byLib = findTermForDatasetNode(el.libraryKey, el.label);
+            if (byLib) return byLib;
+          }
+          const byEl = findTermForDatasetNode(el.name, el.label);
+          if (byEl) return byEl;
+          if (el.tag) {
+            const byTag = findGlossaryTermForElement(el.name, el.tag);
+            if (byTag) return byTag;
+          }
+        }
+      }
+    }
+
+    const byElementName = findTermForDatasetNode(
+      activeSelectedElementInfo.elementName
+    );
+    if (byElementName) return byElementName;
+
+    if (activeAssemblyKey && dataset[activeAssemblyKey]) {
+      const byAssembly = findTermForDatasetNode(activeAssemblyKey);
+      if (byAssembly) return byAssembly;
+    }
+
+    return null;
+  }, [
+    activeSelectedElementInfo,
+    activeAssemblyKey,
+    dataset,
+    present.elements,
+  ]);
 
   const selectedSpecialName = useMemo(() => {
     if (!selectedElementId || activeSelectedElementInfo || !tessResult) return null;
@@ -415,6 +611,23 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [contextLost, setContextLost] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Pediment 2-edge tympanum creation state
+  const [pedimentEdgePickMode, setPedimentEdgePickMode] = useState(false);
+  const [selectedPedimentEdges, setSelectedPedimentEdges] = useState<Vec3Segment[]>([]);
+  const [hoveredPedimentEdge, setHoveredPedimentEdge] = useState<Vec3Segment | null>(
+    null
+  );
+  const isPedimentEdgePickActive =
+    threeDState.operator === 'pediment' && pedimentEdgePickMode;
+
+  const tympanumCandidate = useMemo(() => {
+    if (selectedPedimentEdges.length !== 2) return null;
+    return computeTympanumFromEdges(
+      selectedPedimentEdges[0],
+      selectedPedimentEdges[1]
+    );
+  }, [selectedPedimentEdges]);
 
   // Path tracing state
   const [pathTracePaused, setPathTracePaused] = useState(false);
@@ -587,6 +800,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               jointMode: threeDState.pediment.jointMode,
               returnDepthMm: threeDState.pediment.returnDepthMm,
               elementPlacements: threeDState.pediment.elementPlacements,
+              tympanums: threeDState.pediment.tympanums,
             },
           };
           break;
@@ -640,6 +854,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   const mainMeshRef = useRef<THREE.Mesh | null>(null);
   const highlightMeshRef = useRef<THREE.Mesh | null>(null);
   const outlineGroupRef = useRef<THREE.Group | null>(null);
+  const pedimentEdgesGroupRef = useRef<THREE.Group | null>(null);
   const profileOverlayGroupRef = useRef<THREE.Group | null>(null);
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
   const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -824,6 +1039,12 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     scene.add(outlineGroup);
     outlineGroupRef.current = outlineGroup;
 
+    // Pediment edge selection highlight & preview overlay group
+    const pedimentEdgesGroup = new THREE.Group();
+    pedimentEdgesGroup.name = 'PedimentEdgesHighlightGroup';
+    scene.add(pedimentEdgesGroup);
+    pedimentEdgesGroupRef.current = pedimentEdgesGroup;
+
     // Interactive Source 2D Profile Overlay Group
     const profileOverlayGroup = new THREE.Group();
     profileOverlayGroup.name = 'SourceProfileOverlayGroup';
@@ -1005,6 +1226,21 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
           }
         }
         outlineGroupRef.current = null;
+      }
+      if (pedimentEdgesGroupRef.current) {
+        while (pedimentEdgesGroupRef.current.children.length > 0) {
+          const obj = pedimentEdgesGroupRef.current.children[0] as
+            | THREE.LineSegments
+            | THREE.Mesh;
+          pedimentEdgesGroupRef.current.remove(obj);
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => m.dispose());
+          } else {
+            obj.material?.dispose();
+          }
+        }
+        pedimentEdgesGroupRef.current = null;
       }
       if (profileOverlayGroupRef.current) {
         while (profileOverlayGroupRef.current.children.length > 0) {
@@ -1384,9 +1620,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       }
     }
 
-    outlineGroup.visible = threeDState.showOutline;
+    const showStructuralEdges =
+      threeDState.showOutline || isPedimentEdgePickActive;
+    outlineGroup.visible = showStructuralEdges;
     if (
-      !threeDState.showOutline ||
+      !showStructuralEdges ||
       !tessResult?.edgePositions ||
       tessResult.edgePositions.length < 6
     ) {
@@ -1399,17 +1637,102 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       new THREE.BufferAttribute(tessResult.edgePositions, 3)
     );
     const edgeMat = new THREE.LineBasicMaterial({
-      color: '#111827',
+      color: isPedimentEdgePickActive
+        ? isDarkUi
+          ? '#94a3b8'
+          : '#334155'
+        : '#111827',
       depthTest: true,
       depthWrite: false,
       transparent: true,
-      opacity: isDarkUi ? 0.9 : 0.92,
+      opacity: isPedimentEdgePickActive ? 0.95 : isDarkUi ? 0.9 : 0.92,
     });
     const lines = new THREE.LineSegments(edgeGeo, edgeMat);
     lines.name = 'StructuralOutlineLines';
     lines.renderOrder = 4;
     outlineGroup.add(lines);
-  }, [tessResult, threeDState.showOutline, isDarkUi]);
+  }, [tessResult, threeDState.showOutline, isPedimentEdgePickActive, isDarkUi]);
+
+  // Pediment selected edges + hovered edge + tympanum polygon preview
+  useEffect(() => {
+    const group = pedimentEdgesGroupRef.current;
+    if (!group) return;
+
+    while (group.children.length > 0) {
+      const obj = group.children[0] as THREE.LineSegments | THREE.Mesh;
+      group.remove(obj);
+      obj.geometry?.dispose();
+      if (Array.isArray(obj.material)) {
+        obj.material.forEach((m) => m.dispose());
+      } else {
+        obj.material?.dispose();
+      }
+    }
+
+    group.visible = threeDState.operator === 'pediment';
+    if (threeDState.operator !== 'pediment') return;
+
+    const bb = tessResult?.meta.boundingBox;
+    const span = bb
+      ? Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y, 100)
+      : 400;
+
+    if (
+      hoveredPedimentEdge &&
+      isPedimentEdgePickActive &&
+      !selectedPedimentEdges.some((s) => segmentsEqual3D(s, hoveredPedimentEdge))
+    ) {
+      appendPedimentEdgeHighlight(group, hoveredPedimentEdge, '#38bdf8', 9, false, span);
+    }
+
+    selectedPedimentEdges.forEach((seg, idx) => {
+      appendPedimentEdgeHighlight(
+        group,
+        seg,
+        idx === 0 ? '#10b981' : '#f59e0b',
+        10,
+        true,
+        span
+      );
+    });
+
+    if (tympanumCandidate?.valid && tympanumCandidate.polygon.length >= 3) {
+      const poly = tympanumCandidate.polygon;
+      const pos: number[] = [];
+      for (let i = 1; i + 1 < poly.length; i++) {
+        pos.push(
+          poly[0].x,
+          poly[0].y,
+          poly[0].z,
+          poly[i].x,
+          poly[i].y,
+          poly[i].z,
+          poly[i + 1].x,
+          poly[i + 1].y,
+          poly[i + 1].z
+        );
+      }
+      const pGeo = new THREE.BufferGeometry();
+      pGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      const pMat = new THREE.MeshBasicMaterial({
+        color: '#10b981',
+        transparent: true,
+        opacity: 0.25,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const pMesh = new THREE.Mesh(pGeo, pMat);
+      pMesh.renderOrder = 8;
+      group.add(pMesh);
+    }
+  }, [
+    threeDState.operator,
+    isPedimentEdgePickActive,
+    selectedPedimentEdges,
+    hoveredPedimentEdge,
+    tympanumCandidate,
+    tessResult,
+  ]);
 
   // Interactive Source 2D Profile Overlay directly on the 3D model
   useEffect(() => {
@@ -1901,10 +2224,115 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     return null;
   };
 
+  const pickEdgeAtClientPos = (
+    clientX: number,
+    clientY: number
+  ): Vec3Segment | null => {
+    const canvas = canvasRef.current;
+    const camera = cameraRef.current;
+    const edges = tessResult?.edgePositions;
+    if (!canvas || !camera || !edges || edges.length < 6) return null;
+
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    const frontHit = raycastHitAtEvent(clientX, clientY);
+    const maxCamDist = frontHit ? frontHit.distance + 8.0 : Infinity;
+
+    const vA = new THREE.Vector3();
+    const vB = new THREE.Vector3();
+    const pA = new THREE.Vector3();
+    const pB = new THREE.Vector3();
+    const hitPt = new THREE.Vector3();
+
+    let bestDistPx = 12;
+    let bestCamDist = Infinity;
+    let bestSeg: Vec3Segment | null = null;
+
+    for (let i = 0; i + 5 < edges.length; i += 6) {
+      vA.set(edges[i], edges[i + 1], edges[i + 2]);
+      vB.set(edges[i + 3], edges[i + 4], edges[i + 5]);
+
+      pA.copy(vA).project(camera);
+      pB.copy(vB).project(camera);
+      if (pA.z > 1 && pB.z > 1) continue;
+
+      const ax = (pA.x * 0.5 + 0.5) * rect.width;
+      const ay = (-pA.y * 0.5 + 0.5) * rect.height;
+      const bx = (pB.x * 0.5 + 0.5) * rect.width;
+      const by = (-pB.y * 0.5 + 0.5) * rect.height;
+
+      const dx = bx - ax;
+      const dy = by - ay;
+      const lenSq = dx * dx + dy * dy;
+      let t = 0;
+      if (lenSq > 1e-6) {
+        t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+      }
+      const distPx = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+      if (distPx > bestDistPx) continue;
+
+      hitPt.lerpVectors(vA, vB, t);
+      const camDist = camera.position.distanceTo(hitPt);
+      if (camDist > maxCamDist) continue;
+
+      if (
+        distPx < bestDistPx - 0.5 ||
+        (Math.abs(distPx - bestDistPx) <= 0.5 && camDist < bestCamDist)
+      ) {
+        bestDistPx = distPx;
+        bestCamDist = camDist;
+        bestSeg = {
+          a: { x: vA.x, y: vA.y, z: vA.z },
+          b: { x: vB.x, y: vB.y, z: vB.z },
+        };
+      }
+    }
+
+    return bestSeg;
+  };
+
+  const handleCanvasPointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isPedimentEdgePickActive) {
+      if (hoveredPedimentEdge !== null) setHoveredPedimentEdge(null);
+      return;
+    }
+    const picked = pickEdgeAtClientPos(ev.clientX, ev.clientY);
+    if (!picked) {
+      if (hoveredPedimentEdge !== null) setHoveredPedimentEdge(null);
+      return;
+    }
+    if (!hoveredPedimentEdge || !segmentsEqual3D(hoveredPedimentEdge, picked)) {
+      setHoveredPedimentEdge(picked);
+    }
+  };
+
   const handleCanvasClick = (ev: React.MouseEvent<HTMLCanvasElement>) => {
     const down = pointerDownPosRef.current;
     if (down && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5) {
       return; // Ignore OrbitControls drag
+    }
+
+    // In Pediment edge-picking mode, select up to 2 coplanar edges
+    if (isPedimentEdgePickActive) {
+      const pickedEdge = pickEdgeAtClientPos(ev.clientX, ev.clientY);
+      if (pickedEdge) {
+        setSelectedPedimentEdges((prev) => {
+          const existingIdx = prev.findIndex((s) =>
+            segmentsEqual3D(s, pickedEdge)
+          );
+          if (existingIdx >= 0) {
+            return prev.filter((_, idx) => idx !== existingIdx);
+          }
+          if (prev.length < 2) {
+            return [...prev, pickedEdge];
+          }
+          return [prev[1], pickedEdge];
+        });
+      }
+      return;
     }
 
     // Priority 1: interactive 2D source profile overlay segments/nodes
@@ -2025,33 +2453,236 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     threeDState.lightingMode,
   ]);
 
-  // Exports (.glb and .stl)
-  const [isExporting, setIsExporting] = useState(false);
-  const handleExportGlb = async () => {
-    const group = modelGroupRef.current;
-    if (!group || !tessResult) return;
-    setIsExporting(true);
+  // Deterministic Export Job & Metadata (strictly isolated from Viewer LOD / camera / FPS)
+  const exportBaseJob: TessellateJobPayload | null = useMemo(() => {
+    if (!activeProfile.validation.isValid) return null;
+    switch (threeDState.operator) {
+      case 'extrude':
+        return {
+          operator: 'extrude',
+          profile: activeProfile,
+          params: {
+            depth_mm: threeDState.extrude.depthMm,
+            direction: threeDState.extrude.direction,
+          },
+        };
+      case 'sweep':
+        return {
+          operator: 'sweep',
+          profile: activeProfile,
+          params: {
+            path: {
+              kind: threeDState.sweep.pathKind,
+              length_mm: threeDState.sweep.lengthMm,
+              radius_mm: threeDState.sweep.radiusMm,
+              angleDeg: threeDState.sweep.angleDeg,
+              points: threeDState.sweep.customPoints,
+            },
+            orient: threeDState.sweep.orient,
+          },
+        };
+      case 'revolve':
+        return {
+          operator: 'revolve',
+          profile: activeProfile,
+          params: {
+            angleDeg: threeDState.revolve.angleDeg,
+            closed: threeDState.revolve.closed,
+            axisOrigin: {
+              x: threeDState.revolve.axisOffsetMm,
+              y: 0,
+              z: 0,
+            },
+            axisDirection: { x: 0, y: 1, z: 0 },
+          },
+        };
+      case 'loft':
+        return {
+          operator: 'loft',
+          profiles: loftProfilesList,
+          params: {
+            span_mm: threeDState.loft.spanMm,
+            closed: threeDState.loft.closed,
+            smooth: threeDState.loft.smooth,
+            axis: threeDState.loft.axis,
+          },
+        };
+      case 'hybrid':
+        return {
+          operator: 'hybrid',
+          profile: activeProfile,
+          params: {
+            defaultMode: threeDState.hybrid.defaultMode,
+            elementModes: threeDState.hybrid.elementModes,
+            revolve: {
+              angleDeg: threeDState.hybrid.revolveAngleDeg,
+              closed: threeDState.hybrid.revolveClosed,
+              axisOrigin: {
+                x: threeDState.hybrid.revolveAxisOffsetMm,
+                y: 0,
+                z: 0,
+              },
+              axisDirection: { x: 0, y: 1, z: 0 },
+            },
+            sweep: {
+              path: {
+                kind: threeDState.hybrid.sweepPathKind,
+                length_mm: threeDState.hybrid.sweepLengthMm,
+                centered: threeDState.hybrid.sweepCentered,
+                radius_mm: threeDState.hybrid.sweepRadiusMm,
+                angleDeg: threeDState.hybrid.sweepAngleDeg,
+                points: threeDState.hybrid.sweepCustomPoints,
+                horizontal: threeDState.hybrid.sweepPathKind !== 'custom',
+              },
+              orient: threeDState.hybrid.sweepOrient,
+            },
+            square: {
+              axisOrigin: { x: 0, y: 0, z: 0 },
+              closed: true,
+            },
+          },
+        };
+      case 'square':
+        return {
+          operator: 'square',
+          profile: activeProfile,
+          params: {
+            axisOrigin: { x: 0, y: 0, z: 0 },
+            closed: threeDState.square.closed,
+          },
+        };
+      case 'pediment':
+        return {
+          operator: 'pediment',
+          profile: activeProfile,
+          params: {
+            pedimentWidth: threeDState.pediment.widthMm,
+            pedimentAngle: threeDState.pediment.angleDeg,
+            moldingMode: threeDState.pediment.moldingMode,
+            jointMode: threeDState.pediment.jointMode,
+            returnDepthMm: threeDState.pediment.returnDepthMm,
+            elementPlacements: threeDState.pediment.elementPlacements,
+            tympanums: threeDState.pediment.tympanums,
+          },
+        };
+    }
+  }, [
+    activeProfile,
+    loftProfilesList,
+    threeDState.operator,
+    threeDState.extrude,
+    threeDState.sweep,
+    threeDState.revolve,
+    threeDState.loft,
+    threeDState.hybrid,
+    threeDState.square,
+    threeDState.pediment,
+  ]);
+
+  const exportMetadata: ExportContextMetadata = useMemo(
+    () => ({
+      source: {
+        presetId: activeAssemblyKey || 'session-profile',
+        presetTitle:
+          (activeAssemblyKey && dataset[activeAssemblyKey]?.label) ||
+          present.profileName ||
+          'Текущий профиль',
+        unit: threeDState.displayUnit,
+        operator: threeDState.operator,
+      },
+      moduleScale: present.moduleParts,
+      partScale: present.partMm,
+      ...(threeDState.operator === 'pediment'
+        ? { rakeAngle: threeDState.pediment.angleDeg }
+        : {}),
+      anchorPoint: [present.startXParts * present.partMm, 0, 0],
+    }),
+    [
+      activeAssemblyKey,
+      dataset,
+      present.profileName,
+      present.moduleParts,
+      present.partMm,
+      present.startXParts,
+      threeDState.displayUnit,
+      threeDState.operator,
+      threeDState.pediment.angleDeg,
+    ]
+  );
+
+  const exportEstimate = useMemo(() => {
+    if (!exportBaseJob) return null;
     try {
-      const buf = await exportObjectToGlb(group);
+      return estimateExportStats(exportBaseJob, {
+        format: threeDState.exportSettings.format,
+        exportQuality: threeDState.exportSettings.quality,
+        chordErrorMm: threeDState.exportSettings.chordErrorMm,
+        texelDensityPxPerMeter:
+          threeDState.exportSettings.texelDensityPxPerMeter,
+        includeAO: threeDState.exportSettings.includeAO,
+        includeLods: threeDState.exportSettings.includeLods,
+      });
+    } catch {
+      return null;
+    }
+  }, [exportBaseJob, threeDState.exportSettings]);
+
+  // Exports (.glb and .stl) via deterministic Export Quality pipeline
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const handleExportGlb = async () => {
+    if (!exportBaseJob) return;
+    setIsExporting(true);
+    setExportError(null);
+    try {
+      const res = await exportGLB(exportBaseJob, {
+        exportQuality: threeDState.exportSettings.quality,
+        chordErrorMm: threeDState.exportSettings.chordErrorMm,
+        texelDensityPxPerMeter:
+          threeDState.exportSettings.texelDensityPxPerMeter,
+        includeAO: threeDState.exportSettings.includeAO,
+        includeLods: threeDState.exportSettings.includeLods,
+        metadata: exportMetadata,
+        workerClient: workerClientRef.current ?? undefined,
+      });
       downloadBinaryFile(
-        buf,
-        `${activeProfile.name || 'ordolab-profile'}.glb`,
+        res.bytes,
+        `${activeProfile.name || 'ordolab-profile'}-${threeDState.exportSettings.quality}.glb`,
         'model/gltf-binary'
+      );
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : 'Ошибка экспорта GLB'
       );
     } finally {
       setIsExporting(false);
     }
   };
 
-  const handleExportStl = () => {
-    const group = modelGroupRef.current;
-    if (!group || !tessResult) return;
-    const bytes = exportObjectToStl(group);
-    downloadBinaryFile(
-      bytes,
-      `${activeProfile.name || 'ordolab-profile'}.stl`,
-      'model/stl'
-    );
+  const handleExportStl = async () => {
+    if (!exportBaseJob) return;
+    setIsExporting(true);
+    setExportError(null);
+    try {
+      const res = await exportSTL(exportBaseJob, {
+        exportQuality: threeDState.exportSettings.quality,
+        chordErrorMm: threeDState.exportSettings.chordErrorMm,
+        metadata: exportMetadata,
+        workerClient: workerClientRef.current ?? undefined,
+      });
+      downloadBinaryFile(
+        res.bytes,
+        `${activeProfile.name || 'ordolab-profile'}-${threeDState.exportSettings.quality}.stl`,
+        'model/stl'
+      );
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : 'Ошибка экспорта STL'
+      );
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   const handleSelectLightPreset = (preset: LightPreset) => {
@@ -3504,6 +4135,139 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     </span>
                   </div>
                 </div>
+
+                {/* Tympanum plane creation by 2 coplanar edges */}
+                <div className="pt-2 border-t border-slate-200 dark:border-neutral-800 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">Тимпан по 2 рёбрам</span>
+                    <span className="font-mono text-[10px] text-slate-500 dark:text-neutral-400">
+                      {selectedPedimentEdges.length}/2 рёбер
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={pedimentEdgePickMode}
+                      onClick={() => {
+                        setPedimentEdgePickMode((v) => !v);
+                        setHoveredPedimentEdge(null);
+                      }}
+                      className={`flex-1 py-1.5 px-2 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
+                        pedimentEdgePickMode
+                          ? 'bg-sky-600 text-white border-transparent'
+                          : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                      }`}
+                    >
+                      {pedimentEdgePickMode ? 'Выбор рёбер (вкл.)' : 'Выбрать рёбра'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!tympanumCandidate?.valid}
+                      onClick={() => {
+                        if (!tympanumCandidate?.valid || selectedPedimentEdges.length !== 2) {
+                          return;
+                        }
+                        const id = `tymp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                        const edgeA = selectedPedimentEdges[0];
+                        const edgeB = selectedPedimentEdges[1];
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          pediment: {
+                            ...prev.pediment,
+                            tympanums: [
+                              ...prev.pediment.tympanums,
+                              { id, edgeA, edgeB },
+                            ],
+                          },
+                        }));
+                        setSelectedPedimentEdges([]);
+                        setHoveredPedimentEdge(null);
+                      }}
+                      className={`py-1.5 px-3 rounded text-[11px] font-semibold transition-colors ${
+                        tympanumCandidate?.valid
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                          : 'bg-slate-200 dark:bg-neutral-800 text-slate-400 dark:text-neutral-500 cursor-not-allowed'
+                      }`}
+                    >
+                      Тимпан
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[10px] leading-snug">
+                    <span
+                      className={
+                        tympanumCandidate && !tympanumCandidate.valid
+                          ? 'text-red-600 dark:text-red-400'
+                          : tympanumCandidate?.valid
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-500 dark:text-neutral-400'
+                      }
+                    >
+                      {selectedPedimentEdges.length === 0
+                        ? 'Включите «Выбрать рёбра» и отметьте 2 ребра в одной плоскости.'
+                        : selectedPedimentEdges.length === 1
+                          ? 'Выбрано 1-е ребро — выберите 2-е ребро в той же плоскости.'
+                          : tympanumCandidate?.valid
+                            ? 'Рёбра лежат в одной плоскости — нажмите «Тимпан».'
+                            : tympanumCandidate?.reason}
+                    </span>
+                    {selectedPedimentEdges.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPedimentEdges([]);
+                          setHoveredPedimentEdge(null);
+                        }}
+                        className="shrink-0 text-slate-500 hover:text-slate-800 dark:hover:text-neutral-200 underline cursor-pointer"
+                      >
+                        Сбросить
+                      </button>
+                    )}
+                  </div>
+
+                  {threeDState.pediment.tympanums.length > 0 && (
+                    <ul
+                      aria-label="Список созданных тимпанов"
+                      className="space-y-1 max-h-28 overflow-y-auto"
+                    >
+                      {threeDState.pediment.tympanums.map((t, idx) => {
+                        const info = computeTympanumFromEdges(t.edgeA, t.edgeB);
+                        return (
+                          <li
+                            key={t.id}
+                            className="flex items-center justify-between gap-2 px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 text-[11px]"
+                          >
+                            <span className="truncate font-mono">
+                              Тимпан #{idx + 1}
+                              {info.valid
+                                ? ` · ${Math.round(info.areaMm2).toLocaleString('ru-RU')} мм²`
+                                : ''}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Удалить тимпан ${idx + 1}`}
+                              onClick={() =>
+                                setThreeDState((prev) => ({
+                                  ...prev,
+                                  pediment: {
+                                    ...prev.pediment,
+                                    tympanums: prev.pediment.tympanums.filter(
+                                      (item) => item.id !== t.id
+                                    ),
+                                  },
+                                }))
+                              }
+                              className="p-0.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -3740,9 +4504,15 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
           <canvas
             ref={canvasRef}
             onPointerDown={handleCanvasPointerDown}
+            onPointerMove={handleCanvasPointerMove}
+            onPointerLeave={() => {
+              if (hoveredPedimentEdge !== null) setHoveredPedimentEdge(null);
+            }}
             onClick={handleCanvasClick}
             onDoubleClick={handleCanvasDoubleClick}
             className={`w-full h-full block outline-none ${
+              isPedimentEdgePickActive ? 'cursor-crosshair' : ''
+            } ${
               threeDState.lightingMode === 'pathtraced' && webGpuSupported && !threeDState.mobileMode
                 ? 'hidden'
                 : 'block'
@@ -3843,6 +4613,24 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               aria-label="Информация о выбранном элементе профиля"
               className="absolute bottom-3 left-3 z-10 w-72 sm:w-80 rounded border border-amber-500/80 dark:border-amber-600/70 bg-white dark:bg-neutral-900 p-3 text-xs space-y-2 shadow-lg pointer-events-auto"
             >
+              {activeSelectedElementTerm &&
+                termTooltipElementId === activeSelectedElementInfo.elementId && (
+                  <div
+                    role="tooltip"
+                    className="absolute bottom-full left-0 mb-2 w-full pointer-events-none bg-white dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 rounded-md shadow-lg p-2.5 space-y-1 text-left z-20"
+                  >
+                    <div className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                      {activeSelectedElementTerm.locales.ru.name}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-slate-600 dark:text-neutral-300">
+                      {activeSelectedElementTerm.locales.ru.description}
+                    </p>
+                    <div className="text-[10px] font-medium text-amber-700 dark:text-amber-400 pt-0.5">
+                      Нажмите, чтобы открыть в словаре →
+                    </div>
+                  </div>
+                )}
+
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-neutral-50">
@@ -3854,6 +4642,28 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                         ? dataset[activeSelectedElementInfo.elementName].label
                         : activeSelectedElementInfo.elementName}
                     </span>
+                    {activeSelectedElementTerm && (
+                      <Link
+                        href={`/terms?term=${encodeURIComponent(activeSelectedElementTerm.id)}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setTermTooltipElementId(null);
+                        }}
+                        onMouseEnter={() =>
+                          setTermTooltipElementId(activeSelectedElementInfo.elementId)
+                        }
+                        onMouseLeave={() => setTermTooltipElementId(null)}
+                        onFocus={() =>
+                          setTermTooltipElementId(activeSelectedElementInfo.elementId)
+                        }
+                        onBlur={() => setTermTooltipElementId(null)}
+                        aria-label={`${activeSelectedElementTerm.locales.ru.name}: ${activeSelectedElementTerm.locales.ru.description}`}
+                        title={`${activeSelectedElementTerm.locales.ru.name} — открыть в словаре`}
+                        className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-slate-300 dark:border-neutral-600 text-[9px] font-serif italic font-bold leading-none text-slate-500 dark:text-neutral-400 hover:border-amber-500 dark:hover:border-amber-400 hover:text-amber-700 dark:hover:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/60 transition-colors shrink-0"
+                      >
+                        i
+                      </Link>
+                    )}
                   </div>
                   <div className="text-[10px] font-mono text-slate-500 dark:text-neutral-400 truncate mt-0.5">
                     {activeSelectedElementInfo.elementName} •{' '}
@@ -3865,7 +4675,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 <button
                   type="button"
                   aria-label="Снять выделение элемента"
-                  onClick={() => setSelectedElementId(null)}
+                  onClick={() => {
+                    setTermTooltipElementId(null);
+                    setSelectedElementId(null);
+                  }}
                   className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-neutral-200 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -3941,6 +4754,92 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   </>
                 )}
               </div>
+
+              {activeSelectedElementSource && (
+                <div
+                  aria-label="Источник выбранного элемента"
+                  className="pt-2 border-t border-slate-200 dark:border-neutral-800 space-y-1.5 text-[11px]"
+                >
+                  <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-400">
+                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                    <span>Источник</span>
+                  </div>
+
+                  {activeSelectedElementSource.printed && (
+                    <div className="space-y-0.5 text-slate-700 dark:text-neutral-300 leading-snug">
+                      {activeSelectedElementSource.printed.title && (
+                        <div className="font-medium text-slate-900 dark:text-neutral-100">
+                          {activeSelectedElementSource.printed.title}
+                        </div>
+                      )}
+                      {activeSelectedElementSource.printed.subtitle && (
+                        <div className="text-slate-600 dark:text-neutral-400">
+                          {activeSelectedElementSource.printed.subtitle}
+                        </div>
+                      )}
+                      {(activeSelectedElementSource.printed.responsibility ||
+                        activeSelectedElementSource.printed.edition ||
+                        activeSelectedElementSource.printed.publication) && (
+                        <div className="text-slate-600 dark:text-neutral-400">
+                          {[
+                            activeSelectedElementSource.printed.responsibility,
+                            activeSelectedElementSource.printed.edition,
+                            activeSelectedElementSource.printed.publication,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      )}
+                      {(activeSelectedElementSource.printed.pages ||
+                        activeSelectedElementSource.printed.extent) && (
+                        <div className="font-mono text-[10px] text-slate-500 dark:text-neutral-400">
+                          {[
+                            activeSelectedElementSource.printed.pages
+                              ? `Стр./табл.: ${activeSelectedElementSource.printed.pages}`
+                              : null,
+                            activeSelectedElementSource.printed.extent
+                              ? `Объём: ${activeSelectedElementSource.printed.extent}`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {activeSelectedElementSource.urls &&
+                    activeSelectedElementSource.urls.length > 0 && (
+                      <ul className="space-y-1">
+                        {activeSelectedElementSource.urls.map((entry, idx) => {
+                          const trimmedUrl = entry.url.trim();
+                          const safeUrl = /^https?:\/\//i.test(trimmedUrl)
+                            ? trimmedUrl
+                            : null;
+                          return (
+                            <li key={`${trimmedUrl}-${idx}`} className="min-w-0">
+                              {safeUrl ? (
+                                <a
+                                  href={safeUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-start gap-1 text-amber-700 dark:text-amber-300 hover:underline break-all"
+                                >
+                                  <ExternalLink className="w-3 h-3 shrink-0 mt-0.5" />
+                                  <span>{entry.description || safeUrl}</span>
+                                </a>
+                              ) : (
+                                <span className="text-slate-600 dark:text-neutral-400 break-words">
+                                  {entry.description || trimmedUrl}
+                                </span>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                </div>
+              )}
 
               {threeDState.operator === 'hybrid' && (
                 <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200 dark:border-neutral-800 text-[11px]">
@@ -4543,25 +5442,277 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
           {/* 3D Exports */}
           <div className="p-4 space-y-2.5">
-            <h2 className="text-sm font-semibold flex items-center gap-2">
-              <Download className="w-4 h-4 text-slate-500 dark:text-neutral-400" />
-              <span>Экспорт 3D</span>
-            </h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold flex items-center gap-2">
+                <Download className="w-4 h-4 text-slate-500 dark:text-neutral-400" />
+                <span>Экспорт 3D</span>
+              </h2>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                {threeDState.exportSettings.quality}
+              </span>
+            </div>
+
+            <div className="text-[11px] px-2 py-1.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200 leading-snug">
+              Viewer LOD не влияет на экспорт — используется детерминированная тесселяция по ошибке хорды.
+            </div>
+
+            {/* Export Format selector */}
+            <div className="space-y-1 text-xs">
+              <div className="text-[11px] text-slate-500 dark:text-neutral-400">
+                Формат файла
+              </div>
+              <div
+                className="grid grid-cols-2 gap-1 text-[11px]"
+                role="group"
+                aria-label="Формат экспорта"
+              >
+                {(['glb', 'stl'] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    aria-pressed={threeDState.exportSettings.format === fmt}
+                    onClick={() =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        exportSettings: {
+                          ...prev.exportSettings,
+                          format: fmt,
+                        },
+                      }))
+                    }
+                    className={`py-1 rounded border uppercase cursor-pointer ${
+                      threeDState.exportSettings.format === fmt
+                        ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                        : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                    }`}
+                  >
+                    {fmt.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Export Quality Preset */}
+            <div className="space-y-1 text-xs">
+              <div className="text-[11px] text-slate-500 dark:text-neutral-400">
+                Качество экспорта
+              </div>
+              <div
+                className="grid grid-cols-4 gap-1 text-[11px]"
+                role="group"
+                aria-label="Качество экспорта"
+              >
+                {(
+                  [
+                    ['draft', 'Draft'],
+                    ['standard', 'Std'],
+                    ['high', 'High'],
+                    ['archival', 'Arch'],
+                  ] as Array<[ExportQuality, string]>
+                ).map(([q, lbl]) => (
+                  <button
+                    key={q}
+                    type="button"
+                    aria-pressed={threeDState.exportSettings.quality === q}
+                    onClick={() =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        exportSettings: {
+                          ...prev.exportSettings,
+                          quality: q,
+                          chordErrorMm: EXPORT_QUALITY_PRESETS[q].chordErrorMm,
+                        },
+                      }))
+                    }
+                    className={`py-1 rounded border cursor-pointer ${
+                      threeDState.exportSettings.quality === q
+                        ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                        : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Chord Error (mm) */}
+            <label className="block space-y-1 text-xs">
+              <div className="flex justify-between text-[11px]">
+                <span className="text-slate-500 dark:text-neutral-400">
+                  Ошибка хорды (мм)
+                </span>
+                <span className="font-mono">
+                  {threeDState.exportSettings.chordErrorMm.toFixed(2)} мм
+                </span>
+              </div>
+              <input
+                type="number"
+                aria-label="Ошибка хорды экспорта (мм)"
+                min={0.05}
+                max={5}
+                step={0.05}
+                value={threeDState.exportSettings.chordErrorMm}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (!Number.isFinite(val)) return;
+                  const clamped = Math.max(0.05, Math.min(5, val));
+                  setThreeDState((prev) => ({
+                    ...prev,
+                    exportSettings: {
+                      ...prev.exportSettings,
+                      chordErrorMm: clamped,
+                    },
+                  }));
+                }}
+                className="w-full px-2 py-1 text-xs font-mono rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950"
+              />
+            </label>
+
+            {/* Texel Density & GLB-specific texture options */}
+            {threeDState.exportSettings.format === 'glb' && (
+              <div className="space-y-2 pt-0.5">
+                <div className="space-y-1 text-xs">
+                  <div className="text-[11px] text-slate-500 dark:text-neutral-400">
+                    Плотность текселей (px/м)
+                  </div>
+                  <div
+                    className="grid grid-cols-3 gap-1 text-[11px]"
+                    role="group"
+                    aria-label="Плотность текселей экспорта"
+                  >
+                    {([1024, 2048, 4096] as const).map((density) => (
+                      <button
+                        key={density}
+                        type="button"
+                        aria-pressed={
+                          threeDState.exportSettings.texelDensityPxPerMeter ===
+                          density
+                        }
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            exportSettings: {
+                              ...prev.exportSettings,
+                              texelDensityPxPerMeter: density,
+                            },
+                          }))
+                        }
+                        className={`py-1 rounded border font-mono cursor-pointer ${
+                          threeDState.exportSettings.texelDensityPxPerMeter ===
+                          density
+                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        {density}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={threeDState.exportSettings.includeLods}
+                    onChange={(e) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        exportSettings: {
+                          ...prev.exportSettings,
+                          includeLods: e.target.checked,
+                        },
+                      }))
+                    }
+                    className="accent-amber-600"
+                  />
+                  <span>Включить LOD (MSFT_lod)</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={threeDState.exportSettings.includeAO}
+                    onChange={(e) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        exportSettings: {
+                          ...prev.exportSettings,
+                          includeAO: e.target.checked,
+                        },
+                      }))
+                    }
+                    className="accent-amber-600"
+                  />
+                  <span>Добавить UV1 (AO / lightmap)</span>
+                </label>
+              </div>
+            )}
+
+            {/* Live deterministic export estimate */}
+            {exportEstimate && (
+              <div
+                aria-label="Оценка параметров экспорта"
+                className="rounded border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70 p-2 text-[11px] space-y-1"
+              >
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-neutral-400">
+                    Треугольников:
+                  </span>
+                  <span className="font-mono font-semibold">
+                    {exportEstimate.triangleCount.toLocaleString('ru-RU')}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-neutral-400">
+                    Ожидаемый размер:
+                  </span>
+                  <span className="font-mono font-semibold">
+                    {exportEstimate.estimatedBytes >= 1024 * 1024
+                      ? `${(exportEstimate.estimatedBytes / (1024 * 1024)).toFixed(2)} МБ`
+                      : `${Math.max(1, Math.round(exportEstimate.estimatedBytes / 1024))} КБ`}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-neutral-400">
+                    Макс. хорда / плотность:
+                  </span>
+                  <span className="font-mono">
+                    {exportEstimate.maxChordErrorMm.toFixed(2)} мм ·{' '}
+                    {threeDState.exportSettings.texelDensityPxPerMeter} px/м
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {exportError && (
+              <div className="text-[11px] text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded px-2 py-1">
+                {exportError}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                disabled={!tessResult || isExporting}
+                disabled={!exportBaseJob || isExporting}
                 onClick={() => void handleExportGlb()}
-                className="px-3 py-2 text-xs font-medium rounded border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
+                className={`px-3 py-2 text-xs font-medium rounded border cursor-pointer disabled:opacity-50 ${
+                  threeDState.exportSettings.format === 'glb'
+                    ? 'border-amber-500/60 bg-amber-500/10 text-amber-900 dark:text-amber-200 hover:bg-amber-500/20'
+                    : 'border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                }`}
               >
                 Экспорт .glb
               </button>
               <button
                 type="button"
-                disabled={!tessResult || isExporting}
-                onClick={handleExportStl}
-                className="px-3 py-2 text-xs font-medium rounded border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
+                disabled={!exportBaseJob || isExporting}
+                onClick={() => void handleExportStl()}
+                className={`px-3 py-2 text-xs font-medium rounded border cursor-pointer disabled:opacity-50 ${
+                  threeDState.exportSettings.format === 'stl'
+                    ? 'border-amber-500/60 bg-amber-500/10 text-amber-900 dark:text-amber-200 hover:bg-amber-500/20'
+                    : 'border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                }`}
               >
                 Экспорт .stl
               </button>

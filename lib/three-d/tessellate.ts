@@ -1,8 +1,12 @@
 import type { Line2D, Point2D } from '@/lib/cad-engine';
 import {
   computeArcSegments,
+  computeExportArcSegments,
   computeMaxChordError,
+  exportParamsToLodConfig,
   getLodConfig,
+  type ExportQuality,
+  type ExportTessellationParams,
   type LodConfig,
   type LodLevel,
 } from './lod';
@@ -19,11 +23,32 @@ export interface Vec3 {
   z: number;
 }
 
+export type SemanticElementType =
+  | 'horizontal_cornice'
+  | 'raking_cornice_left'
+  | 'raking_cornice_right'
+  | 'mitre_joint'
+  | 'tympanum'
+  | 'window_frame'
+  | 'profile_moldings'
+  | 'caps';
+
+export type MaterialZone = 'stone' | 'plaster' | 'metal';
+
 export interface ElementTriangleRange {
   elementId: string;
   elementName: string;
   startIndex: number;
   count: number;
+}
+
+export interface SemanticTriangleRange {
+  semanticType: SemanticElementType;
+  materialZone: MaterialZone;
+  tags: string[];
+  startIndex: number;
+  count: number;
+  elementIds: string[];
 }
 
 export interface TessellationMeta {
@@ -43,6 +68,12 @@ export interface TessellationMeta {
   maxChordErrorMm: number;
   hasApproxSplines: boolean;
   elementRanges: ElementTriangleRange[];
+  semanticRanges?: SemanticTriangleRange[];
+  uvStrategy?: 'arc-length-parametric';
+  texelDensityPxPerMeter?: number;
+  uvReferenceTextureSizePx?: number;
+  exportQuality?: ExportQuality;
+  deterministic?: boolean;
   boundingBox: {
     min: Vec3;
     max: Vec3;
@@ -53,6 +84,9 @@ export interface TessellationMeta {
 export interface TessellationResult {
   positions: Float32Array;
   normals: Float32Array;
+  uvs?: Float32Array;
+  uv1s?: Float32Array;
+  tangents?: Float32Array;
   indices: Uint32Array;
   edgePositions?: Float32Array;
   meta: TessellationMeta;
@@ -64,6 +98,7 @@ export interface TessellationOptions {
   mobileMode?: boolean;
   economyMode?: boolean;
   targetSegmentPxOverride?: number;
+  exportParams?: ExportTessellationParams;
 }
 
 export interface ExtrudeParams extends TessellationOptions {
@@ -128,6 +163,32 @@ export interface SquareParams extends TessellationOptions {
 
 export type PedimentElementPlacement = 'both' | 'top' | 'bottom';
 
+export interface Vec3Segment {
+  a: Vec3;
+  b: Vec3;
+}
+
+export interface PedimentTympanumSpec {
+  id: string;
+  edgeA: Vec3Segment;
+  edgeB: Vec3Segment;
+}
+
+export type TympanumComputationResult =
+  | {
+      valid: true;
+      polygon: Vec3[];
+      normal: Vec3;
+      uAxis: Vec3;
+      vAxis: Vec3;
+      origin: Vec3;
+      areaMm2: number;
+    }
+  | {
+      valid: false;
+      reason: string;
+    };
+
 export interface PedimentParams extends TessellationOptions {
   pedimentWidth: number;
   pedimentAngle: number;
@@ -135,6 +196,7 @@ export interface PedimentParams extends TessellationOptions {
   jointMode?: 'vignola' | 'mitre';
   returnDepthMm?: number;
   elementPlacements?: Record<string, PedimentElementPlacement>;
+  tympanums?: PedimentTympanumSpec[];
 }
 
 export interface SweepMitreOptions extends TessellationOptions {
@@ -142,6 +204,9 @@ export interface SweepMitreOptions extends TessellationOptions {
   orient?: 'tangent' | 'fixed';
   planarXY?: boolean;
   alignProfileSpineToPath?: boolean;
+  frameSemantics?: SemanticElementType[];
+  capSemantic?: SemanticElementType;
+  uvVOffset?: number;
   customFrames?: Array<{
     origin: Vec3;
     right: Vec3;
@@ -152,9 +217,301 @@ export interface SweepMitreOptions extends TessellationOptions {
   }>;
 }
 
+export interface UV2 {
+  u: number;
+  v: number;
+}
+
+export const DEFAULT_EXPORT_TEXEL_DENSITY = 2048;
+export const UV_REFERENCE_TEXTURE_SIZE_PX = 1024;
+
+export function getTexelDensityPxPerMeter(options?: TessellationOptions): number {
+  const raw = options?.exportParams?.texelDensityPxPerMeter;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw;
+  }
+  return DEFAULT_EXPORT_TEXEL_DENSITY;
+}
+
+export function getUvScalePerMm(options?: TessellationOptions): number {
+  const density = getTexelDensityPxPerMeter(options);
+  return (density / UV_REFERENCE_TEXTURE_SIZE_PX) * 0.001;
+}
+
+export function inferMaterialZoneFromElement(
+  semanticType: SemanticElementType,
+  elementName: string
+): MaterialZone {
+  const lower = (elementName || '').toLowerCase();
+  if (
+    /металл|бронз|латунь|желез|козырек|козырёк|слив|отлив|metal|bronze|brass|copper|zinc|flashing/.test(
+      lower
+    )
+  ) {
+    return 'metal';
+  }
+  if (
+    semanticType === 'tympanum' ||
+    /тимпан|штукатур|стена|поле|plaster|stucco|tympan/.test(lower)
+  ) {
+    return 'plaster';
+  }
+  return 'stone';
+}
+
+export function inferSemanticTypeFromElement(
+  elementId: string,
+  elementName: string,
+  operator: TessellationMeta['operator'],
+  explicitSemantic?: SemanticElementType
+): SemanticElementType {
+  if (explicitSemantic) return explicitSemantic;
+  if (elementId === '__cap__') return 'caps';
+  if (elementId === '__pediment_roof__') return 'tympanum';
+  const lower = (elementName || '').toLowerCase();
+  if (/наличник|рама|окон|window|frame/.test(lower)) return 'window_frame';
+  if (/тимпан|tympan/.test(lower)) return 'tympanum';
+  if (operator === 'pediment') return 'horizontal_cornice';
+  return 'profile_moldings';
+}
+
+export function buildSemanticTags(
+  semanticType: SemanticElementType,
+  materialZone: MaterialZone,
+  operator: TessellationMeta['operator']
+): string[] {
+  const tags: string[] = [operator, semanticType, materialZone];
+  if (
+    semanticType === 'horizontal_cornice' ||
+    semanticType === 'raking_cornice_left' ||
+    semanticType === 'raking_cornice_right'
+  ) {
+    tags.push('cornice', 'classical_order');
+  } else if (semanticType === 'mitre_joint') {
+    tags.push('joint', 'miter_45');
+  } else if (semanticType === 'tympanum') {
+    tags.push('infill', 'gable');
+  } else if (semanticType === 'caps') {
+    tags.push('cap', 'uv_island');
+  }
+  return tags;
+}
+
+/**
+ * Computes orthonormal MikkTSpace-compatible tangent frames (VEC4: tx, ty, tz, w = +-1)
+ * from positions, normals, UVs, and triangle indices.
+ */
+export function computeGeometryTangents(
+  positions: Float32Array,
+  normals: Float32Array,
+  uvs: Float32Array,
+  indices: Uint32Array
+): Float32Array {
+  const vertexCount = Math.floor(positions.length / 3);
+  const tangents = new Float32Array(vertexCount * 4);
+  if (vertexCount === 0) return tangents;
+
+  const tan1 = new Float64Array(vertexCount * 3);
+  const tan2 = new Float64Array(vertexCount * 3);
+
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const i0 = indices[t];
+    const i1 = indices[t + 1];
+    const i2 = indices[t + 2];
+    if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount) continue;
+
+    const x0 = positions[i0 * 3];
+    const y0 = positions[i0 * 3 + 1];
+    const z0 = positions[i0 * 3 + 2];
+    const x1 = positions[i1 * 3];
+    const y1 = positions[i1 * 3 + 1];
+    const z1 = positions[i1 * 3 + 2];
+    const x2 = positions[i2 * 3];
+    const y2 = positions[i2 * 3 + 1];
+    const z2 = positions[i2 * 3 + 2];
+
+    const e1x = x1 - x0;
+    const e1y = y1 - y0;
+    const e1z = z1 - z0;
+    const e2x = x2 - x0;
+    const e2y = y2 - y0;
+    const e2z = z2 - z0;
+
+    const u0 = i0 * 2 + 1 < uvs.length ? uvs[i0 * 2] : 0;
+    const v0 = i0 * 2 + 1 < uvs.length ? uvs[i0 * 2 + 1] : 0;
+    const u1 = i1 * 2 + 1 < uvs.length ? uvs[i1 * 2] : 0;
+    const v1 = i1 * 2 + 1 < uvs.length ? uvs[i1 * 2 + 1] : 0;
+    const u2 = i2 * 2 + 1 < uvs.length ? uvs[i2 * 2] : 0;
+    const v2 = i2 * 2 + 1 < uvs.length ? uvs[i2 * 2 + 1] : 0;
+
+    const du1 = u1 - u0;
+    const dv1 = v1 - v0;
+    const du2 = u2 - u0;
+    const dv2 = v2 - v0;
+
+    const det = du1 * dv2 - du2 * dv1;
+    if (Math.abs(det) < 1e-12) continue;
+
+    const invDet = 1 / det;
+    const sdirX = (dv2 * e1x - dv1 * e2x) * invDet;
+    const sdirY = (dv2 * e1y - dv1 * e2y) * invDet;
+    const sdirZ = (dv2 * e1z - dv1 * e2z) * invDet;
+
+    const tdirX = (du1 * e2x - du2 * e1x) * invDet;
+    const tdirY = (du1 * e2y - du2 * e1y) * invDet;
+    const tdirZ = (du1 * e2z - du2 * e1z) * invDet;
+
+    for (const vi of [i0, i1, i2]) {
+      tan1[vi * 3] += sdirX;
+      tan1[vi * 3 + 1] += sdirY;
+      tan1[vi * 3 + 2] += sdirZ;
+      tan2[vi * 3] += tdirX;
+      tan2[vi * 3 + 1] += tdirY;
+      tan2[vi * 3 + 2] += tdirZ;
+    }
+  }
+
+  for (let v = 0; v < vertexCount; v++) {
+    let nx = normals[v * 3];
+    let ny = normals[v * 3 + 1];
+    let nz = normals[v * 3 + 2];
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen < 1e-8) {
+      nx = 0;
+      ny = 1;
+      nz = 0;
+    } else {
+      nx /= nLen;
+      ny /= nLen;
+      nz /= nLen;
+    }
+
+    const tx = tan1[v * 3];
+    const ty = tan1[v * 3 + 1];
+    const tz = tan1[v * 3 + 2];
+
+    const dotNT = nx * tx + ny * ty + nz * tz;
+    let ox = tx - nx * dotNT;
+    let oy = ty - ny * dotNT;
+    let oz = tz - nz * dotNT;
+    let oLen = Math.hypot(ox, oy, oz);
+    let w = 1;
+
+    if (oLen < 1e-8) {
+      // Fallback tangent strictly orthogonal to normal
+      const refX = Math.abs(ny) < 0.9 ? 0 : 1;
+      const refY = Math.abs(ny) < 0.9 ? 1 : 0;
+      const refZ = 0;
+      ox = refY * nz - refZ * ny;
+      oy = refZ * nx - refX * nz;
+      oz = refX * ny - refY * nx;
+      oLen = Math.hypot(ox, oy, oz);
+      if (oLen < 1e-8) {
+        ox = 1;
+        oy = 0;
+        oz = 0;
+        oLen = 1;
+      }
+      ox /= oLen;
+      oy /= oLen;
+      oz /= oLen;
+      w = 1;
+    } else {
+      ox /= oLen;
+      oy /= oLen;
+      oz /= oLen;
+      const cx = ny * oz - nz * oy;
+      const cy = nz * ox - nx * oz;
+      const cz = nx * oy - ny * ox;
+      const bx = tan2[v * 3];
+      const by = tan2[v * 3 + 1];
+      const bz = tan2[v * 3 + 2];
+      w = cx * bx + cy * by + cz * bz < 0 ? -1 : 1;
+    }
+
+    tangents[v * 4] = ox;
+    tangents[v * 4 + 1] = oy;
+    tangents[v * 4 + 2] = oz;
+    tangents[v * 4 + 3] = w;
+  }
+
+  return tangents;
+}
+
+/**
+ * Generates non-overlapping [0, 1] x [0, 1] UV1 lightmap/AO atlas coordinates
+ * grouped by semantic ranges (or element ranges).
+ */
+export function buildNonOverlappingUv1Atlas(
+  positions: Float32Array,
+  uvs: Float32Array,
+  indices: Uint32Array,
+  ranges: Array<{ startIndex: number; count: number }>
+): Float32Array {
+  const vertexCount = Math.floor(positions.length / 3);
+  const uv1s = new Float32Array(vertexCount * 2);
+  if (vertexCount === 0) return uv1s;
+
+  const activeRanges =
+    ranges.length > 0
+      ? ranges.filter((r) => r.count > 0)
+      : [{ startIndex: 0, count: indices.length }];
+  const nIslands = Math.max(1, activeRanges.length);
+  const cols = Math.ceil(Math.sqrt(nIslands));
+  const rows = Math.ceil(nIslands / cols);
+  const pad = 0.04;
+
+  for (let islandIdx = 0; islandIdx < activeRanges.length; islandIdx++) {
+    const r = activeRanges[islandIdx];
+    const verts = new Set<number>();
+    const end = Math.min(indices.length, r.startIndex + r.count);
+    for (let i = r.startIndex; i < end; i++) {
+      const vi = indices[i];
+      if (vi < vertexCount) verts.add(vi);
+    }
+    if (verts.size === 0) continue;
+
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minV = Infinity;
+    let maxV = -Infinity;
+    for (const vi of verts) {
+      const u = vi * 2 + 1 < uvs.length ? uvs[vi * 2] : positions[vi * 3];
+      const v = vi * 2 + 1 < uvs.length ? uvs[vi * 2 + 1] : positions[vi * 3 + 1];
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+
+    const spanU = Math.max(1e-5, maxU - minU);
+    const spanV = Math.max(1e-5, maxV - minV);
+    const col = islandIdx % cols;
+    const row = Math.floor(islandIdx / cols);
+    const cellW = 1 / cols;
+    const cellH = 1 / rows;
+    const u0 = col * cellW + cellW * pad;
+    const v0 = row * cellH + cellH * pad;
+    const innerW = cellW * (1 - 2 * pad);
+    const innerH = cellH * (1 - 2 * pad);
+
+    for (const vi of verts) {
+      const u = vi * 2 + 1 < uvs.length ? uvs[vi * 2] : positions[vi * 3];
+      const v = vi * 2 + 1 < uvs.length ? uvs[vi * 2 + 1] : positions[vi * 3 + 1];
+      const normU = Math.max(0, Math.min(1, (u - minU) / spanU));
+      const normV = Math.max(0, Math.min(1, (v - minV) / spanV));
+      uv1s[vi * 2] = u0 + normU * innerW;
+      uv1s[vi * 2 + 1] = v0 + normV * innerH;
+    }
+  }
+
+  return uv1s;
+}
+
 interface SampledPolylineVertex {
   x: number;
   y: number;
+  uMm: number;
   elementId: string;
   elementName: string;
   smoothWithNext: boolean;
@@ -228,26 +585,88 @@ function rotatePointAroundAxis(
   return v3Add(origin, rot);
 }
 
+function evaluateSplineArcLengthTable(
+  p0: Point2D,
+  p1: Point2D,
+  p2: Point2D,
+  p3: Point2D,
+  samples = 64
+): number[] {
+  const cum: number[] = [0];
+  let prev = p0;
+  let total = 0;
+  for (let i = 1; i <= samples; i++) {
+    const t = i / samples;
+    const mt = 1 - t;
+    const cur = {
+      x:
+        mt * mt * mt * p0.x +
+        3 * mt * mt * t * p1.x +
+        3 * mt * t * t * p2.x +
+        t * t * t * p3.x,
+      y:
+        mt * mt * mt * p0.y +
+        3 * mt * mt * t * p1.y +
+        3 * mt * t * t * p2.y +
+        t * t * t * p3.y,
+    };
+    total += Math.hypot(cur.x - prev.x, cur.y - prev.y);
+    cum.push(total);
+    prev = cur;
+  }
+  return cum;
+}
+
+function pointToSegmentDist2D(p: Point2D, a: Point2D, b: Point2D): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  if (l2 < 1e-10) return Math.hypot(p.x - a.x, p.y - a.y);
+  const cross = Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx);
+  return cross / Math.sqrt(l2);
+}
+
+function interpolateLookup(table: number[], u: number): number {
+  const n = table.length - 1;
+  if (n <= 0) return 0;
+  const clamped = Math.max(0, Math.min(1, u));
+  const f = clamped * n;
+  const i0 = Math.min(n, Math.floor(f));
+  const i1 = Math.min(n, i0 + 1);
+  const frac = f - i0;
+  return table[i0] * (1 - frac) + table[i1] * frac;
+}
+
 function sampleSegmentAdaptive(
   seg: ProfileSegment2D,
   yOffset: number,
   pxPerMm: number,
   lod: LodConfig
-): { points: Point2D[]; maxChordErrorMm: number } {
-  const maxChordTarget = lod.level === 'near' ? 0.045 : undefined;
+): { points: Point2D[]; uLocalMm: number[]; totalArcLenMm: number; maxChordErrorMm: number } {
+  const maxChordTarget = lod.deterministicExport
+    ? lod.maxChordErrorOverrideMm
+    : lod.level === 'near'
+      ? 0.045
+      : undefined;
 
   if (seg.kind === 'line') {
-    if (seg.points && seg.points.length >= 2) {
-      return {
-        points: seg.points.map((p) => ({ x: p.x, y: p.y - yOffset })),
-        maxChordErrorMm: 0,
-      };
+    const raw =
+      seg.points && seg.points.length >= 2
+        ? seg.points.map((p) => ({ x: p.x, y: p.y - yOffset }))
+        : [
+            { x: seg.start.x, y: seg.start.y - yOffset },
+            { x: seg.end.x, y: seg.end.y - yOffset },
+          ];
+    const uLocalMm: number[] = [0];
+    let total = 0;
+    for (let i = 1; i < raw.length; i++) {
+      total += Math.hypot(raw[i].x - raw[i - 1].x, raw[i].y - raw[i - 1].y);
+      uLocalMm.push(total);
     }
     return {
-      points: [
-        { x: seg.start.x, y: seg.start.y - yOffset },
-        { x: seg.end.x, y: seg.end.y - yOffset },
-      ],
+      points: raw,
+      uLocalMm,
+      totalArcLenMm: total,
       maxChordErrorMm: 0,
     };
   }
@@ -258,11 +677,33 @@ function sampleSegmentAdaptive(
       Math.hypot(p1.x - p0.x, p1.y - p0.y) +
       Math.hypot(p2.x - p1.x, p2.y - p1.y) +
       Math.hypot(p3.x - p2.x, p3.y - p2.y);
-    const n = computeArcSegments(approxLen, pxPerMm, lod.targetSegmentPx, {
-      min: Math.max(6, lod.minArcSegments),
-      max: Math.max(lod.splineSubdivisions, lod.maxArcSegments),
-    });
+
+    let n: number;
+    if (lod.deterministicExport && maxChordTarget && maxChordTarget > 0) {
+      const flatness = Math.max(
+        pointToSegmentDist2D(p1, p0, p3),
+        pointToSegmentDist2D(p2, p0, p3)
+      );
+      const flatSegs = Math.ceil(
+        Math.sqrt(Math.max(flatness, 1e-4) / (0.5 * maxChordTarget))
+      );
+      const lenSegs = Math.ceil(approxLen / Math.max(1, maxChordTarget * 10));
+      n = Math.min(
+        lod.maxArcSegments,
+        Math.max(Math.max(6, lod.minArcSegments), Math.max(flatSegs, lenSegs))
+      );
+    } else {
+      n = computeArcSegments(approxLen, pxPerMm, lod.targetSegmentPx, {
+        min: Math.max(6, lod.minArcSegments),
+        max: Math.max(lod.splineSubdivisions, lod.maxArcSegments),
+      });
+    }
+
+    const arcTable = evaluateSplineArcLengthTable(p0, p1, p2, p3, 64);
+    const bezierTotalLen = arcTable[arcTable.length - 1] ?? approxLen;
     const pts: Point2D[] = [];
+    const uLocalMm: number[] = [];
+
     for (let i = 0; i <= n; i++) {
       const t = i / n;
       const mt = 1 - t;
@@ -279,14 +720,25 @@ function sampleSegmentAdaptive(
           t * t * t * p3.y -
           yOffset,
       });
+      uLocalMm.push(interpolateLookup(arcTable, t));
     }
+
+    let totalLen = bezierTotalLen;
     if (
       seg.lineEnd &&
       Math.hypot(seg.lineEnd.x - p3.x, seg.lineEnd.y - p3.y) > 1e-5
     ) {
+      const tailLen = Math.hypot(seg.lineEnd.x - p3.x, seg.lineEnd.y - p3.y);
+      totalLen += tailLen;
       pts.push({ x: seg.lineEnd.x, y: seg.lineEnd.y - yOffset });
+      uLocalMm.push(totalLen);
     }
-    return { points: pts, maxChordErrorMm: 0 };
+    return {
+      points: pts,
+      uLocalMm,
+      totalArcLenMm: totalLen,
+      maxChordErrorMm: 0,
+    };
   }
 
   if (seg.center && (seg.radius !== undefined || (seg.rx && seg.ry))) {
@@ -299,23 +751,8 @@ function sampleSegmentAdaptive(
     const a2 = seg.endAngleDeg ?? 90;
     const spanDeg = ((a2 - a1 + 360) % 360) || 360;
     const totalAngleRad = (spanDeg * Math.PI) / 180;
-    // Ramanujan-like arc perimeter approximation scaled by span/(2pi)
-    const fullEllipseLen =
-      Math.PI * (3 * (rx + ry) - Math.sqrt(Math.max(0, (3 * rx + ry) * (rx + 3 * ry))));
-    const arcLenMm =
-      Math.abs(rx - ry) < 1e-5
-        ? rMax * totalAngleRad
-        : (fullEllipseLen * spanDeg) / 360;
-
-    const segs = computeArcSegments(arcLenMm, pxPerMm, lod.targetSegmentPx, {
-      min: lod.minArcSegments,
-      max: lod.maxArcSegments,
-      radiusMm: rMax,
-      totalAngleRad,
-      maxChordErrorMm: maxChordTarget,
-    });
-
     const degToRad = Math.PI / 180;
+
     const pStartA = {
       x: cx + rx * Math.cos(a1 * degToRad),
       y: cy + ry * Math.sin(a1 * degToRad),
@@ -328,8 +765,50 @@ function sampleSegmentAdaptive(
       Math.hypot(pStartA.x - seg.start.x, pStartA.y - seg.start.y) <=
       Math.hypot(pStartB.x - seg.start.x, pStartB.y - seg.start.y);
 
+    const isCircular = Math.abs(rx - ry) < 1e-5;
+    let arcLenMm: number;
+    let ellipseTable: number[] | null = null;
+    if (isCircular) {
+      arcLenMm = rMax * totalAngleRad;
+    } else {
+      // Analytical 64-step quadrature table invariant to tessellation segment count
+      const qSteps = 64;
+      ellipseTable = [0];
+      let acc = 0;
+      const startDeg = forward ? a1 : a1 + spanDeg;
+      const dirSign = forward ? 1 : -1;
+      let prevX = cx + rx * Math.cos(startDeg * degToRad);
+      let prevY = cy + ry * Math.sin(startDeg * degToRad);
+      for (let q = 1; q <= qSteps; q++) {
+        const rad = (startDeg + dirSign * (q / qSteps) * spanDeg) * degToRad;
+        const curX = cx + rx * Math.cos(rad);
+        const curY = cy + ry * Math.sin(rad);
+        acc += Math.hypot(curX - prevX, curY - prevY);
+        ellipseTable.push(acc);
+        prevX = curX;
+        prevY = curY;
+      }
+      arcLenMm = acc;
+    }
+
+    const segs = computeArcSegments(arcLenMm, pxPerMm, lod.targetSegmentPx, {
+      min: lod.minArcSegments,
+      max: lod.maxArcSegments,
+      radiusMm: rMax,
+      totalAngleRad,
+      maxChordErrorMm: maxChordTarget,
+      deterministicExport: lod.deterministicExport,
+    });
+
     const pts: Point2D[] = [];
+    const uLocalMm: number[] = [];
     for (let i = 0; i <= segs; i++) {
+      const u = i / segs;
+      const arcPosMm = isCircular
+        ? u * arcLenMm
+        : interpolateLookup(ellipseTable!, u);
+      uLocalMm.push(arcPosMm);
+
       if (i === 0) {
         pts.push({ x: seg.start.x, y: seg.start.y - yOffset });
         continue;
@@ -338,7 +817,6 @@ function sampleSegmentAdaptive(
         pts.push({ x: seg.end.x, y: seg.end.y - yOffset });
         continue;
       }
-      const u = i / segs;
       const deg = forward ? a1 + u * spanDeg : a1 + (1 - u) * spanDeg;
       const rad = deg * degToRad;
       pts.push({
@@ -349,14 +827,17 @@ function sampleSegmentAdaptive(
 
     const stepTheta = totalAngleRad / segs;
     const chordErr = computeMaxChordError(rMax, stepTheta);
-    return { points: pts, maxChordErrorMm: chordErr };
+    return { points: pts, uLocalMm, totalArcLenMm: arcLenMm, maxChordErrorMm: chordErr };
   }
 
+  const len = Math.hypot(seg.end.x - seg.start.x, seg.end.y - seg.start.y);
   return {
     points: [
       { x: seg.start.x, y: seg.start.y - yOffset },
       { x: seg.end.x, y: seg.end.y - yOffset },
     ],
+    uLocalMm: [0, len],
+    totalArcLenMm: len,
     maxChordErrorMm: 0,
   };
 }
@@ -383,11 +864,13 @@ function buildSampledProfile(
   const yOffset = profile.bounds.minY;
   const vertices: SampledPolylineVertex[] = [];
   let maxChordErrorMm = 0;
+  let cumUMm = 0;
 
   const pushSegment = (seg: ProfileSegment2D, isClosing: boolean) => {
     const sampled = sampleSegmentAdaptive(seg, yOffset, pxPerMm, lod);
     maxChordErrorMm = Math.max(maxChordErrorMm, sampled.maxChordErrorMm);
     const pts = sampled.points;
+    const uLocal = sampled.uLocalMm;
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];
       const b = pts[i + 1];
@@ -395,12 +878,14 @@ function buildSampledProfile(
       vertices.push({
         x: a.x,
         y: a.y,
+        uMm: cumUMm + (uLocal[i] ?? 0),
         elementId: seg.elementId,
         elementName: seg.elementName,
         smoothWithNext: i < pts.length - 2 && seg.kind !== 'line',
         isClosing,
       });
     }
+    cumUMm += sampled.totalArcLenMm;
   };
 
   for (const seg of profile.segments) {
@@ -425,21 +910,25 @@ function buildSampledProfile(
       [axisTop, startPt],
     ];
     for (const [a, b] of synthetic) {
-      if (Math.hypot(b.x - a.x, b.y - a.y) > 1e-5) {
+      const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+      if (segLen > 1e-5) {
         vertices.push({
           x: a.x,
           y: a.y,
+          uMm: cumUMm,
           elementId: '__closing__',
           elementName: 'Замыкание к оси',
           smoothWithNext: false,
           isClosing: true,
         });
+        cumUMm += segLen;
       }
     }
   } else if (lastSeg) {
     vertices.push({
       x: lastSeg.end.x,
       y: lastSeg.end.y - yOffset,
+      uMm: cumUMm,
       elementId: lastSeg.elementId,
       elementName: lastSeg.elementName,
       smoothWithNext: false,
@@ -717,6 +1206,7 @@ export function triangulatePolygonStrict2D(rawPoly: Point2D[]): {
 interface SegmentCreaseEntry {
   seg: ProfileSegment2D;
   pts: Point2D[];
+  uMm: number[];
   isCrease: boolean[];
   startT: { x: number; y: number };
   endT: { x: number; y: number };
@@ -809,8 +1299,12 @@ function buildSegmentCreaseTable(
   isClosedLoop: boolean
 ): SegmentCreaseEntry[] {
   const entries: SegmentCreaseEntry[] = [];
+  let cumUMm = 0;
   for (const seg of segs) {
-    const pts = sampleSegmentAdaptive(seg, yOffset, pxPerMm, lod).points;
+    const sampled = sampleSegmentAdaptive(seg, yOffset, pxPerMm, lod);
+    const pts = sampled.points;
+    const uMm = sampled.uLocalMm.map((u) => cumUMm + u);
+    cumUMm += sampled.totalArcLenMm;
     const isCrease = new Array<boolean>(pts.length).fill(false);
 
     // Interior vertices: curve approximations never get outlined; polylines only on sharp turns (>10 deg)
@@ -826,7 +1320,7 @@ function buildSegmentCreaseTable(
     }
 
     const { startT, endT } = analyticalSegmentEndTangents(seg, pts);
-    entries.push({ seg, pts, isCrease, startT, endT });
+    entries.push({ seg, pts, uMm, isCrease, startT, endT });
   }
 
   const n = entries.length;
@@ -869,22 +1363,44 @@ function buildSegmentCreaseTable(
 class MeshAccumulator {
   public positions: number[] = [];
   public normals: number[] = [];
+  public uvs: number[] = [];
   public indices: number[] = [];
   public edgePositions: number[] = [];
   private edgeKeys = new Set<string>();
+  private seenFaces = new Set<string>();
   private rangeMap = new Map<
     string,
     { elementName: string; triangles: number[] }
   >();
+  private semanticMap = new Map<
+    string,
+    {
+      semanticType: SemanticElementType;
+      materialZone: MaterialZone;
+      elementIds: Set<string>;
+      triangles: Array<[number, number, number]>;
+    }
+  >();
   private ungroupedTriangles: number[] = [];
   private min: Vec3 = { x: Infinity, y: Infinity, z: Infinity };
   private max: Vec3 = { x: -Infinity, y: -Infinity, z: -Infinity };
+  private operator: TessellationMeta['operator'];
+  private exportParams?: ExportTessellationParams;
 
-  public addVertex(pos: Vec3, norm: Vec3): number {
+  constructor(
+    operator: TessellationMeta['operator'] = 'extrude',
+    exportParams?: ExportTessellationParams
+  ) {
+    this.operator = operator;
+    this.exportParams = exportParams;
+  }
+
+  public addVertex(pos: Vec3, norm: Vec3, uv?: UV2): number {
     const idx = this.positions.length / 3;
     this.positions.push(pos.x, pos.y, pos.z);
     const n = v3Norm(norm);
     this.normals.push(n.x, n.y, n.z);
+    this.uvs.push(uv?.u ?? 0, uv?.v ?? 0);
 
     if (pos.x < this.min.x) this.min.x = pos.x;
     if (pos.y < this.min.y) this.min.y = pos.y;
@@ -924,16 +1440,60 @@ class MeshAccumulator {
     return 0.5 * Math.hypot(rx, ry, rz);
   }
 
+  private posKeyAt(vi: number): string {
+    const x = Math.round(this.positions[vi * 3] * 1000);
+    const y = Math.round(this.positions[vi * 3 + 1] * 1000);
+    const z = Math.round(this.positions[vi * 3 + 2] * 1000);
+    return `${x},${y},${z}`;
+  }
+
+  private directedFaceKey(a: number, b: number, c: number): string {
+    const ka = this.posKeyAt(a);
+    const kb = this.posKeyAt(b);
+    const kc = this.posKeyAt(c);
+    if (ka <= kb && ka <= kc) return `${ka}|${kb}|${kc}`;
+    if (kb <= ka && kb <= kc) return `${kb}|${kc}|${ka}`;
+    return `${kc}|${ka}|${kb}`;
+  }
+
   public addTriangle(
     a: number,
     b: number,
     c: number,
     elementId?: string,
     elementName?: string,
-    minArea = 1e-6
+    minArea = 1e-6,
+    explicitSemantic?: SemanticElementType
   ): void {
     if (a === b || b === c || c === a) return;
     if (minArea > 0 && this.triangleArea(a, b, c) < minArea) return;
+    const fKey = this.directedFaceKey(a, b, c);
+    if (this.seenFaces.has(fKey)) return;
+    this.seenFaces.add(fKey);
+
+    const eid = elementId || '__ungrouped__';
+    const ename = elementName || eid;
+    const semType = inferSemanticTypeFromElement(
+      eid,
+      ename,
+      this.operator,
+      explicitSemantic
+    );
+    const matZone = inferMaterialZoneFromElement(semType, ename);
+    const semKey = `${semType}|${matZone}`;
+    let semBucket = this.semanticMap.get(semKey);
+    if (!semBucket) {
+      semBucket = {
+        semanticType: semType,
+        materialZone: matZone,
+        elementIds: new Set<string>(),
+        triangles: [],
+      };
+      this.semanticMap.set(semKey, semBucket);
+    }
+    semBucket.elementIds.add(eid);
+    semBucket.triangles.push([a, b, c]);
+
     if (elementId) {
       let entry = this.rangeMap.get(elementId);
       if (!entry) {
@@ -952,10 +1512,11 @@ class MeshAccumulator {
     v11: number,
     v01: number,
     elementId?: string,
-    elementName?: string
+    elementName?: string,
+    explicitSemantic?: SemanticElementType
   ): void {
-    this.addTriangle(v00, v10, v11, elementId, elementName);
-    this.addTriangle(v00, v11, v01, elementId, elementName);
+    this.addTriangle(v00, v10, v11, elementId, elementName, 1e-6, explicitSemantic);
+    this.addTriangle(v00, v11, v01, elementId, elementName, 1e-6, explicitSemantic);
   }
 
   public finalize(
@@ -970,8 +1531,12 @@ class MeshAccumulator {
     for (const [elementId, entry] of this.rangeMap.entries()) {
       if (entry.triangles.length === 0) continue;
       const startIndex = finalIndices.length;
-      for (const idx of entry.triangles) {
-        finalIndices.push(idx);
+      for (let i = 0; i < entry.triangles.length; i += 3) {
+        finalIndices.push(
+          entry.triangles[i],
+          entry.triangles[i + 1],
+          entry.triangles[i + 2]
+        );
       }
       elementRanges.push({
         elementId,
@@ -982,22 +1547,71 @@ class MeshAccumulator {
     }
 
     if (this.ungroupedTriangles.length > 0) {
-      for (const idx of this.ungroupedTriangles) {
-        finalIndices.push(idx);
+      for (let i = 0; i < this.ungroupedTriangles.length; i += 3) {
+        finalIndices.push(
+          this.ungroupedTriangles[i],
+          this.ungroupedTriangles[i + 1],
+          this.ungroupedTriangles[i + 2]
+        );
       }
     }
 
+    const posArr = new Float32Array(this.positions);
+    const normArr = new Float32Array(this.normals);
+    const uvArr = new Float32Array(this.uvs);
+    const idxArr = new Uint32Array(finalIndices);
+
+    const builtSemanticRanges = computeContiguousOrGroupedSemanticRanges(
+      this.semanticMap,
+      idxArr,
+      this.operator
+    );
+
+    const includeUV = this.exportParams ? this.exportParams.includeUV !== false : true;
+    const includeTangents = this.exportParams
+      ? this.exportParams.includeTangents !== false
+      : false;
+    const includeAO = Boolean(this.exportParams?.includeAO);
+
+    const uv1Arr = includeAO
+      ? buildNonOverlappingUv1Atlas(
+          posArr,
+          uvArr,
+          idxArr,
+          builtSemanticRanges.length > 0 ? builtSemanticRanges : elementRanges
+        )
+      : undefined;
+    const tanArr =
+      includeTangents || this.exportParams
+        ? computeGeometryTangents(posArr, normArr, uvArr, idxArr)
+        : undefined;
+
     const hasBounds = Number.isFinite(this.min.x);
     return {
-      positions: new Float32Array(this.positions),
-      normals: new Float32Array(this.normals),
-      indices: new Uint32Array(finalIndices),
+      positions: posArr,
+      normals: normArr,
+      ...(includeUV ? { uvs: uvArr } : {}),
+      ...(uv1Arr ? { uv1s: uv1Arr } : {}),
+      ...(tanArr ? { tangents: tanArr } : {}),
+      indices: idxArr,
       edgePositions: new Float32Array(this.edgePositions),
       meta: {
         ...metaBase,
-        triangleCount: Math.floor(finalIndices.length / 3),
-        vertexCount: Math.floor(this.positions.length / 3),
+        triangleCount: Math.floor(idxArr.length / 3),
+        vertexCount: Math.floor(posArr.length / 3),
         elementRanges,
+        semanticRanges: builtSemanticRanges,
+        uvStrategy: 'arc-length-parametric',
+        texelDensityPxPerMeter: getTexelDensityPxPerMeter({
+          exportParams: this.exportParams,
+        }),
+        uvReferenceTextureSizePx: UV_REFERENCE_TEXTURE_SIZE_PX,
+        ...(this.exportParams
+          ? {
+              exportQuality: this.exportParams.exportQuality,
+              deterministic: this.exportParams.deterministic,
+            }
+          : {}),
         boundingBox: hasBounds
           ? { min: { ...this.min }, max: { ...this.max } }
           : { min: v3(0, 0, 0), max: v3(0, 0, 0) },
@@ -1006,10 +1620,71 @@ class MeshAccumulator {
   }
 }
 
+function computeContiguousOrGroupedSemanticRanges(
+  semanticMap: Map<
+    string,
+    {
+      semanticType: SemanticElementType;
+      materialZone: MaterialZone;
+      elementIds: Set<string>;
+      triangles: Array<[number, number, number]>;
+    }
+  >,
+  indices: Uint32Array,
+  operator: TessellationMeta['operator']
+): SemanticTriangleRange[] {
+  const triToSem = new Map<
+    string,
+    { semanticType: SemanticElementType; materialZone: MaterialZone; elementIds: Set<string> }
+  >();
+  for (const [, sem] of semanticMap.entries()) {
+    for (const [a, b, c] of sem.triangles) {
+      triToSem.set(`${a},${b},${c}`, {
+        semanticType: sem.semanticType,
+        materialZone: sem.materialZone,
+        elementIds: sem.elementIds,
+      });
+    }
+  }
+
+  const out: SemanticTriangleRange[] = [];
+  for (let i = 0; i + 2 < indices.length; i += 3) {
+    const info = triToSem.get(`${indices[i]},${indices[i + 1]},${indices[i + 2]}`);
+    const semanticType = info?.semanticType ?? 'profile_moldings';
+    const materialZone = info?.materialZone ?? 'stone';
+    const prev = out[out.length - 1];
+    if (
+      prev &&
+      prev.semanticType === semanticType &&
+      prev.materialZone === materialZone &&
+      prev.startIndex + prev.count === i
+    ) {
+      prev.count += 3;
+    } else {
+      out.push({
+        semanticType,
+        materialZone,
+        tags: buildSemanticTags(semanticType, materialZone, operator),
+        startIndex: i,
+        count: 3,
+        elementIds: info ? Array.from(info.elementIds) : [],
+      });
+    }
+  }
+  return out;
+}
+
 function buildAdaptiveLodWithBudget(
   options: TessellationOptions,
   estimateTriangles: (lod: LodConfig) => number
 ): { lod: LodConfig; downgraded: boolean } {
+  if (options.exportParams && options.exportParams.mode === 'export') {
+    return {
+      lod: exportParamsToLodConfig(options.exportParams),
+      downgraded: false,
+    };
+  }
+
   const baseLodLevel: LodLevel = options.lodLevel ?? 'mid';
   const base = getLodConfig(baseLodLevel, {
     mobileMode: options.mobileMode,
@@ -1058,11 +1733,15 @@ function buildEmptyResult(
   operator: TessellationMeta['operator'],
   profile: Profile2D,
   lod: LodConfig,
-  warnings: string[]
+  warnings: string[],
+  options?: TessellationOptions
 ): TessellationResult {
   return {
     positions: new Float32Array(0),
     normals: new Float32Array(0),
+    uvs: new Float32Array(0),
+    uv1s: options?.exportParams?.includeAO ? new Float32Array(0) : undefined,
+    tangents: options?.exportParams ? new Float32Array(0) : undefined,
     indices: new Uint32Array(0),
     edgePositions: new Float32Array(0),
     meta: {
@@ -1075,6 +1754,16 @@ function buildEmptyResult(
       maxChordErrorMm: 0,
       hasApproxSplines: profile.hasApproxSplines,
       elementRanges: [],
+      semanticRanges: [],
+      uvStrategy: 'arc-length-parametric',
+      texelDensityPxPerMeter: getTexelDensityPxPerMeter(options),
+      uvReferenceTextureSizePx: UV_REFERENCE_TEXTURE_SIZE_PX,
+      ...(options?.exportParams
+        ? {
+            exportQuality: options.exportParams.exportQuality,
+            deterministic: options.exportParams.deterministic,
+          }
+        : {}),
       boundingBox: { min: v3(0, 0, 0), max: v3(0, 0, 0) },
       warnings,
     },
@@ -1089,6 +1778,7 @@ export function extrudeProfile(
   params: ExtrudeParams
 ): TessellationResult {
   const pxPerMm = params.pxPerMm ?? 4;
+  const uvScale = getUvScalePerMm(params);
   const depth = Math.max(0.1, Math.abs(params.depth_mm || 100));
   const dir = params.direction ?? 'positive';
   const zMin = dir === 'positive' ? 0 : dir === 'negative' ? -depth : -depth / 2;
@@ -1101,14 +1791,17 @@ export function extrudeProfile(
 
   const warnings = profile.validation.warnings.map((w) => w.message);
   if (!profile.validation.isValid) {
-    return buildEmptyResult('extrude', profile, lod, [
-      ...profile.validation.errors.map((e) => e.message),
-      ...warnings,
-    ]);
+    return buildEmptyResult(
+      'extrude',
+      profile,
+      lod,
+      [...profile.validation.errors.map((e) => e.message), ...warnings],
+      params
+    );
   }
 
   const sampled = buildSampledProfile(profile, pxPerMm, lod, false);
-  const mesh = new MeshAccumulator();
+  const mesh = new MeshAccumulator('extrude', params.exportParams);
   const yOffset = profile.bounds.minY;
 
   // Build side walls per segment for crisp crease normals & accurate element highlights
@@ -1126,8 +1819,12 @@ export function extrudeProfile(
     isClosed
   );
 
+  const depthUv = depth * uvScale;
+  const backWallOffsetV = depthUv + 0.05;
+  let maxWallUMm = 0;
+
   for (const entry of creaseTable) {
-    const { seg, pts, isCrease } = entry;
+    const { seg, pts, uMm, isCrease } = entry;
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];
       const b = pts[i + 1];
@@ -1139,10 +1836,14 @@ export function extrudeProfile(
       const ny = (-normalSign * dx) / len;
       const n = v3(nx, ny, 0);
 
-      const v00 = mesh.addVertex(v3(a.x, a.y, zMin), n);
-      const v10 = mesh.addVertex(v3(b.x, b.y, zMin), n);
-      const v11 = mesh.addVertex(v3(b.x, b.y, zMax), n);
-      const v01 = mesh.addVertex(v3(a.x, a.y, zMax), n);
+      const uA = (uMm[i] ?? 0) * uvScale;
+      const uB = (uMm[i + 1] ?? uMm[i] ?? 0) * uvScale;
+      if ((uMm[i + 1] ?? 0) > maxWallUMm) maxWallUMm = uMm[i + 1] ?? 0;
+
+      const v00 = mesh.addVertex(v3(a.x, a.y, zMin), n, { u: uA, v: 0 });
+      const v10 = mesh.addVertex(v3(b.x, b.y, zMin), n, { u: uB, v: 0 });
+      const v11 = mesh.addVertex(v3(b.x, b.y, zMax), n, { u: uB, v: depthUv });
+      const v01 = mesh.addVertex(v3(a.x, a.y, zMax), n, { u: uA, v: depthUv });
 
       if (normalSign >= 0) {
         mesh.addQuad(v00, v10, v11, v01, seg.elementId, seg.elementName);
@@ -1153,10 +1854,10 @@ export function extrudeProfile(
       if (!isClosed) {
         // Double-sided back wall when contour is open
         const nb = v3(-nx, -ny, 0);
-        const b00 = mesh.addVertex(v3(a.x, a.y, zMin), nb);
-        const b10 = mesh.addVertex(v3(b.x, b.y, zMin), nb);
-        const b11 = mesh.addVertex(v3(b.x, b.y, zMax), nb);
-        const b01 = mesh.addVertex(v3(a.x, a.y, zMax), nb);
+        const b00 = mesh.addVertex(v3(a.x, a.y, zMin), nb, { u: uA, v: backWallOffsetV });
+        const b10 = mesh.addVertex(v3(b.x, b.y, zMin), nb, { u: uB, v: backWallOffsetV });
+        const b11 = mesh.addVertex(v3(b.x, b.y, zMax), nb, { u: uB, v: backWallOffsetV + depthUv });
+        const b01 = mesh.addVertex(v3(a.x, a.y, zMax), nb, { u: uA, v: backWallOffsetV + depthUv });
         if (normalSign >= 0) {
           mesh.addQuad(b00, b01, b11, b10, seg.elementId, seg.elementName);
         } else {
@@ -1177,17 +1878,35 @@ export function extrudeProfile(
     }
   }
 
-  // Front & back triangulated caps
+  // Front & back triangulated caps (placed in separate non-overlapping UV islands)
   if (isClosed) {
-    const tri = triangulatePolygon2D(sampled.closedLoop);
+    const tri = triangulatePolygonStrict2D(sampled.closedLoop);
     if (tri.triangles.length >= 3) {
+      let minCapX = Infinity;
+      let maxCapX = -Infinity;
+      let minCapY = Infinity;
+      for (const p of tri.points) {
+        if (p.x < minCapX) minCapX = p.x;
+        if (p.x > maxCapX) maxCapX = p.x;
+        if (p.y < minCapY) minCapY = p.y;
+      }
+      const capSpanU = Math.max(0.01, (maxCapX - minCapX) * uvScale);
+      const frontCapOffsetU = maxWallUMm * uvScale + 0.05;
+      const backCapOffsetU = frontCapOffsetU + capSpanU + 0.05;
+
       const frontNorm = v3(0, 0, 1);
       const backNorm = v3(0, 0, -1);
       const frontBase = tri.points.map((p) =>
-        mesh.addVertex(v3(p.x, p.y, zMax), frontNorm)
+        mesh.addVertex(v3(p.x, p.y, zMax), frontNorm, {
+          u: frontCapOffsetU + (p.x - minCapX) * uvScale,
+          v: (p.y - minCapY) * uvScale,
+        })
       );
       const backBase = tri.points.map((p) =>
-        mesh.addVertex(v3(p.x, p.y, zMin), backNorm)
+        mesh.addVertex(v3(p.x, p.y, zMin), backNorm, {
+          u: backCapOffsetU + (maxCapX - p.x) * uvScale,
+          v: (p.y - minCapY) * uvScale,
+        })
       );
       for (let i = 0; i < tri.triangles.length; i += 3) {
         const i0 = tri.triangles[i];
@@ -1224,7 +1943,8 @@ export function extrudeProfile(
 
 export function buildSweepPathPoints(
   spec: SweepPathSpec,
-  lod: LodConfig
+  lod: LodConfig,
+  exportParams?: ExportTessellationParams
 ): Vec3[] {
   const forceHorizontal = Boolean(spec.horizontal);
   if (spec.kind === 'custom' && spec.points && spec.points.length >= 2) {
@@ -1243,10 +1963,9 @@ export function buildSweepPathPoints(
     const radius = Math.max(5, Math.abs(spec.radius_mm ?? 180));
     const angleDeg = Math.max(5, Math.min(350, Math.abs(spec.angleDeg ?? 90)));
     const totalRad = (angleDeg * Math.PI) / 180;
-    const steps = Math.max(
-      8,
-      Math.round((lod.sweepPathSegmentsPerArc * angleDeg) / 90)
-    );
+    const steps = exportParams
+      ? computeExportArcSegments(radius * totalRad, radius, totalRad, exportParams)
+      : Math.max(8, Math.round((lod.sweepPathSegmentsPerArc * angleDeg) / 90));
     const pts: Vec3[] = [];
     for (let i = 0; i <= steps; i++) {
       const theta = (i / steps) * totalRad;
@@ -1453,23 +2172,27 @@ export function sweepProfile(
   params: SweepParams
 ): TessellationResult {
   const pxPerMm = params.pxPerMm ?? 4;
+  const uvScale = getUvScalePerMm(params);
   const orient = params.orient ?? 'tangent';
 
   const { lod, downgraded } = buildAdaptiveLodWithBudget(params, (candidate) => {
     const s = buildSampledProfile(profile, pxPerMm, candidate, false);
-    const pathPts = buildSweepPathPoints(params.path, candidate);
+    const pathPts = buildSweepPathPoints(params.path, candidate, params.exportParams);
     return s.vertices.length * pathPts.length * 2;
   });
 
   const warnings = profile.validation.warnings.map((w) => w.message);
   if (!profile.validation.isValid) {
-    return buildEmptyResult('sweep', profile, lod, [
-      ...profile.validation.errors.map((e) => e.message),
-      ...warnings,
-    ]);
+    return buildEmptyResult(
+      'sweep',
+      profile,
+      lod,
+      [...profile.validation.errors.map((e) => e.message), ...warnings],
+      params
+    );
   }
 
-  const pathPts = buildSweepPathPoints(params.path, lod);
+  const pathPts = buildSweepPathPoints(params.path, lod, params.exportParams);
   if (
     params.path.kind === 'arc' &&
     orient === 'tangent' &&
@@ -1492,8 +2215,24 @@ export function sweepProfile(
     isClosed
   );
 
+  // Analytical path arc-length cumulative array (mm)
+  const pathCumMm: number[] = [0];
+  if (params.path.kind === 'arc' && pathPts.length >= 2) {
+    const radius = Math.max(5, Math.abs(params.path.radius_mm ?? 180));
+    const angleDeg = Math.max(5, Math.min(350, Math.abs(params.path.angleDeg ?? 90)));
+    const totalArcMm = radius * ((angleDeg * Math.PI) / 180);
+    const steps = pathPts.length - 1;
+    for (let i = 1; i <= steps; i++) {
+      pathCumMm.push((i / steps) * totalArcMm);
+    }
+  } else {
+    for (let i = 1; i < pathPts.length; i++) {
+      pathCumMm.push(pathCumMm[i - 1] + v3Len(v3Sub(pathPts[i], pathPts[i - 1])));
+    }
+  }
+
   const frames = buildSweepFrames(pathPts, orient);
-  const mesh = new MeshAccumulator();
+  const mesh = new MeshAccumulator('sweep', params.exportParams);
   const loopArea = isClosed ? signedArea2D(sampled.closedLoop) : -1;
   const normalSign = loopArea >= 0 ? 1 : -1;
 
@@ -1523,8 +2262,12 @@ export function sweepProfile(
     return v3Dot(tPrev, tNext) < 0.978;
   });
 
+  let maxWallUMm = 0;
+  const totalPathUv = (pathCumMm[pathCumMm.length - 1] ?? 0) * uvScale;
+  const backWallOffsetV = totalPathUv + 0.05;
+
   for (const entry of creaseTable) {
-    const { seg, pts, isCrease } = entry;
+    const { seg, pts, uMm, isCrease } = entry;
     for (let p = 0; p < pts.length - 1; p++) {
       const a = pts[p];
       const b = pts[p + 1];
@@ -1534,6 +2277,10 @@ export function sweepProfile(
       if (len < 1e-6) continue;
       const nx = (normalSign * dy) / len;
       const ny = (-normalSign * dx) / len;
+
+      const uA = (uMm[p] ?? 0) * uvScale;
+      const uB = (uMm[p + 1] ?? uMm[p] ?? 0) * uvScale;
+      if ((uMm[p + 1] ?? 0) > maxWallUMm) maxWallUMm = uMm[p + 1] ?? 0;
 
       for (let f = 0; f < frames.length - 1; f++) {
         const f0 = frames[f];
@@ -1558,10 +2305,13 @@ export function sweepProfile(
               ny
             );
 
-        const v00 = mesh.addVertex(mapPoint(f0, a.x, a.y), n0);
-        const v10 = mesh.addVertex(mapPoint(f0, b.x, b.y), n0);
-        const v11 = mesh.addVertex(mapPoint(f1, b.x, b.y), n1);
-        const v01 = mesh.addVertex(mapPoint(f1, a.x, a.y), n1);
+        const v0 = (pathCumMm[f] ?? 0) * uvScale;
+        const v1 = (pathCumMm[f + 1] ?? 0) * uvScale;
+
+        const v00 = mesh.addVertex(mapPoint(f0, a.x, a.y), n0, { u: uA, v: v0 });
+        const v10 = mesh.addVertex(mapPoint(f0, b.x, b.y), n0, { u: uB, v: v0 });
+        const v11 = mesh.addVertex(mapPoint(f1, b.x, b.y), n1, { u: uB, v: v1 });
+        const v01 = mesh.addVertex(mapPoint(f1, a.x, a.y), n1, { u: uA, v: v1 });
 
         if (normalSign >= 0) {
           mesh.addQuad(v00, v10, v11, v01, seg.elementId, seg.elementName);
@@ -1570,10 +2320,22 @@ export function sweepProfile(
         }
 
         if (!isClosed) {
-          const b00 = mesh.addVertex(mapPoint(f0, a.x, a.y), v3Scale(n0, -1));
-          const b10 = mesh.addVertex(mapPoint(f0, b.x, b.y), v3Scale(n0, -1));
-          const b11 = mesh.addVertex(mapPoint(f1, b.x, b.y), v3Scale(n1, -1));
-          const b01 = mesh.addVertex(mapPoint(f1, a.x, a.y), v3Scale(n1, -1));
+          const b00 = mesh.addVertex(mapPoint(f0, a.x, a.y), v3Scale(n0, -1), {
+            u: uA,
+            v: backWallOffsetV + v0,
+          });
+          const b10 = mesh.addVertex(mapPoint(f0, b.x, b.y), v3Scale(n0, -1), {
+            u: uB,
+            v: backWallOffsetV + v0,
+          });
+          const b11 = mesh.addVertex(mapPoint(f1, b.x, b.y), v3Scale(n1, -1), {
+            u: uB,
+            v: backWallOffsetV + v1,
+          });
+          const b01 = mesh.addVertex(mapPoint(f1, a.x, a.y), v3Scale(n1, -1), {
+            u: uA,
+            v: backWallOffsetV + v1,
+          });
           if (normalSign >= 0) {
             mesh.addQuad(b00, b01, b11, b10, seg.elementId, seg.elementName);
           } else {
@@ -1614,11 +2376,29 @@ export function sweepProfile(
       const startNorm = v3Scale(fStart.tangent, -1);
       const endNorm = fEnd.tangent;
 
+      let minCapX = Infinity;
+      let maxCapX = -Infinity;
+      let minCapY = Infinity;
+      for (const pt of tri.points) {
+        if (pt.x < minCapX) minCapX = pt.x;
+        if (pt.x > maxCapX) maxCapX = pt.x;
+        if (pt.y < minCapY) minCapY = pt.y;
+      }
+      const capSpanU = Math.max(0.01, (maxCapX - minCapX) * uvScale);
+      const startCapOffsetU = maxWallUMm * uvScale + 0.05;
+      const endCapOffsetU = startCapOffsetU + capSpanU + 0.05;
+
       const startIdx = tri.points.map((pt) =>
-        mesh.addVertex(mapPoint(fStart, pt.x, pt.y), startNorm)
+        mesh.addVertex(mapPoint(fStart, pt.x, pt.y), startNorm, {
+          u: startCapOffsetU + (maxCapX - pt.x) * uvScale,
+          v: (pt.y - minCapY) * uvScale,
+        })
       );
       const endIdx = tri.points.map((pt) =>
-        mesh.addVertex(mapPoint(fEnd, pt.x, pt.y), endNorm)
+        mesh.addVertex(mapPoint(fEnd, pt.x, pt.y), endNorm, {
+          u: endCapOffsetU + (pt.x - minCapX) * uvScale,
+          v: (pt.y - minCapY) * uvScale,
+        })
       );
 
       for (let i = 0; i < tri.triangles.length; i += 3) {
@@ -1663,31 +2443,52 @@ export function revolveProfile(
   params: RevolveParams
 ): TessellationResult {
   const pxPerMm = params.pxPerMm ?? 4;
+  const uvScale = getUvScalePerMm(params);
   const angleDeg = Math.max(1, Math.min(360, params.angleDeg || 360));
   const isFullCircle = angleDeg >= 359.999;
   const closed = params.closed ?? true;
   const axisOrigin = params.axisOrigin ?? v3(0, 0, 0);
   const axisDir = v3Norm(params.axisDirection ?? v3(0, 1, 0), v3(0, 1, 0));
+  const totalRad = (angleDeg * Math.PI) / 180;
+  const maxRadiusMm = Math.max(
+    10,
+    Math.abs(profile.bounds.maxX - axisOrigin.x),
+    Math.abs(profile.bounds.minX - axisOrigin.x)
+  );
+
+  const computeRadialSteps = (candidate: LodConfig): number => {
+    if (candidate.deterministicExport && params.exportParams) {
+      return Math.max(
+        6,
+        computeExportArcSegments(
+          maxRadiusMm * totalRad,
+          maxRadiusMm,
+          totalRad,
+          params.exportParams
+        )
+      );
+    }
+    return Math.max(6, Math.round((candidate.revolveSegments * angleDeg) / 360));
+  };
 
   const { lod, downgraded } = buildAdaptiveLodWithBudget(params, (candidate) => {
     const s = buildSampledProfile(profile, pxPerMm, candidate, closed);
-    const radSteps = Math.max(8, Math.round((candidate.revolveSegments * angleDeg) / 360));
+    const radSteps = computeRadialSteps(candidate);
     return s.vertices.length * radSteps * 2;
   });
 
   const warnings = profile.validation.warnings.map((w) => w.message);
   if (!profile.validation.isValid) {
-    return buildEmptyResult('revolve', profile, lod, [
-      ...profile.validation.errors.map((e) => e.message),
-      ...warnings,
-    ]);
+    return buildEmptyResult(
+      'revolve',
+      profile,
+      lod,
+      [...profile.validation.errors.map((e) => e.message), ...warnings],
+      params
+    );
   }
 
-  const radialSteps = Math.max(
-    6,
-    Math.round((lod.revolveSegments * angleDeg) / 360)
-  );
-  const totalRad = (angleDeg * Math.PI) / 180;
+  const radialSteps = computeRadialSteps(lod);
   // Use negative rotation angle around +Y so (x, y, 0) sweeps toward -Z with outward normal
   const signAngle = -1;
 
@@ -1698,14 +2499,17 @@ export function revolveProfile(
     lod,
     isFullCircle && closed
   );
-  const mesh = new MeshAccumulator();
+  const revolveChordErr = computeMaxChordError(maxRadiusMm, totalRad / radialSteps);
+  const maxChordErrorMm = Math.max(sampled.maxChordErrorMm, revolveChordErr);
+  const mesh = new MeshAccumulator('revolve', params.exportParams);
   const yOffset = profile.bounds.minY;
 
-  const isClosedPoly = (profile.closed || (isFullCircle && closed)) && sampled.closedLoop.length >= 3;
+  const isClosedPoly =
+    (profile.closed || (isFullCircle && closed)) && sampled.closedLoop.length >= 3;
   const loopArea = isClosedPoly ? signedArea2D(sampled.closedLoop) : -1;
   const normalSign = loopArea >= 0 ? 1 : -1;
 
-  // Build revolved side walls for each segment; reuse seam ring when isFullCircle && closed
+  // Build revolved side walls for each segment; seam ring (r === radialSteps) reuses exact r=0 pos for zero boundary edges
   const allRevolveSegs: ProfileSegment2D[] = [...profile.segments];
   if (profile.closingSegments.length > 0) {
     allRevolveSegs.push(...profile.closingSegments);
@@ -1752,8 +2556,10 @@ export function revolveProfile(
     isClosedPoly
   );
 
+  let maxWallUMm = 0;
+
   for (const entry of creaseTable) {
-    const { seg, pts, isCrease } = entry;
+    const { seg, pts, uMm, isCrease } = entry;
 
     for (let p = 0; p < pts.length - 1; p++) {
       const a = pts[p];
@@ -1762,6 +2568,10 @@ export function revolveProfile(
       const dy = b.y - a.y;
       const len = Math.hypot(dx, dy);
       if (len < 1e-6) continue;
+
+      const uA = (uMm[p] ?? 0) * uvScale;
+      const uB = (uMm[p + 1] ?? uMm[p] ?? 0) * uvScale;
+      if ((uMm[p + 1] ?? 0) > maxWallUMm) maxWallUMm = uMm[p + 1] ?? 0;
 
       const nx0 = (normalSign * dy) / len;
       const ny0 = (-normalSign * dx) / len;
@@ -1776,72 +2586,65 @@ export function revolveProfile(
       const aOnAxis = distA < 1e-4;
       const bOnAxis = distB < 1e-4;
       if (aOnAxis && bOnAxis) {
-        // Segment lies directly on the revolution axis -> zero surface area
         continue;
       }
 
-      const ringCount = isFullCircle ? radialSteps : radialSteps + 1;
+      const ringCount = radialSteps + 1;
       const ringA: number[] = [];
       const ringB: number[] = [];
 
-      let poleA: number | null = null;
-      let poleB: number | null = null;
-      if (aOnAxis) {
-        poleA = mesh.addVertex(v3(a.x, a.y, 0), baseNormal);
-      }
-      if (bOnAxis) {
-        poleB = mesh.addVertex(v3(b.x, b.y, 0), baseNormal);
-      }
+      const basePosA = v3(a.x, a.y, 0);
+      const basePosB = v3(b.x, b.y, 0);
 
       for (let r = 0; r < ringCount; r++) {
-        const phi = signAngle * ((r / radialSteps) * totalRad);
+        const theta = (r / radialSteps) * totalRad;
+        const seamExactZero = isFullCircle && r === radialSteps;
+        const phi = signAngle * (seamExactZero ? 0 : theta);
         const rotN = rotateVectorAroundAxis(baseNormal, axisDir, phi);
 
-        if (poleA !== null) {
-          ringA.push(poleA);
-        } else {
-          const pA = rotatePointAroundAxis(
-            v3(a.x, a.y, 0),
-            axisOrigin,
-            axisDir,
-            phi
-          );
-          ringA.push(mesh.addVertex(pA, rotN));
+        if (!aOnAxis) {
+          const pA = rotatePointAroundAxis(basePosA, axisOrigin, axisDir, phi);
+          ringA.push(mesh.addVertex(pA, rotN, { u: uA, v: distA * theta * uvScale }));
         }
-
-        if (poleB !== null) {
-          ringB.push(poleB);
-        } else {
-          const pB = rotatePointAroundAxis(
-            v3(b.x, b.y, 0),
-            axisOrigin,
-            axisDir,
-            phi
-          );
-          ringB.push(mesh.addVertex(pB, rotN));
+        if (!bOnAxis) {
+          const pB = rotatePointAroundAxis(basePosB, axisOrigin, axisDir, phi);
+          ringB.push(mesh.addVertex(pB, rotN, { u: uB, v: distB * theta * uvScale }));
         }
       }
 
       for (let r = 0; r < radialSteps; r++) {
-        const nextR = isFullCircle ? (r + 1) % radialSteps : r + 1;
-        const a0 = ringA[r];
-        const b0 = ringB[r];
-        const b1 = ringB[nextR];
-        const a1 = ringA[nextR];
+        const thetaMid = ((r + 0.5) / radialSteps) * totalRad;
+        const nextR = r + 1;
 
         if (aOnAxis) {
+          const poleA = mesh.addVertex(basePosA, baseNormal, {
+            u: uA,
+            v: distB * thetaMid * uvScale,
+          });
+          const b0 = ringB[r];
+          const b1 = ringB[nextR];
           if (normalSign >= 0) {
-            mesh.addTriangle(a0, b0, b1, seg.elementId, seg.elementName);
+            mesh.addTriangle(poleA, b0, b1, seg.elementId, seg.elementName);
           } else {
-            mesh.addTriangle(a0, b1, b0, seg.elementId, seg.elementName);
+            mesh.addTriangle(poleA, b1, b0, seg.elementId, seg.elementName);
           }
         } else if (bOnAxis) {
+          const poleB = mesh.addVertex(basePosB, baseNormal, {
+            u: uB,
+            v: distA * thetaMid * uvScale,
+          });
+          const a0 = ringA[r];
+          const a1 = ringA[nextR];
           if (normalSign >= 0) {
-            mesh.addTriangle(a0, b0, a1, seg.elementId, seg.elementName);
+            mesh.addTriangle(a0, poleB, a1, seg.elementId, seg.elementName);
           } else {
-            mesh.addTriangle(a0, a1, b0, seg.elementId, seg.elementName);
+            mesh.addTriangle(a0, a1, poleB, seg.elementId, seg.elementName);
           }
         } else {
+          const a0 = ringA[r];
+          const b0 = ringB[r];
+          const b1 = ringB[nextR];
+          const a1 = ringA[nextR];
           if (normalSign >= 0) {
             mesh.addQuad(a0, b0, b1, a1, seg.elementId, seg.elementName);
           } else {
@@ -1850,20 +2653,16 @@ export function revolveProfile(
         }
       }
 
-      // If angleDeg < 360, outline the cut cross-section contours at phi = 0 and phi = endPhi
       if (!isFullCircle) {
-        const startA = v3(a.x, a.y, 0);
-        const startB = v3(b.x, b.y, 0);
-        mesh.addEdge(startA, startB);
+        mesh.addEdge(basePosA, basePosB);
         const endPhi = signAngle * totalRad;
         mesh.addEdge(
-          rotatePointAroundAxis(startA, axisOrigin, axisDir, endPhi),
-          rotatePointAroundAxis(startB, axisOrigin, axisDir, endPhi)
+          rotatePointAroundAxis(basePosA, axisOrigin, axisDir, endPhi),
+          rotatePointAroundAxis(basePosB, axisOrigin, axisDir, endPhi)
         );
       }
     }
 
-    // Emit horizontal revolution rings ONLY at element boundaries & sharp profile corners (never curve sample rings or radial meridians)
     for (let p = 0; p < pts.length; p++) {
       if (!isCrease[p]) continue;
       const pt = pts[p];
@@ -1890,13 +2689,32 @@ export function revolveProfile(
       const endPhi = signAngle * totalRad;
       const endCapNorm = rotateVectorAroundAxis(v3(0, 0, -1), axisDir, endPhi);
 
+      let minCapX = Infinity;
+      let maxCapX = -Infinity;
+      let minCapY = Infinity;
+      for (const pt of tri.points) {
+        if (pt.x < minCapX) minCapX = pt.x;
+        if (pt.x > maxCapX) maxCapX = pt.x;
+        if (pt.y < minCapY) minCapY = pt.y;
+      }
+      const capSpanU = Math.max(0.01, (maxCapX - minCapX) * uvScale);
+      const startCapOffsetU = maxWallUMm * uvScale + 0.05;
+      const endCapOffsetU = startCapOffsetU + capSpanU + 0.05;
+
       const startIdx = tri.points.map((pt) =>
-        mesh.addVertex(v3(pt.x, pt.y, 0), startCapNorm)
+        mesh.addVertex(v3(pt.x, pt.y, 0), startCapNorm, {
+          u: startCapOffsetU + (maxCapX - pt.x) * uvScale,
+          v: (pt.y - minCapY) * uvScale,
+        })
       );
       const endIdx = tri.points.map((pt) =>
         mesh.addVertex(
           rotatePointAroundAxis(v3(pt.x, pt.y, 0), axisOrigin, axisDir, endPhi),
-          endCapNorm
+          endCapNorm,
+          {
+            u: endCapOffsetU + (pt.x - minCapX) * uvScale,
+            v: (pt.y - minCapY) * uvScale,
+          }
         )
       );
 
@@ -1927,7 +2745,7 @@ export function revolveProfile(
     lodLevel: lod.level,
     effectiveTargetSegmentPx: lod.targetSegmentPx,
     lodDowngraded: downgraded,
-    maxChordErrorMm: sampled.maxChordErrorMm,
+    maxChordErrorMm,
     hasApproxSplines: profile.hasApproxSplines,
     warnings,
   });
@@ -1971,6 +2789,7 @@ function resampleClosedPolygonUniform(
     out.push({
       x: a.x + (b.x - a.x) * t,
       y: a.y + (b.y - a.y) * t,
+      uMm: d,
       elementId: a.elementId,
       elementName: a.elementName,
       smoothWithNext: true,
@@ -2000,6 +2819,7 @@ export function loftProfiles(
   params: LoftParams
 ): TessellationResult {
   const pxPerMm = params.pxPerMm ?? 4;
+  const uvScale = getUvScalePerMm(params);
   const closed = Boolean(params.closed);
   const smooth = Boolean(params.smooth);
   const axis = params.axis ?? 'z';
@@ -2010,7 +2830,8 @@ export function loftProfiles(
   const baseProfile = validProfiles[0] ?? fallbackProfile;
 
   const { lod, downgraded } = buildAdaptiveLodWithBudget(params, (candidate) => {
-    const stations = Math.max(2, validProfiles.length) * (smooth ? candidate.loftStepsPerSpan : 1);
+    const stations =
+      Math.max(2, validProfiles.length) * (smooth ? candidate.loftStepsPerSpan : 1);
     const ringPts = validProfiles.reduce(
       (acc, pr) =>
         Math.max(acc, buildSampledProfile(pr, pxPerMm, candidate, true).vertices.length),
@@ -2020,17 +2841,25 @@ export function loftProfiles(
   });
 
   if (!baseProfile || validProfiles.length === 0) {
-    return buildEmptyResult('loft', baseProfile, lod, [
-      'Для лофта необходим хотя бы один непустой профиль.',
-    ]);
+    return buildEmptyResult(
+      'loft',
+      baseProfile,
+      lod,
+      ['Для лофта необходим хотя бы один непустой профиль.'],
+      params
+    );
   }
 
   const warnings: string[] = [];
   for (const p of validProfiles) {
     if (!p.validation.isValid) {
-      return buildEmptyResult('loft', p, lod, [
-        ...p.validation.errors.map((e) => e.message),
-      ]);
+      return buildEmptyResult(
+        'loft',
+        p,
+        lod,
+        [...p.validation.errors.map((e) => e.message)],
+        params
+      );
     }
     for (const w of p.validation.warnings) {
       if (!warnings.includes(w.message)) warnings.push(w.message);
@@ -2094,24 +2923,40 @@ export function loftProfiles(
     }
   }
 
-  const mesh = new MeshAccumulator();
+  const mesh = new MeshAccumulator('loft', params.exportParams);
   const baseMetaRing = stationRings[0];
   const ringCount = interpolatedRings.length;
   const spanLoopCount = closed && ringCount >= 3 ? ringCount : ringCount - 1;
 
-  // Check outward orientation from first ring
+  // Cumulative axial distance per station & perimeter U per ring segment
+  const stationAxialMm: number[] = [0];
+  for (let s = 0; s < spanLoopCount; s++) {
+    const rA = interpolatedRings[s];
+    const rB = interpolatedRings[(s + 1) % ringCount];
+    let avgDist = 0;
+    for (let i = 0; i < rA.length; i++) {
+      avgDist += v3Len(v3Sub(rB[i], rA[i]));
+    }
+    stationAxialMm.push(
+      stationAxialMm[s] + avgDist / Math.max(1, rA.length)
+    );
+  }
+
   const area2D = signedArea2D(
     baseMetaRing.map((v) => ({ x: v.x, y: v.y }))
   );
   const normalSign = (area2D >= 0 ? 1 : -1) * (axis === 'y' ? -1 : 1);
 
-  // Detect sharp corners in base ring so smooth curve-approximation rails aren't outlined
   const baseRing3D = interpolatedRings[0];
   const isSharpLoftCorner = new Array<boolean>(targetRingCount).fill(false);
+  const ringPerimMm: number[] = [0];
   if (baseRing3D && targetRingCount >= 3) {
     for (let i = 0; i < targetRingCount; i++) {
-      const prevI = (i - 1 + targetRingCount) % targetRingCount;
       const nextI = (i + 1) % targetRingCount;
+      ringPerimMm.push(
+        ringPerimMm[i] + v3Len(v3Sub(baseRing3D[nextI], baseRing3D[i]))
+      );
+      const prevI = (i - 1 + targetRingCount) % targetRingCount;
       const tPrev = v3Norm(v3Sub(baseRing3D[i], baseRing3D[prevI]), v3(0, 0, 0));
       const tNext = v3Norm(v3Sub(baseRing3D[nextI], baseRing3D[i]), v3(0, 0, 0));
       if (v3Dot(tPrev, tNext) < 0.978) {
@@ -2119,12 +2964,16 @@ export function loftProfiles(
       }
     }
   }
+  const maxPerimUv = (ringPerimMm[ringPerimMm.length - 1] ?? 0) * uvScale;
 
   for (let s = 0; s < spanLoopCount; s++) {
     const rA = interpolatedRings[s];
     const rB = interpolatedRings[(s + 1) % ringCount];
     const emitStationRing =
       (!closed && s === 0) || (!smooth && s > 0 && s < ringCount - 1);
+    const v0 = (stationAxialMm[s] ?? 0) * uvScale;
+    const v1 = (stationAxialMm[s + 1] ?? stationAxialMm[s] ?? 0) * uvScale;
+
     for (let i = 0; i < targetRingCount; i++) {
       const nextI = (i + 1) % targetRingCount;
       const p00 = rA[i];
@@ -2138,10 +2987,13 @@ export function loftProfiles(
       if (normalSign < 0) faceNormal = v3Scale(faceNormal, -1);
       if (v3Len(faceNormal) < 1e-8) faceNormal = v3(0, 0, 1);
 
-      const v00 = mesh.addVertex(p00, faceNormal);
-      const v10 = mesh.addVertex(p10, faceNormal);
-      const v11 = mesh.addVertex(p11, faceNormal);
-      const v01 = mesh.addVertex(p01, faceNormal);
+      const u0 = (ringPerimMm[i] ?? 0) * uvScale;
+      const u1 = (ringPerimMm[i + 1] ?? u0) * uvScale;
+
+      const v00 = mesh.addVertex(p00, faceNormal, { u: u0, v: v0 });
+      const v10 = mesh.addVertex(p10, faceNormal, { u: u1, v: v0 });
+      const v11 = mesh.addVertex(p11, faceNormal, { u: u1, v: v1 });
+      const v01 = mesh.addVertex(p01, faceNormal, { u: u0, v: v1 });
 
       const metaPt = baseMetaRing[i];
       if (normalSign >= 0) {
@@ -2168,25 +3020,43 @@ export function loftProfiles(
 
   // Start & end caps when not closed loop
   if (!closed && interpolatedRings.length >= 2) {
+    let capCursorU = maxPerimUv + 0.05;
     const addCap = (ring3D: Vec3[], flipNormal: boolean) => {
       const poly2D = ring3D.map((p) =>
         axis === 'y' ? { x: p.x, y: p.z } : { x: p.x, y: p.y }
       );
       const tri = triangulatePolygon2D(poly2D);
       if (tri.triangles.length < 3) return;
-      const coordVal =
-        axis === 'y' ? ring3D[0].y : ring3D[0].z;
+      const coordVal = axis === 'y' ? ring3D[0].y : ring3D[0].z;
       const norm =
         axis === 'y'
           ? v3(0, flipNormal ? -1 : 1, 0)
           : v3(0, 0, flipNormal ? -1 : 1);
+
+      let minCapX = Infinity;
+      let maxCapX = -Infinity;
+      let minCapY = Infinity;
+      for (const pt of tri.points) {
+        if (pt.x < minCapX) minCapX = pt.x;
+        if (pt.x > maxCapX) maxCapX = pt.x;
+        if (pt.y < minCapY) minCapY = pt.y;
+      }
+      const spanCapU = Math.max(0.01, (maxCapX - minCapX) * uvScale);
+      const offsetU = capCursorU;
+      capCursorU += spanCapU + 0.05;
+
       const idxMap = tri.points.map((pt) =>
         mesh.addVertex(
           axis === 'y' ? v3(pt.x, coordVal, pt.y) : v3(pt.x, pt.y, coordVal),
-          norm
+          norm,
+          {
+            u:
+              offsetU +
+              (flipNormal ? maxCapX - pt.x : pt.x - minCapX) * uvScale,
+            v: (pt.y - minCapY) * uvScale,
+          }
         )
       );
-      // Note: for axis='y', (x, z) CCW around +Y points downward (-Y), so invert flip
       const invertWind = axis === 'y' ? !flipNormal : flipNormal;
       for (let i = 0; i < tri.triangles.length; i += 3) {
         const i0 = tri.triangles[i];
@@ -2299,6 +3169,7 @@ export function mergeTessellationResults(
     lodDowngraded: boolean;
     hasApproxSplines: boolean;
     warnings: string[];
+    exportParams?: ExportTessellationParams;
   }
 ): TessellationResult {
   let totalVertices = 0;
@@ -2330,14 +3201,40 @@ export function mergeTessellationResults(
 
   const positions = new Float32Array(totalVertices * 3);
   const normals = new Float32Array(totalVertices * 3);
+  const uvs = new Float32Array(totalVertices * 2);
   const rangeBuckets = new Map<string, { elementName: string; indices: number[] }>();
   const ungrouped: number[] = [];
+
+  // Map merged vertex-shifted triangle triple key -> semantic metadata from source part
+  const triSemanticLookup = new Map<
+    string,
+    { semanticType: SemanticElementType; materialZone: MaterialZone; elementId: string }
+  >();
 
   let vertexOffset = 0;
   for (const part of parts) {
     positions.set(part.positions, vertexOffset * 3);
     normals.set(part.normals, vertexOffset * 3);
+    if (part.uvs && part.uvs.length >= Math.floor(part.positions.length / 3) * 2) {
+      uvs.set(part.uvs, vertexOffset * 2);
+    }
 
+    // Build index position -> semantic range lookup within this part
+    const triSemByIndex = new Map<
+      number,
+      { semanticType: SemanticElementType; materialZone: MaterialZone }
+    >();
+    for (const sr of part.meta.semanticRanges ?? []) {
+      const sEnd = Math.min(part.indices.length, sr.startIndex + sr.count);
+      for (let i = sr.startIndex; i < sEnd; i += 3) {
+        triSemByIndex.set(i, {
+          semanticType: sr.semanticType,
+          materialZone: sr.materialZone,
+        });
+      }
+    }
+
+    const triElByIndex = new Map<number, { elementId: string; elementName: string }>();
     const covered = new Uint8Array(part.indices.length);
     for (const r of part.meta.elementRanges) {
       let bucket = rangeBuckets.get(r.elementId);
@@ -2349,6 +3246,9 @@ export function mergeTessellationResults(
       for (let i = r.startIndex; i < end; i++) {
         bucket.indices.push(part.indices[i] + vertexOffset);
         covered[i] = 1;
+        if (i % 3 === 0) {
+          triElByIndex.set(i, { elementId: r.elementId, elementName: r.elementName });
+        }
       }
     }
     for (let i = 0; i < part.indices.length; i++) {
@@ -2356,6 +3256,27 @@ export function mergeTessellationResults(
         ungrouped.push(part.indices[i] + vertexOffset);
       }
     }
+
+    for (let i = 0; i + 2 < part.indices.length; i += 3) {
+      const a = part.indices[i] + vertexOffset;
+      const b = part.indices[i + 1] + vertexOffset;
+      const c = part.indices[i + 2] + vertexOffset;
+      const elInfo = triElByIndex.get(i);
+      const eid = elInfo?.elementId ?? '__ungrouped__';
+      const ename = elInfo?.elementName ?? eid;
+      const explicitSem = triSemByIndex.get(i);
+      const semanticType =
+        explicitSem?.semanticType ??
+        inferSemanticTypeFromElement(eid, ename, metaOverride.operator);
+      const materialZone =
+        explicitSem?.materialZone ?? inferMaterialZoneFromElement(semanticType, ename);
+      triSemanticLookup.set(`${a},${b},${c}`, {
+        semanticType,
+        materialZone,
+        elementId: eid,
+      });
+    }
+
     vertexOffset += Math.floor(part.positions.length / 3);
   }
 
@@ -2379,6 +3300,36 @@ export function mergeTessellationResults(
     finalIndices[cursor++] = ungrouped[i];
   }
 
+  const trimmedIndices = finalIndices.subarray(0, cursor);
+  const semanticRanges: SemanticTriangleRange[] = [];
+  for (let i = 0; i + 2 < trimmedIndices.length; i += 3) {
+    const info = triSemanticLookup.get(
+      `${trimmedIndices[i]},${trimmedIndices[i + 1]},${trimmedIndices[i + 2]}`
+    );
+    const semanticType = info?.semanticType ?? 'profile_moldings';
+    const materialZone = info?.materialZone ?? 'stone';
+    const eid = info?.elementId ?? '__ungrouped__';
+    const prev = semanticRanges[semanticRanges.length - 1];
+    if (
+      prev &&
+      prev.semanticType === semanticType &&
+      prev.materialZone === materialZone &&
+      prev.startIndex + prev.count === i
+    ) {
+      prev.count += 3;
+      if (!prev.elementIds.includes(eid)) prev.elementIds.push(eid);
+    } else {
+      semanticRanges.push({
+        semanticType,
+        materialZone,
+        tags: buildSemanticTags(semanticType, materialZone, metaOverride.operator),
+        startIndex: i,
+        count: 3,
+        elementIds: [eid],
+      });
+    }
+  }
+
   let totalEdgeFloats = 0;
   for (const part of parts) {
     totalEdgeFloats += part.edgePositions?.length ?? 0;
@@ -2392,11 +3343,35 @@ export function mergeTessellationResults(
     }
   }
 
+  const exportParams = metaOverride.exportParams;
+  const includeUV = exportParams ? exportParams.includeUV !== false : true;
+  const includeTangents = exportParams
+    ? exportParams.includeTangents !== false
+    : parts.some((p) => Boolean(p.tangents));
+  const includeAO = Boolean(
+    exportParams?.includeAO ?? parts.some((p) => Boolean(p.uv1s))
+  );
+
+  const uv1s = includeAO
+    ? buildNonOverlappingUv1Atlas(
+        positions,
+        uvs,
+        trimmedIndices,
+        semanticRanges.length > 0 ? semanticRanges : elementRanges
+      )
+    : undefined;
+  const tangents = includeTangents
+    ? computeGeometryTangents(positions, normals, uvs, trimmedIndices)
+    : undefined;
+
   const hasBounds = Number.isFinite(min.x);
   return {
     positions,
     normals,
-    indices: finalIndices.subarray(0, cursor),
+    ...(includeUV ? { uvs } : {}),
+    ...(uv1s ? { uv1s } : {}),
+    ...(tangents ? { tangents } : {}),
+    indices: trimmedIndices,
     edgePositions,
     meta: {
       operator: metaOverride.operator,
@@ -2408,6 +3383,16 @@ export function mergeTessellationResults(
       maxChordErrorMm,
       hasApproxSplines: metaOverride.hasApproxSplines,
       elementRanges,
+      semanticRanges,
+      uvStrategy: 'arc-length-parametric',
+      texelDensityPxPerMeter: getTexelDensityPxPerMeter({ exportParams }),
+      uvReferenceTextureSizePx: UV_REFERENCE_TEXTURE_SIZE_PX,
+      ...(exportParams
+        ? {
+            exportQuality: exportParams.exportQuality,
+            deterministic: exportParams.deterministic,
+          }
+        : {}),
       boundingBox: hasBounds
         ? { min, max }
         : { min: v3(0, 0, 0), max: v3(0, 0, 0) },
@@ -2432,22 +3417,27 @@ export function hybridRevolveSweepProfile(
     horizontal: params.sweep.path.horizontal ?? true,
   };
 
+  const pathPtsLength = (candidate: LodConfig) =>
+    buildSweepPathPoints(horizontalSweepPath, candidate, params.exportParams).length;
+
   const { lod, downgraded } = buildAdaptiveLodWithBudget(params, (candidate) => {
     const s = buildSampledProfile(profile, pxPerMm, candidate, true);
     const radSteps = Math.max(
       8,
       Math.round((candidate.revolveSegments * (params.revolve.angleDeg || 360)) / 360)
     );
-    const pathPts = buildSweepPathPoints(horizontalSweepPath, candidate);
-    return s.vertices.length * Math.max(radSteps, pathPts.length) * 2;
+    return s.vertices.length * Math.max(radSteps, pathPtsLength(candidate)) * 2;
   });
 
   const warnings = profile.validation.warnings.map((w) => w.message);
   if (!profile.validation.isValid) {
-    return buildEmptyResult('hybrid', profile, lod, [
-      ...profile.validation.errors.map((e) => e.message),
-      ...warnings,
-    ]);
+    return buildEmptyResult(
+      'hybrid',
+      profile,
+      lod,
+      [...profile.validation.errors.map((e) => e.message), ...warnings],
+      params
+    );
   }
 
   // Partition profile segments into contiguous mode blocks
@@ -2476,6 +3466,7 @@ export function hybridRevolveSweepProfile(
     mobileMode: params.mobileMode,
     economyMode: params.economyMode,
     targetSegmentPxOverride: lod.targetSegmentPx,
+    exportParams: params.exportParams,
   };
 
   for (const block of blocks) {
@@ -2540,10 +3531,16 @@ export function hybridRevolveSweepProfile(
   }
 
   if (generatedParts.length === 0) {
-    return buildEmptyResult('hybrid', profile, lod, [
-      'Ни один блок профиля не имеет ненулевой высоты для 3D-построения.',
-      ...warnings,
-    ]);
+    return buildEmptyResult(
+      'hybrid',
+      profile,
+      lod,
+      [
+        'Ни один блок профиля не имеет ненулевой высоты для 3D-построения.',
+        ...warnings,
+      ],
+      params
+    );
   }
 
   return mergeTessellationResults(generatedParts, {
@@ -2553,6 +3550,7 @@ export function hybridRevolveSweepProfile(
     lodDowngraded: downgraded,
     hasApproxSplines: profile.hasApproxSplines,
     warnings,
+    exportParams: params.exportParams,
   });
 }
 
@@ -2565,6 +3563,7 @@ export function squareProfile(
   params: SquareParams = {}
 ): TessellationResult {
   const pxPerMm = params.pxPerMm ?? 4;
+  const uvScale = getUvScalePerMm(params);
   const closed = params.closed ?? true;
   const axisX = params.axisOrigin?.x ?? 0;
 
@@ -2575,19 +3574,28 @@ export function squareProfile(
 
   const warnings = profile.validation.warnings.map((w) => w.message);
   if (!profile.validation.isValid) {
-    return buildEmptyResult('square', profile, lod, [
-      ...profile.validation.errors.map((e) => e.message),
-      ...warnings,
-    ]);
+    return buildEmptyResult(
+      'square',
+      profile,
+      lod,
+      [...profile.validation.errors.map((e) => e.message), ...warnings],
+      params
+    );
   }
 
   const sampled = buildSampledProfile(profile, pxPerMm, lod, closed);
-  const mesh = new MeshAccumulator();
+  const mesh = new MeshAccumulator('square', params.exportParams);
   const yOffset = profile.bounds.minY;
 
   const isClosedPoly = (profile.closed || closed) && sampled.closedLoop.length >= 3;
   const loopArea = isClosedPoly ? signedArea2D(sampled.closedLoop) : -1;
   const normalSign = loopArea >= 0 ? 1 : -1;
+  const maxHalfSideMm = Math.max(
+    1,
+    Math.abs(profile.bounds.maxX - axisX),
+    Math.abs(profile.bounds.minX - axisX)
+  );
+  const sideSpanUv = (maxHalfSideMm * 2 + 10) * uvScale;
 
   // Four sides around +Y matching negative 90-deg steps: +X, +Z, -X, -Z
   const squareCornersAt = (
@@ -2597,13 +3605,13 @@ export function squareProfile(
   ): [Vec3, Vec3] => {
     const r = x - axisX;
     switch (sideIdx) {
-      case 0: // +X face: Z goes -r -> +r
+      case 0:
         return [v3(axisX + r, y, -r), v3(axisX + r, y, r)];
-      case 1: // +Z face: X goes +r -> -r
+      case 1:
         return [v3(axisX + r, y, r), v3(axisX - r, y, r)];
-      case 2: // -X face: Z goes +r -> -r
+      case 2:
         return [v3(axisX - r, y, r), v3(axisX - r, y, -r)];
-      case 3: // -Z face: X goes -r -> +r
+      case 3:
         return [v3(axisX - r, y, -r), v3(axisX + r, y, -r)];
     }
   };
@@ -2668,7 +3676,7 @@ export function squareProfile(
   );
 
   for (const entry of creaseTable) {
-    const { seg, pts, isCrease } = entry;
+    const { seg, pts, uMm, isCrease } = entry;
 
     for (let p = 0; p < pts.length - 1; p++) {
       const a = pts[p];
@@ -2678,6 +3686,8 @@ export function squareProfile(
       const len = Math.hypot(dx, dy);
       if (len < 1e-6) continue;
 
+      const uA = (uMm[p] ?? 0) * uvScale;
+      const uB = (uMm[p + 1] ?? uMm[p] ?? 0) * uvScale;
       const nx0 = (normalSign * dy) / len;
       const ny0 = (-normalSign * dx) / len;
 
@@ -2691,11 +3701,19 @@ export function squareProfile(
         const n = sideNormal(nx0, ny0, sideIdx);
         const [pA0, pA1] = squareCornersAt(a.x, a.y, sideIdx);
         const [pB0, pB1] = squareCornersAt(b.x, b.y, sideIdx);
+        const vBase = sideIdx * sideSpanUv;
+        const vA0Coord = vBase + (maxHalfSideMm - rA) * uvScale;
+        const vA1Coord = vBase + (maxHalfSideMm + rA) * uvScale;
+        const vB0Coord = vBase + (maxHalfSideMm - rB) * uvScale;
+        const vB1Coord = vBase + (maxHalfSideMm + rB) * uvScale;
 
         if (aOnAxis) {
-          const poleA = mesh.addVertex(v3(axisX, a.y, 0), n);
-          const vB0 = mesh.addVertex(pB0, n);
-          const vB1 = mesh.addVertex(pB1, n);
+          const poleA = mesh.addVertex(v3(axisX, a.y, 0), n, {
+            u: uA,
+            v: vBase + maxHalfSideMm * uvScale,
+          });
+          const vB0 = mesh.addVertex(pB0, n, { u: uB, v: vB0Coord });
+          const vB1 = mesh.addVertex(pB1, n, { u: uB, v: vB1Coord });
           if (normalSign >= 0) {
             mesh.addTriangle(poleA, vB0, vB1, seg.elementId, seg.elementName);
           } else {
@@ -2703,9 +3721,12 @@ export function squareProfile(
           }
           mesh.addEdge(v3(axisX, a.y, 0), pB0);
         } else if (bOnAxis) {
-          const poleB = mesh.addVertex(v3(axisX, b.y, 0), n);
-          const vA0 = mesh.addVertex(pA0, n);
-          const vA1 = mesh.addVertex(pA1, n);
+          const poleB = mesh.addVertex(v3(axisX, b.y, 0), n, {
+            u: uB,
+            v: vBase + maxHalfSideMm * uvScale,
+          });
+          const vA0 = mesh.addVertex(pA0, n, { u: uA, v: vA0Coord });
+          const vA1 = mesh.addVertex(pA1, n, { u: uA, v: vA1Coord });
           if (normalSign >= 0) {
             mesh.addTriangle(vA0, poleB, vA1, seg.elementId, seg.elementName);
           } else {
@@ -2713,22 +3734,20 @@ export function squareProfile(
           }
           mesh.addEdge(pA0, v3(axisX, b.y, 0));
         } else {
-          const vA0 = mesh.addVertex(pA0, n);
-          const vA1 = mesh.addVertex(pA1, n);
-          const vB1 = mesh.addVertex(pB1, n);
-          const vB0 = mesh.addVertex(pB0, n);
+          const vA0 = mesh.addVertex(pA0, n, { u: uA, v: vA0Coord });
+          const vA1 = mesh.addVertex(pA1, n, { u: uA, v: vA1Coord });
+          const vB1 = mesh.addVertex(pB1, n, { u: uB, v: vB1Coord });
+          const vB0 = mesh.addVertex(pB0, n, { u: uB, v: vB0Coord });
           if (normalSign >= 0) {
             mesh.addQuad(vA0, vB0, vB1, vA1, seg.elementId, seg.elementName);
           } else {
             mesh.addQuad(vA0, vA1, vB1, vB0, seg.elementId, seg.elementName);
           }
-          // The 4 diagonal miter ridges are real 90-deg square corners
           mesh.addEdge(pA0, pB0);
         }
       }
     }
 
-    // Horizontal square boundary rings only at element boundaries & sharp profile corners (never curve sample rings)
     for (let p = 0; p < pts.length; p++) {
       if (!isCrease[p]) continue;
       const pt = pts[p];
@@ -2974,6 +3993,7 @@ export function sweepMitreProfile(
   options: SweepMitreOptions = {}
 ): TessellationResult {
   const pxPerMm = options.pxPerMm ?? 4;
+  const uvScale = getUvScalePerMm(options);
   const orient = options.orient ?? 'tangent';
 
   // Deduplicate closing endpoint if rawPath repeats path[0] at the end
@@ -3003,10 +4023,13 @@ export function sweepMitreProfile(
 
   const warnings = profile.validation.warnings.map((w) => w.message);
   if (!profile.validation.isValid || path.length < 2) {
-    return buildEmptyResult('pediment', profile, lod, [
-      ...profile.validation.errors.map((e) => e.message),
-      ...warnings,
-    ]);
+    return buildEmptyResult(
+      'pediment',
+      profile,
+      lod,
+      [...profile.validation.errors.map((e) => e.message), ...warnings],
+      options
+    );
   }
 
   const sampled = buildSampledProfile(profile, pxPerMm, lod, false);
@@ -3052,7 +4075,7 @@ export function sweepMitreProfile(
         planarXY: isPlanarXY,
       });
 
-  const mesh = new MeshAccumulator();
+  const mesh = new MeshAccumulator('pediment', options.exportParams);
   const loopArea = isClosed ? signedArea2D(sampled.closedLoop) : -1;
   const normalSign = loopArea >= 0 ? 1 : -1;
 
@@ -3078,9 +4101,22 @@ export function sweepMitreProfile(
     });
 
   const segSpanCount = closedPath ? frames.length : frames.length - 1;
+  const profHeightPad =
+    Math.max(10, profile.bounds.heightMm + profile.bounds.widthMm) * uvScale;
+  const spanVStart: number[] = [];
+  let cursorV = options.uvVOffset ?? 0;
+  for (let f = 0; f < segSpanCount; f++) {
+    const f0 = frames[f];
+    const f1 = frames[(f + 1) % frames.length];
+    const spanLenMm = v3Len(v3Sub(f1.origin, f0.origin));
+    spanVStart.push(cursorV);
+    cursorV += spanLenMm * uvScale + profHeightPad * 2 + 0.05;
+  }
+
+  let maxWallUMm = 0;
 
   for (const entry of creaseTable) {
-    const { seg, pts, isCrease } = entry;
+    const { seg, pts, uMm, isCrease } = entry;
     for (let p = 0; p < pts.length - 1; p++) {
       const a = pts[p];
       const b = pts[p + 1];
@@ -3088,6 +4124,10 @@ export function sweepMitreProfile(
       const dy = b.y - a.y;
       const len = Math.hypot(dx, dy);
       if (len < 1e-6) continue;
+
+      const uA = (uMm[p] ?? 0) * uvScale;
+      const uB = (uMm[p + 1] ?? uMm[p] ?? 0) * uvScale;
+      if ((uMm[p + 1] ?? 0) > maxWallUMm) maxWallUMm = uMm[p + 1] ?? 0;
 
       const nx = (normalSign * dy) / len;
       const ny = (-normalSign * dx) / len;
@@ -3101,33 +4141,53 @@ export function sweepMitreProfile(
         const segNorm = mapUnitNormal(segR, segU, nx, ny);
         const handedness = v3Dot(v3Cross(segR, segU), segT);
         const flipWinding = handedness < 0;
+        const explicitSem = options.frameSemantics?.[f];
 
         const p00 = mapPoint(f0, a.x, a.y);
         const p10 = mapPoint(f0, b.x, b.y);
         const p11 = mapPoint(f1, b.x, b.y);
         const p01 = mapPoint(f1, a.x, a.y);
 
-        const v00 = mesh.addVertex(p00, segNorm);
-        const v10 = mesh.addVertex(p10, segNorm);
-        const v11 = mesh.addVertex(p11, segNorm);
-        const v01 = mesh.addVertex(p01, segNorm);
+        const spanBaseV = (spanVStart[f] ?? 0) + profHeightPad;
+        const v00Coord = spanBaseV + v3Dot(v3Sub(p00, f0.origin), segT) * uvScale;
+        const v10Coord = spanBaseV + v3Dot(v3Sub(p10, f0.origin), segT) * uvScale;
+        const v11Coord = spanBaseV + v3Dot(v3Sub(p11, f0.origin), segT) * uvScale;
+        const v01Coord = spanBaseV + v3Dot(v3Sub(p01, f0.origin), segT) * uvScale;
+
+        const v00 = mesh.addVertex(p00, segNorm, { u: uA, v: v00Coord });
+        const v10 = mesh.addVertex(p10, segNorm, { u: uB, v: v10Coord });
+        const v11 = mesh.addVertex(p11, segNorm, { u: uB, v: v11Coord });
+        const v01 = mesh.addVertex(p01, segNorm, { u: uA, v: v01Coord });
 
         const forwardQuad = normalSign >= 0 ? !flipWinding : flipWinding;
         if (forwardQuad) {
-          mesh.addQuad(v00, v10, v11, v01, seg.elementId, seg.elementName);
+          mesh.addQuad(v00, v10, v11, v01, seg.elementId, seg.elementName, explicitSem);
         } else {
-          mesh.addQuad(v00, v01, v11, v10, seg.elementId, seg.elementName);
+          mesh.addQuad(v00, v01, v11, v10, seg.elementId, seg.elementName, explicitSem);
         }
 
         if (!isClosed) {
-          const b00 = mesh.addVertex(p00, v3Scale(segNorm, -1));
-          const b10 = mesh.addVertex(p10, v3Scale(segNorm, -1));
-          const b11 = mesh.addVertex(p11, v3Scale(segNorm, -1));
-          const b01 = mesh.addVertex(p01, v3Scale(segNorm, -1));
+          const backVOff = cursorV + 0.05;
+          const b00 = mesh.addVertex(p00, v3Scale(segNorm, -1), {
+            u: uA,
+            v: backVOff + v00Coord,
+          });
+          const b10 = mesh.addVertex(p10, v3Scale(segNorm, -1), {
+            u: uB,
+            v: backVOff + v10Coord,
+          });
+          const b11 = mesh.addVertex(p11, v3Scale(segNorm, -1), {
+            u: uB,
+            v: backVOff + v11Coord,
+          });
+          const b01 = mesh.addVertex(p01, v3Scale(segNorm, -1), {
+            u: uA,
+            v: backVOff + v01Coord,
+          });
           if (forwardQuad) {
-            mesh.addQuad(b00, b01, b11, b10, seg.elementId, seg.elementName);
+            mesh.addQuad(b00, b01, b11, b10, seg.elementId, seg.elementName, explicitSem);
           } else {
-            mesh.addQuad(b00, b10, b11, b01, seg.elementId, seg.elementName);
+            mesh.addQuad(b00, b10, b11, b01, seg.elementId, seg.elementName, explicitSem);
           }
         }
       }
@@ -3180,11 +4240,30 @@ export function sweepMitreProfile(
       const endNorm =
         endHand >= 0 ? planeEndNorm : v3Scale(planeEndNorm, -1);
 
+      let minCapX = Infinity;
+      let maxCapX = -Infinity;
+      let minCapY = Infinity;
+      for (const pt of tri.points) {
+        if (pt.x < minCapX) minCapX = pt.x;
+        if (pt.x > maxCapX) maxCapX = pt.x;
+        if (pt.y < minCapY) minCapY = pt.y;
+      }
+      const capSpanU = Math.max(0.01, (maxCapX - minCapX) * uvScale);
+      const startCapU = maxWallUMm * uvScale + 0.05;
+      const endCapU = startCapU + capSpanU + 0.05;
+      const capSem = options.capSemantic;
+
       const startIdx = tri.points.map((pt) =>
-        mesh.addVertex(mapPoint(fStart, pt.x, pt.y), startNorm)
+        mesh.addVertex(mapPoint(fStart, pt.x, pt.y), startNorm, {
+          u: startCapU + (maxCapX - pt.x) * uvScale,
+          v: (pt.y - minCapY) * uvScale,
+        })
       );
       const endIdx = tri.points.map((pt) =>
-        mesh.addVertex(mapPoint(fEnd, pt.x, pt.y), endNorm)
+        mesh.addVertex(mapPoint(fEnd, pt.x, pt.y), endNorm, {
+          u: endCapU + (pt.x - minCapX) * uvScale,
+          v: (pt.y - minCapY) * uvScale,
+        })
       );
 
       for (let i = 0; i < tri.triangles.length; i += 3) {
@@ -3192,9 +4271,9 @@ export function sweepMitreProfile(
         const i1 = tri.triangles[i + 1];
         const i2 = tri.triangles[i + 2];
         if (endHand >= 0) {
-          mesh.addTriangle(endIdx[i0], endIdx[i1], endIdx[i2], '__cap__', 'Торцевая грань');
+          mesh.addTriangle(endIdx[i0], endIdx[i1], endIdx[i2], '__cap__', 'Торцевая грань', 1e-6, capSem);
         } else {
-          mesh.addTriangle(endIdx[i0], endIdx[i2], endIdx[i1], '__cap__', 'Торцевая грань');
+          mesh.addTriangle(endIdx[i0], endIdx[i2], endIdx[i1], '__cap__', 'Торцевая грань', 1e-6, capSem);
         }
         if (startHand >= 0) {
           mesh.addTriangle(
@@ -3202,7 +4281,9 @@ export function sweepMitreProfile(
             startIdx[i2],
             startIdx[i1],
             '__cap__',
-            'Торцевая грань'
+            'Торцевая грань',
+            1e-6,
+            capSem
           );
         } else {
           mesh.addTriangle(
@@ -3210,7 +4291,9 @@ export function sweepMitreProfile(
             startIdx[i1],
             startIdx[i2],
             '__cap__',
-            'Торцевая грань'
+            'Торцевая грань',
+            1e-6,
+            capSem
           );
         }
       }
@@ -3236,9 +4319,11 @@ function buildPedimentRoofWithWedges(
   returnDepth: number,
   lod: LodConfig,
   hasApproxSplines: boolean,
-  warnings: string[]
+  warnings: string[],
+  exportParams?: ExportTessellationParams
 ): TessellationResult {
-  const mesh = new MeshAccumulator();
+  const mesh = new MeshAccumulator('pediment', exportParams);
+  const uvScale = getUvScalePerMm({ exportParams });
   const halfWOuter = halfW + actualProfWidth;
   const tanA = Math.tan(alphaRad);
   const yApex = yEave + halfWOuter * tanA;
@@ -3258,49 +4343,164 @@ function buildPedimentRoofWithWedges(
   const id = '__pediment_roof__';
   const name = 'Скат крыши фронтона';
 
-  const emitTri = (p0: Vec3, p1: Vec3, p2: Vec3, n: Vec3) => {
+  const emitTri = (
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    n: Vec3,
+    uv0: UV2,
+    uv1: UV2,
+    uv2: UV2,
+    semantic: SemanticElementType = 'tympanum'
+  ) => {
     mesh.addTriangle(
-      mesh.addVertex(p0, n),
-      mesh.addVertex(p1, n),
-      mesh.addVertex(p2, n),
+      mesh.addVertex(p0, n, uv0),
+      mesh.addVertex(p1, n, uv1),
+      mesh.addVertex(p2, n, uv2),
       id,
-      name
+      name,
+      1e-6,
+      semantic
     );
   };
 
-  // Front face at z = 0 (+Z)
+  const frontUv = (p: Vec3, offsetU: number): UV2 => ({
+    u: offsetU + (p.x + halfWOuter) * uvScale,
+    v: (p.y - yEave) * uvScale,
+  });
+  const spanWUv = (halfWOuter * 2 + 20) * uvScale;
+
+  // Front tympanum face at z = 0 (+Z)
   const nFront = v3(0, 0, 1);
-  emitTri(flIn, frIn, frTop, nFront);
-  emitTri(flIn, frTop, flTop, nFront);
-  emitTri(flTop, frTop, fApex, nFront);
+  emitTri(flIn, frIn, frTop, nFront, frontUv(flIn, 0), frontUv(frIn, 0), frontUv(frTop, 0));
+  emitTri(flIn, frTop, flTop, nFront, frontUv(flIn, 0), frontUv(frTop, 0), frontUv(flTop, 0));
+  emitTri(flTop, frTop, fApex, nFront, frontUv(flTop, 0), frontUv(frTop, 0), frontUv(fApex, 0));
 
-  // Back face at z = -returnDepth (-Z)
+  // Back tympanum face at z = -returnDepth (-Z)
   const nBack = v3(0, 0, -1);
-  emitTri(brOut, blOut, bApex, nBack);
+  emitTri(
+    brOut,
+    blOut,
+    bApex,
+    nBack,
+    frontUv(brOut, spanWUv),
+    frontUv(blOut, spanWUv),
+    frontUv(bApex, spanWUv)
+  );
 
-  // Left roof slope 5-gon fanned from reflex vertex flTop (-sinA, +cosA, 0)
+  // Left roof slope
   const nLeftSlope = v3(-Math.sin(alphaRad), Math.cos(alphaRad), 0);
-  emitTri(flTop, fApex, bApex, nLeftSlope);
-  emitTri(flTop, bApex, blOut, nLeftSlope);
-  emitTri(flTop, blOut, flOut, nLeftSlope);
+  const cosA = Math.cos(alphaRad);
+  const sinA = Math.sin(alphaRad);
+  const slopeUv = (p: Vec3, slopeSign: number, offsetU: number): UV2 => ({
+    u: offsetU + (p.z + returnDepth) * uvScale,
+    v:
+      ((p.x * slopeSign * cosA + (p.y - yEave) * sinA) + halfWOuter) * uvScale,
+  });
+  const leftSlopeU = spanWUv * 2;
+  emitTri(
+    flTop,
+    fApex,
+    bApex,
+    nLeftSlope,
+    slopeUv(flTop, 1, leftSlopeU),
+    slopeUv(fApex, 1, leftSlopeU),
+    slopeUv(bApex, 1, leftSlopeU)
+  );
+  emitTri(
+    flTop,
+    bApex,
+    blOut,
+    nLeftSlope,
+    slopeUv(flTop, 1, leftSlopeU),
+    slopeUv(bApex, 1, leftSlopeU),
+    slopeUv(blOut, 1, leftSlopeU)
+  );
+  emitTri(
+    flTop,
+    blOut,
+    flOut,
+    nLeftSlope,
+    slopeUv(flTop, 1, leftSlopeU),
+    slopeUv(blOut, 1, leftSlopeU),
+    slopeUv(flOut, 1, leftSlopeU)
+  );
 
-  // Right roof slope 5-gon fanned from reflex vertex frTop (+sinA, +cosA, 0)
+  // Right roof slope
   const nRightSlope = v3(Math.sin(alphaRad), Math.cos(alphaRad), 0);
-  emitTri(frTop, bApex, fApex, nRightSlope);
-  emitTri(frTop, brOut, bApex, nRightSlope);
-  emitTri(frTop, frOut, brOut, nRightSlope);
+  const rightSlopeU = leftSlopeU + (returnDepth + actualProfWidth + 20) * uvScale;
+  emitTri(
+    frTop,
+    bApex,
+    fApex,
+    nRightSlope,
+    slopeUv(frTop, -1, rightSlopeU),
+    slopeUv(bApex, -1, rightSlopeU),
+    slopeUv(fApex, -1, rightSlopeU)
+  );
+  emitTri(
+    frTop,
+    brOut,
+    bApex,
+    nRightSlope,
+    slopeUv(frTop, -1, rightSlopeU),
+    slopeUv(brOut, -1, rightSlopeU),
+    slopeUv(bApex, -1, rightSlopeU)
+  );
+  emitTri(
+    frTop,
+    frOut,
+    brOut,
+    nRightSlope,
+    slopeUv(frTop, -1, rightSlopeU),
+    slopeUv(frOut, -1, rightSlopeU),
+    slopeUv(brOut, -1, rightSlopeU)
+  );
 
-  // Bottom horizontal soffit 6-gon at y = yEave (-Y)
+  // Bottom soffit at y = yEave (-Y)
   const nBottom = v3(0, -1, 0);
-  emitTri(flOut, blOut, flIn, nBottom);
-  emitTri(flIn, blOut, brOut, nBottom);
-  emitTri(flIn, brOut, frIn, nBottom);
-  emitTri(frIn, brOut, frOut, nBottom);
+  const soffitU = rightSlopeU + (returnDepth + actualProfWidth + 20) * uvScale;
+  const soffitUv = (p: Vec3): UV2 => ({
+    u: soffitU + (p.x + halfWOuter) * uvScale,
+    v: (p.z + returnDepth) * uvScale,
+  });
+  emitTri(flOut, blOut, flIn, nBottom, soffitUv(flOut), soffitUv(blOut), soffitUv(flIn));
+  emitTri(flIn, blOut, brOut, nBottom, soffitUv(flIn), soffitUv(blOut), soffitUv(brOut));
+  emitTri(flIn, brOut, frIn, nBottom, soffitUv(flIn), soffitUv(brOut), soffitUv(frIn));
+  emitTri(frIn, brOut, frOut, nBottom, soffitUv(frIn), soffitUv(brOut), soffitUv(frOut));
 
-  // Left & right 45-degree corner wedge caps
+  // Left & right 45-degree corner wedge miter caps
   const invSqrt2 = 1 / Math.SQRT2;
-  emitTri(flOut, flIn, flTop, v3(invSqrt2, 0, invSqrt2));
-  emitTri(frIn, frOut, frTop, v3(-invSqrt2, 0, invSqrt2));
+  const wedgeU = soffitU + spanWUv;
+  const wedgeUvL = (p: Vec3): UV2 => ({
+    u: wedgeU + (p.z - 0) * Math.SQRT2 * uvScale,
+    v: (p.y - yEave) * uvScale,
+  });
+  const wedgeU2 = wedgeU + (actualProfWidth * 2 + 20) * uvScale;
+  const wedgeUvR = (p: Vec3): UV2 => ({
+    u: wedgeU2 + (p.z - 0) * Math.SQRT2 * uvScale,
+    v: (p.y - yEave) * uvScale,
+  });
+  emitTri(
+    flOut,
+    flIn,
+    flTop,
+    v3(invSqrt2, 0, invSqrt2),
+    wedgeUvL(flOut),
+    wedgeUvL(flIn),
+    wedgeUvL(flTop),
+    'mitre_joint'
+  );
+  emitTri(
+    frIn,
+    frOut,
+    frTop,
+    v3(-invSqrt2, 0, invSqrt2),
+    wedgeUvR(frIn),
+    wedgeUvR(frOut),
+    wedgeUvR(frTop),
+    'mitre_joint'
+  );
 
   mesh.addEdge(fApex, bApex);
   mesh.addEdge(flOut, blOut);
@@ -3331,9 +4531,13 @@ interface RawMeshTri {
   a: Vec3;
   b: Vec3;
   c: Vec3;
+  uva: UV2;
+  uvb: UV2;
+  uvc: UV2;
   n: Vec3;
   elementId: string;
   elementName: string;
+  semanticType?: SemanticElementType;
 }
 
 function quantKey3D(p: Vec3): string {
@@ -3353,9 +4557,38 @@ function intersectEdgeAtY(p: Vec3, q: Vec3, targetY: number): Vec3 {
   };
 }
 
+function intersectVertexAtY(
+  p: Vec3,
+  uvP: UV2,
+  q: Vec3,
+  uvQ: UV2,
+  targetY: number
+): { pos: Vec3; uv: UV2 } {
+  const lowFirst = p.y <= q.y;
+  const low = lowFirst ? p : q;
+  const high = lowFirst ? q : p;
+  const uvLow = lowFirst ? uvP : uvQ;
+  const uvHigh = lowFirst ? uvQ : uvP;
+  const dy = high.y - low.y;
+  if (dy < 1e-9) return { pos: { x: low.x, y: targetY, z: low.z }, uv: uvLow };
+  const t = (targetY - low.y) / dy;
+  return {
+    pos: {
+      x: low.x + (high.x - low.x) * t,
+      y: targetY,
+      z: low.z + (high.z - low.z) * t,
+    },
+    uv: {
+      u: uvLow.u + (uvHigh.u - uvLow.u) * t,
+      v: uvLow.v + (uvHigh.v - uvLow.v) * t,
+    },
+  };
+}
+
 function clipClosedTrisAboveY(
   tris: RawMeshTri[],
-  clipY: number
+  clipY: number,
+  uvScale: number
 ): RawMeshTri[] {
   const snapY = (p: Vec3): Vec3 =>
     Math.abs(p.y - clipY) < 1e-3 ? { x: p.x, y: clipY, z: p.z } : p;
@@ -3381,50 +4614,69 @@ function clipClosedTrisAboveY(
     const b = snapY(t.b);
     const c = snapY(t.c);
 
-    const verts = [a, b, c];
-    const aboveFlags = verts.map((v) => v.y > clipY);
+    const verts: Array<{ pos: Vec3; uv: UV2 }> = [
+      { pos: a, uv: t.uva },
+      { pos: b, uv: t.uvb },
+      { pos: c, uv: t.uvc },
+    ];
     const aboveCount =
-      (aboveFlags[0] ? 1 : 0) +
-      (aboveFlags[1] ? 1 : 0) +
-      (aboveFlags[2] ? 1 : 0);
+      (a.y > clipY ? 1 : 0) + (b.y > clipY ? 1 : 0) + (c.y > clipY ? 1 : 0);
 
     if (aboveCount === 0) continue;
 
-    if (
-      a.y >= clipY &&
-      b.y >= clipY &&
-      c.y >= clipY
-    ) {
+    if (a.y >= clipY && b.y >= clipY && c.y >= clipY) {
       candidateTris.push({ ...t, a, b, c });
       continue;
     }
 
-    // Standard Sutherland-Hodgman polygon clip against half-space y >= clipY
-    const polyOut: Vec3[] = [];
+    const polyOut: Array<{ pos: Vec3; uv: UV2 }> = [];
     for (let i = 0; i < 3; i++) {
       const curr = verts[i];
       const next = verts[(i + 1) % 3];
-      const currIn = curr.y >= clipY;
-      const nextIn = next.y >= clipY;
+      const currIn = curr.pos.y >= clipY;
+      const nextIn = next.pos.y >= clipY;
       if (currIn && nextIn) {
         polyOut.push(next);
       } else if (currIn && !nextIn) {
-        polyOut.push(intersectEdgeAtY(curr, next, clipY));
+        polyOut.push(intersectVertexAtY(curr.pos, curr.uv, next.pos, next.uv, clipY));
       } else if (!currIn && nextIn) {
-        polyOut.push(intersectEdgeAtY(curr, next, clipY));
+        polyOut.push(intersectVertexAtY(curr.pos, curr.uv, next.pos, next.uv, clipY));
         polyOut.push(next);
       }
     }
 
     if (polyOut.length === 3) {
-      candidateTris.push({ ...t, a: polyOut[0], b: polyOut[1], c: polyOut[2] });
+      candidateTris.push({
+        ...t,
+        a: polyOut[0].pos,
+        b: polyOut[1].pos,
+        c: polyOut[2].pos,
+        uva: polyOut[0].uv,
+        uvb: polyOut[1].uv,
+        uvc: polyOut[2].uv,
+      });
     } else if (polyOut.length === 4) {
-      candidateTris.push({ ...t, a: polyOut[0], b: polyOut[1], c: polyOut[2] });
-      candidateTris.push({ ...t, a: polyOut[0], b: polyOut[2], c: polyOut[3] });
+      candidateTris.push({
+        ...t,
+        a: polyOut[0].pos,
+        b: polyOut[1].pos,
+        c: polyOut[2].pos,
+        uva: polyOut[0].uv,
+        uvb: polyOut[1].uv,
+        uvc: polyOut[2].uv,
+      });
+      candidateTris.push({
+        ...t,
+        a: polyOut[0].pos,
+        b: polyOut[2].pos,
+        c: polyOut[3].pos,
+        uva: polyOut[0].uv,
+        uvb: polyOut[2].uv,
+        uvc: polyOut[3].uv,
+      });
     }
   }
 
-  // Canonicalize vertices by 1e-3 mm key so kept triangles & bottom cap match 1-to-1
   const keyToVec = new Map<string, Vec3>();
   const canon = (p: Vec3): { key: string; vec: Vec3 } => {
     const key = quantKey3D(p);
@@ -3436,6 +4688,9 @@ function clipClosedTrisAboveY(
     return { key, vec };
   };
 
+  let maxKeptU = 0;
+  let minKeptX = Infinity;
+  let minKeptZ = Infinity;
   const keptTris: RawMeshTri[] = [];
   const directedEdges = new Map<string, { u: string; v: string; count: number }>();
 
@@ -3455,7 +4710,6 @@ function clipClosedTrisAboveY(
     const cc = canon(t.c);
     if (ca.key === cb.key || cb.key === cc.key || cc.key === ca.key) continue;
 
-    // Also skip true zero-area collinear slivers while keeping edge counts consistent
     const ux = cb.vec.x - ca.vec.x;
     const uy = cb.vec.y - ca.vec.y;
     const uz = cb.vec.z - ca.vec.z;
@@ -3467,6 +4721,12 @@ function clipClosedTrisAboveY(
       Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
     if (area < 1e-6) continue;
 
+    if (t.uva.u > maxKeptU) maxKeptU = t.uva.u;
+    if (t.uvb.u > maxKeptU) maxKeptU = t.uvb.u;
+    if (t.uvc.u > maxKeptU) maxKeptU = t.uvc.u;
+    minKeptX = Math.min(minKeptX, ca.vec.x, cb.vec.x, cc.vec.x);
+    minKeptZ = Math.min(minKeptZ, ca.vec.z, cb.vec.z, cc.vec.z);
+
     keptTris.push({ ...t, a: ca.vec, b: cb.vec, c: cc.vec });
     addDirected(ca.key, cb.key);
     addDirected(cb.key, cc.key);
@@ -3475,7 +4735,6 @@ function clipClosedTrisAboveY(
 
   if (keptTris.length === 0) return [];
 
-  // Collect unmatched boundary half-edges (u -> v) and reverse to (v -> u) for bottom cap
   const revAdj = new Map<string, string[]>();
   for (const entry of directedEdges.values()) {
     const opp = directedEdges.get(`${entry.v}->${entry.u}`);
@@ -3489,6 +4748,14 @@ function clipClosedTrisAboveY(
   }
 
   const nBottom = v3(0, -1, 0);
+  const capOffsetU = maxKeptU + 0.05;
+  const baseMinX = Number.isFinite(minKeptX) ? minKeptX : 0;
+  const baseMinZ = Number.isFinite(minKeptZ) ? minKeptZ : 0;
+  const capUvOf = (p: Vec3): UV2 => ({
+    u: capOffsetU + (p.x - baseMinX) * uvScale,
+    v: (p.z - baseMinZ) * uvScale,
+  });
+
   while (true) {
     let startNode: string | null = null;
     for (const [k, nexts] of revAdj.entries()) {
@@ -3533,7 +4800,9 @@ function clipClosedTrisAboveY(
       const p0 = pts3D[tri2D.triangles[i]];
       const p1 = pts3D[tri2D.triangles[i + 1]];
       const p2 = pts3D[tri2D.triangles[i + 2]];
-      // Ensure normal faces -Y (CCW in (x, z) has (p1-p0)x(p2-p0) along -Y)
+      const uv0 = capUvOf(p0);
+      const uv1 = capUvOf(p1);
+      const uv2 = capUvOf(p2);
       const crY =
         (p1.z - p0.z) * (p2.x - p0.x) - (p1.x - p0.x) * (p2.z - p0.z);
       if (crY <= 0) {
@@ -3541,18 +4810,26 @@ function clipClosedTrisAboveY(
           a: p0,
           b: p1,
           c: p2,
+          uva: uv0,
+          uvb: uv1,
+          uvc: uv2,
           n: nBottom,
           elementId: '__cap__',
           elementName: 'Торцевая грань',
+          semanticType: 'caps',
         });
       } else {
         keptTris.push({
           a: p0,
           b: p2,
           c: p1,
+          uva: uv0,
+          uvb: uv2,
+          uvc: uv1,
           n: nBottom,
           elementId: '__cap__',
           elementName: 'Торцевая грань',
+          semanticType: 'caps',
         });
       }
     }
@@ -3575,10 +4852,19 @@ function buildSlopedGableArmMesh(
   lod: LodConfig,
   pxPerMm: number,
   downgraded: boolean,
-  warnings: string[]
+  warnings: string[],
+  exportParams?: ExportTessellationParams
 ): TessellationResult {
+  const uvScale = getUvScalePerMm({ exportParams });
   const signX = side === 'left' ? -1 : 1;
   const tanA = Math.tan(alphaRad);
+  const cosA = Math.cos(alphaRad);
+  const sinA = Math.sin(alphaRad);
+  const slopeUpDir = v3(signX * -cosA, sinA, 0);
+  const armSemantic: SemanticElementType =
+    side === 'left' ? 'raking_cornice_left' : 'raking_cornice_right';
+  const armVOffset = (side === 'left' ? 0 : (halfW + actualProfWidth) * 1.5 + 100) * uvScale;
+
   const sampled = buildSampledProfile(sub, pxPerMm, lod, false);
   const isClosed = sub.closed && sampled.closedLoop.length >= 3;
   const loopArea = isClosed ? signedArea2D(sampled.closedLoop) : -1;
@@ -3605,6 +4891,12 @@ function buildSlopedGableArmMesh(
   const mapLeftEnd = side === 'left' ? mapCorner : mapApex;
   const mapRightEnd = side === 'left' ? mapApex : mapCorner;
 
+  const slopeVOf = (p: Vec3): number =>
+    armVOffset +
+    (v3Dot(v3Sub(p, v3(signX * (halfW + actualProfWidth), 0, 0)), slopeUpDir) +
+      actualProfWidth * 2) *
+      uvScale;
+
   const rawTris: RawMeshTri[] = [];
   const allSegs = [...sub.segments, ...sub.closingSegments];
   const creaseTable = buildSegmentCreaseTable(
@@ -3615,52 +4907,86 @@ function buildSlopedGableArmMesh(
     isClosed
   );
 
+  let maxWallUMm = 0;
   for (const entry of creaseTable) {
-    const { seg, pts } = entry;
+    const { seg, pts, uMm } = entry;
     for (let p = 0; p < pts.length - 1; p++) {
       const a = pts[p];
       const b = pts[p + 1];
       if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) continue;
+
+      const uA = (uMm[p] ?? 0) * uvScale;
+      const uB = (uMm[p + 1] ?? uMm[p] ?? 0) * uvScale;
+      if ((uMm[p + 1] ?? 0) > maxWallUMm) maxWallUMm = uMm[p + 1] ?? 0;
 
       const p00 = mapLeftEnd(a.x, a.y);
       const p10 = mapLeftEnd(b.x, b.y);
       const p11 = mapRightEnd(b.x, b.y);
       const p01 = mapRightEnd(a.x, a.y);
 
-      const q00 = normalSign >= 0 ? p00 : p00;
+      const uv00: UV2 = { u: uA, v: slopeVOf(p00) };
+      const uv10: UV2 = { u: uB, v: slopeVOf(p10) };
+      const uv11: UV2 = { u: uB, v: slopeVOf(p11) };
+      const uv01: UV2 = { u: uA, v: slopeVOf(p01) };
+
+      const q00 = p00;
       const q10 = normalSign >= 0 ? p01 : p10;
-      const q11 = normalSign >= 0 ? p11 : p11;
+      const q11 = p11;
       const q01 = normalSign >= 0 ? p10 : p01;
 
-      const addQuadFace = (v0: Vec3, v1: Vec3, v2: Vec3, v3p: Vec3) => {
+      const quv00 = uv00;
+      const quv10 = normalSign >= 0 ? uv01 : uv10;
+      const quv11 = uv11;
+      const quv01 = normalSign >= 0 ? uv10 : uv01;
+
+      const addQuadFace = (
+        v0: Vec3,
+        v1: Vec3,
+        v2: Vec3,
+        v3p: Vec3,
+        q0: UV2,
+        q1: UV2,
+        q2: UV2,
+        q3: UV2
+      ) => {
         const computeTriN = (t0: Vec3, t1: Vec3, t2: Vec3) =>
           v3Norm(v3Cross(v3Sub(t1, t0), v3Sub(t2, t0)));
         rawTris.push({
           a: v0,
           b: v1,
           c: v2,
+          uva: q0,
+          uvb: q1,
+          uvc: q2,
           n: computeTriN(v0, v1, v2),
           elementId: seg.elementId,
           elementName: seg.elementName,
+          semanticType: armSemantic,
         });
         rawTris.push({
           a: v0,
           b: v2,
           c: v3p,
+          uva: q0,
+          uvb: q2,
+          uvc: q3,
           n: computeTriN(v0, v2, v3p),
           elementId: seg.elementId,
           elementName: seg.elementName,
+          semanticType: armSemantic,
         });
       };
 
-      addQuadFace(q00, q10, q11, q01);
+      addQuadFace(q00, q10, q11, q01, quv00, quv10, quv11, quv01);
     }
   }
 
   if (isClosed) {
+    let capCursorU = maxWallUMm * uvScale + 0.05;
     const emitCap = (
       mapFn: (rawX: number, localPy: number) => Vec3,
-      desiredNorm: Vec3
+      desiredNorm: Vec3,
+      capSemantic: SemanticElementType
     ) => {
       const cap2D = sampled.closedLoop.map((pt) => {
         const p3 = mapFn(pt.x, pt.y);
@@ -3676,29 +5002,58 @@ function buildSlopedGableArmMesh(
         );
         return found ? found.p3 : mapFn(pt.x + axisMinX, pt.y);
       });
+      let minCX = Infinity;
+      let maxCX = -Infinity;
+      let minCY = Infinity;
+      for (const pt of tri.points) {
+        if (pt.x < minCX) minCX = pt.x;
+        if (pt.x > maxCX) maxCX = pt.x;
+        if (pt.y < minCY) minCY = pt.y;
+      }
+      const capUOff = capCursorU;
+      capCursorU += Math.max(0.01, (maxCX - minCX) * uvScale) + 0.05;
+      const capUvAt = (idxPt: Point2D): UV2 => ({
+        u: capUOff + (idxPt.x - minCX) * uvScale,
+        v: (idxPt.y - minCY) * uvScale,
+      });
+
       const nCap = v3Norm(desiredNorm);
       for (let i = 0; i < tri.triangles.length; i += 3) {
-        const p0 = pts3D[tri.triangles[i]];
-        const p1 = pts3D[tri.triangles[i + 1]];
-        const p2 = pts3D[tri.triangles[i + 2]];
+        const idx0 = tri.triangles[i];
+        const idx1 = tri.triangles[i + 1];
+        const idx2 = tri.triangles[i + 2];
+        const p0 = pts3D[idx0];
+        const p1 = pts3D[idx1];
+        const p2 = pts3D[idx2];
+        const u0 = capUvAt(tri.points[idx0]);
+        const u1 = capUvAt(tri.points[idx1]);
+        const u2 = capUvAt(tri.points[idx2]);
         const cr = v3Cross(v3Sub(p1, p0), v3Sub(p2, p0));
         if (v3Dot(cr, nCap) >= 0) {
           rawTris.push({
             a: p0,
             b: p1,
             c: p2,
+            uva: u0,
+            uvb: u1,
+            uvc: u2,
             n: nCap,
             elementId: '__cap__',
             elementName: 'Торцевая грань',
+            semanticType: capSemantic,
           });
         } else {
           rawTris.push({
             a: p0,
             b: p2,
             c: p1,
+            uva: u0,
+            uvb: u2,
+            uvc: u1,
             n: nCap,
             elementId: '__cap__',
             elementName: 'Торцевая грань',
+            semanticType: capSemantic,
           });
         }
       }
@@ -3706,23 +5061,25 @@ function buildSlopedGableArmMesh(
 
     const invSqrt2 = 1 / Math.SQRT2;
     if (side === 'left') {
-      emitCap(mapCorner, v3(-invSqrt2, 0, -invSqrt2));
-      emitCap(mapApex, v3(1, 0, 0));
+      emitCap(mapCorner, v3(-invSqrt2, 0, -invSqrt2), 'mitre_joint');
+      emitCap(mapApex, v3(1, 0, 0), 'caps');
     } else {
-      emitCap(mapApex, v3(-1, 0, 0));
-      emitCap(mapCorner, v3(invSqrt2, 0, -invSqrt2));
+      emitCap(mapApex, v3(-1, 0, 0), 'caps');
+      emitCap(mapCorner, v3(invSqrt2, 0, -invSqrt2), 'mitre_joint');
     }
   }
 
-  const clippedTris = clipClosedTrisAboveY(rawTris, clipY);
-  const mesh = new MeshAccumulator();
+  const clippedTris = clipClosedTrisAboveY(rawTris, clipY, uvScale);
+  const mesh = new MeshAccumulator('pediment', exportParams);
   for (const t of clippedTris) {
     mesh.addTriangle(
-      mesh.addVertex(t.a, t.n),
-      mesh.addVertex(t.b, t.n),
-      mesh.addVertex(t.c, t.n),
+      mesh.addVertex(t.a, t.n, t.uva),
+      mesh.addVertex(t.b, t.n, t.uvb),
+      mesh.addVertex(t.c, t.n, t.uvc),
       t.elementId,
-      t.elementName
+      t.elementName,
+      1e-6,
+      t.semanticType
     );
   }
 
@@ -3767,6 +5124,353 @@ function buildSlopedGableArmMesh(
     lodDowngraded: downgraded,
     maxChordErrorMm: sampled.maxChordErrorMm,
     hasApproxSplines: sub.hasApproxSplines,
+    warnings,
+  });
+}
+
+function cross2D(a: Point2D, b: Point2D, c: Point2D): number {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+function dist2D(a: Point2D, b: Point2D): number {
+  return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+function segmentsProperlyIntersect2D(
+  a: Point2D,
+  b: Point2D,
+  c: Point2D,
+  d: Point2D
+): boolean {
+  const eps = 1e-4;
+  const d1 = cross2D(c, d, a);
+  const d2 = cross2D(c, d, b);
+  const d3 = cross2D(a, b, c);
+  const d4 = cross2D(a, b, d);
+  return (
+    ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) &&
+    ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))
+  );
+}
+
+function onSegment2D(a: Point2D, b: Point2D, p: Point2D, tol = 1e-3): boolean {
+  const len = dist2D(a, b);
+  if (len < 1e-6) return dist2D(a, p) <= tol;
+  const area2 = Math.abs(cross2D(a, b, p));
+  if (area2 > tol * len) return false;
+  const minX = Math.min(a.x, b.x) - tol;
+  const maxX = Math.max(a.x, b.x) + tol;
+  const minY = Math.min(a.y, b.y) - tol;
+  const maxY = Math.max(a.y, b.y) + tol;
+  return p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
+}
+
+function segmentsIntersectInclusive2D(
+  a: Point2D,
+  b: Point2D,
+  c: Point2D,
+  d: Point2D
+): boolean {
+  if (segmentsProperlyIntersect2D(a, b, c, d)) return true;
+  return (
+    onSegment2D(c, d, a) ||
+    onSegment2D(c, d, b) ||
+    onSegment2D(a, b, c) ||
+    onSegment2D(a, b, d)
+  );
+}
+
+function signedPolyArea2D(pts: Point2D[]): number {
+  let s = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p0 = pts[i];
+    const p1 = pts[(i + 1) % pts.length];
+    s += p0.x * p1.y - p1.x * p0.y;
+  }
+  return s * 0.5;
+}
+
+/**
+ * Validates that two 3D line segments lie in a common plane and computes the simple
+ * planar polygon (triangle or quadrilateral) bounded between them.
+ */
+export function computeTympanumFromEdges(
+  edgeA: Vec3Segment,
+  edgeB: Vec3Segment
+): TympanumComputationResult {
+  const d1 = v3Sub(edgeA.b, edgeA.a);
+  const d2 = v3Sub(edgeB.b, edgeB.a);
+  const len1 = v3Len(d1);
+  const len2 = v3Len(d2);
+  if (len1 < 1e-2 || len2 < 1e-2) {
+    return { valid: false, reason: 'Выбранное ребро слишком короткое.' };
+  }
+
+  const sameDir =
+    v3Len(v3Sub(edgeA.a, edgeB.a)) < 0.05 &&
+    v3Len(v3Sub(edgeA.b, edgeB.b)) < 0.05;
+  const revDir =
+    v3Len(v3Sub(edgeA.a, edgeB.b)) < 0.05 &&
+    v3Len(v3Sub(edgeA.b, edgeB.a)) < 0.05;
+  if (sameDir || revDir) {
+    return { valid: false, reason: 'Выберите два разных ребра.' };
+  }
+
+  const u1 = v3Scale(d1, 1 / len1);
+  const u2 = v3Scale(d2, 1 / len2);
+  const cross = v3Cross(u1, u2);
+  const crossLen = v3Len(cross);
+  const coplanarTol = Math.max(0.25, Math.min(1.0, 1e-3 * Math.max(len1, len2)));
+
+  let normal: Vec3;
+  let origin: Vec3;
+
+  if (crossLen > 1e-3) {
+    normal = v3Scale(cross, 1 / crossLen);
+    const planeDist = Math.abs(v3Dot(v3Sub(edgeB.a, edgeA.a), normal));
+    if (planeDist > coplanarTol) {
+      return {
+        valid: false,
+        reason: 'Выбранные рёбра не лежат в одной плоскости.',
+      };
+    }
+    origin = v3Scale(v3Add(edgeA.a, edgeB.a), 0.5);
+  } else {
+    const diff = v3Sub(edgeB.a, edgeA.a);
+    const perp = v3Sub(diff, v3Scale(u1, v3Dot(diff, u1)));
+    const perpLen = v3Len(perp);
+    if (perpLen <= 0.1) {
+      return {
+        valid: false,
+        reason: 'Выбранные рёбра лежат на одной прямой и не образуют плоскость.',
+      };
+    }
+    normal = v3Norm(v3Cross(u1, perp));
+    const endDist = Math.abs(v3Dot(v3Sub(edgeB.b, edgeA.a), normal));
+    if (endDist > coplanarTol) {
+      return {
+        valid: false,
+        reason: 'Выбранные рёбра не лежат в одной плоскости.',
+      };
+    }
+    origin = edgeA.a;
+  }
+
+  // Canonicalize normal sign (+Z > +Y > +X preference)
+  if (
+    (Math.abs(normal.z) >= 0.4 && normal.z < 0) ||
+    (Math.abs(normal.z) < 0.4 &&
+      Math.abs(normal.y) >= 0.4 &&
+      normal.y < 0) ||
+    (Math.abs(normal.z) < 0.4 &&
+      Math.abs(normal.y) < 0.4 &&
+      normal.x < 0)
+  ) {
+    normal = v3Scale(normal, -1);
+  }
+
+  const uAxis = u1;
+  const vAxis = v3Norm(v3Cross(normal, uAxis));
+
+  const project2D = (p: Vec3): Point2D => {
+    const rel = v3Sub(p, origin);
+    return {
+      x: v3Dot(rel, uAxis),
+      y: v3Dot(rel, vAxis),
+    };
+  };
+  const lift3D = (pt: Point2D): Vec3 =>
+    v3Add(origin, v3Add(v3Scale(uAxis, pt.x), v3Scale(vAxis, pt.y)));
+
+  const pA1 = project2D(edgeA.a);
+  const pB1 = project2D(edgeA.b);
+  const pA2 = project2D(edgeB.a);
+  const pB2 = project2D(edgeB.b);
+
+  if (segmentsProperlyIntersect2D(pA1, pB1, pA2, pB2)) {
+    return {
+      valid: false,
+      reason: 'Выбранные рёбра пересекаются внутри отрезков.',
+    };
+  }
+
+  const dedupLoop = (raw: Point2D[]): Point2D[] => {
+    const out: Point2D[] = [];
+    const mergeEps = 0.25;
+    for (const p of raw) {
+      if (out.length === 0 || dist2D(out[out.length - 1], p) > mergeEps) {
+        out.push(p);
+      }
+    }
+    if (out.length >= 2 && dist2D(out[0], out[out.length - 1]) <= mergeEps) {
+      out.pop();
+    }
+    return out;
+  };
+
+  const isSimplePoly = (poly: Point2D[]): boolean => {
+    if (poly.length < 3) return false;
+    if (Math.abs(signedPolyArea2D(poly)) <= 1.0) return false;
+    if (poly.length === 3) return true;
+    // Opposite edges must not intersect
+    if (
+      segmentsIntersectInclusive2D(poly[0], poly[1], poly[2], poly[3]) ||
+      segmentsIntersectInclusive2D(poly[1], poly[2], poly[3], poly[0])
+    ) {
+      return false;
+    }
+    // Reject 180-degree collinear foldbacks at any vertex
+    for (let i = 0; i < poly.length; i++) {
+      const prev = poly[(i - 1 + poly.length) % poly.length];
+      const curr = poly[i];
+      const next = poly[(i + 1) % poly.length];
+      const e1x = prev.x - curr.x;
+      const e1y = prev.y - curr.y;
+      const e2x = next.x - curr.x;
+      const e2y = next.y - curr.y;
+      const l1 = Math.hypot(e1x, e1y);
+      const l2 = Math.hypot(e2x, e2y);
+      if (l1 < 1e-3 || l2 < 1e-3) return false;
+      const c = Math.abs(e1x * e2y - e1y * e2x);
+      if (c <= 1e-3 * l1 * l2 && e1x * e2x + e1y * e2y > 0) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const candidates = [
+    dedupLoop([pA1, pB1, pB2, pA2]),
+    dedupLoop([pA1, pB1, pA2, pB2]),
+  ]
+    .filter(isSimplePoly)
+    .map((poly) => {
+      const area = Math.abs(signedPolyArea2D(poly));
+      const perim = poly.reduce(
+        (acc, p, idx) => acc + dist2D(p, poly[(idx + 1) % poly.length]),
+        0
+      );
+      return { poly, area, perim };
+    });
+
+  if (candidates.length === 0) {
+    return {
+      valid: false,
+      reason: 'Выбранные рёбра не образуют корректный замкнутый контур.',
+    };
+  }
+
+  // Prefer simple loop with larger area (or shorter perimeter on equal area)
+  candidates.sort((a, b) => b.area - a.area || a.perim - b.perim);
+  const chosen = candidates[0];
+  const ordered2D =
+    signedPolyArea2D(chosen.poly) >= 0
+      ? chosen.poly
+      : [...chosen.poly].reverse();
+
+  return {
+    valid: true,
+    polygon: ordered2D.map(lift3D),
+    normal,
+    uAxis,
+    vAxis,
+    origin,
+    areaMm2: chosen.area,
+  };
+}
+
+function buildCustomTympanumPart(
+  spec: PedimentTympanumSpec,
+  lod: LodConfig,
+  hasApproxSplines: boolean,
+  warnings: string[],
+  exportParams?: ExportTessellationParams
+): TessellationResult | null {
+  const computed = computeTympanumFromEdges(spec.edgeA, spec.edgeB);
+  if (!computed.valid) return null;
+
+  const { polygon, normal, uAxis, vAxis, origin } = computed;
+  const uvScale = getUvScalePerMm({ exportParams });
+
+  const pts2D: Point2D[] = polygon.map((p) => {
+    const rel = v3Sub(p, origin);
+    return {
+      x: v3Dot(rel, uAxis),
+      y: v3Dot(rel, vAxis),
+    };
+  });
+
+  const tri = triangulatePolygon2D(pts2D);
+  if (tri.triangles.length < 3) return null;
+
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  for (const pt of tri.points) {
+    if (pt.x < minU) minU = pt.x;
+    if (pt.x > maxU) maxU = pt.x;
+    if (pt.y < minV) minV = pt.y;
+  }
+  const spanUMm = Math.max(1, maxU - minU);
+  const backOffsetU = (spanUMm + 20) * uvScale;
+
+  const points3D = tri.points.map((pt) =>
+    v3Add(origin, v3Add(v3Scale(uAxis, pt.x), v3Scale(vAxis, pt.y)))
+  );
+
+  const mesh = new MeshAccumulator('pediment', exportParams);
+  const elementId = `__tympanum_${spec.id}`;
+  const elementName = 'Тимпан';
+
+  const frontVerts = tri.points.map((pt, i) =>
+    mesh.addVertex(points3D[i], normal, {
+      u: (pt.x - minU) * uvScale,
+      v: (pt.y - minV) * uvScale,
+    })
+  );
+  const negNormal = v3Scale(normal, -1);
+  const backVerts = tri.points.map((pt, i) =>
+    mesh.addVertex(points3D[i], negNormal, {
+      u: backOffsetU + (maxU - pt.x) * uvScale,
+      v: (pt.y - minV) * uvScale,
+    })
+  );
+
+  for (let i = 0; i < tri.triangles.length; i += 3) {
+    const i0 = tri.triangles[i];
+    const i1 = tri.triangles[i + 1];
+    const i2 = tri.triangles[i + 2];
+    mesh.addTriangle(
+      frontVerts[i0],
+      frontVerts[i1],
+      frontVerts[i2],
+      elementId,
+      elementName,
+      1e-6,
+      'tympanum'
+    );
+    mesh.addTriangle(
+      backVerts[i0],
+      backVerts[i2],
+      backVerts[i1],
+      elementId,
+      elementName,
+      1e-6,
+      'tympanum'
+    );
+  }
+
+  for (let i = 0; i < points3D.length; i++) {
+    mesh.addEdge(points3D[i], points3D[(i + 1) % points3D.length]);
+  }
+
+  return mesh.finalize({
+    operator: 'pediment',
+    lodLevel: lod.level,
+    effectiveTargetSegmentPx: lod.targetSegmentPx,
+    lodDowngraded: false,
+    maxChordErrorMm: 0,
+    hasApproxSplines,
     warnings,
   });
 }
@@ -3866,6 +5570,7 @@ export function buildPedimentMesh(
     tangent: v3(-Math.cos(alphaRad), -Math.sin(alphaRad), 0),
   };
 
+  const pxPerMm = params.pxPerMm ?? 4;
   const returnDepth = Math.max(0, params.returnDepthMm ?? 0);
   const hasReturn = returnDepth > 1e-3;
   const explicitPlacements = params.elementPlacements ?? {};
@@ -3875,7 +5580,7 @@ export function buildPedimentMesh(
   });
 
   if (!hasCustomPlacement && !hasReturn) {
-    return sweepMitreProfile(
+    const basePediment = sweepMitreProfile(
       workingProfile,
       [pLeft, pRight, pApex],
       [pLeft, pRight, pApex],
@@ -3884,12 +5589,44 @@ export function buildPedimentMesh(
         closedPath: true,
         planarXY: true,
         orient: 'tangent',
+        frameSemantics: [
+          'horizontal_cornice',
+          'raking_cornice_right',
+          'raking_cornice_left',
+        ],
         customFrames: [fLeft, fRight, fApex],
       }
     );
+    const customSpecs = params.tympanums ?? [];
+    if (customSpecs.length === 0) {
+      return basePediment;
+    }
+    const baseLod = getLodConfig(basePediment.meta.lodLevel);
+    const customParts: TessellationResult[] = [];
+    for (const spec of customSpecs) {
+      const part = buildCustomTympanumPart(
+        spec,
+        baseLod,
+        workingProfile.hasApproxSplines,
+        [],
+        params.exportParams
+      );
+      if (part) customParts.push(part);
+    }
+    if (customParts.length === 0) {
+      return basePediment;
+    }
+    return mergeTessellationResults([basePediment, ...customParts], {
+      operator: 'pediment',
+      lodLevel: basePediment.meta.lodLevel,
+      effectiveTargetSegmentPx: basePediment.meta.effectiveTargetSegmentPx,
+      lodDowngraded: basePediment.meta.lodDowngraded,
+      hasApproxSplines: workingProfile.hasApproxSplines,
+      warnings: basePediment.meta.warnings,
+      exportParams: params.exportParams,
+    });
   }
 
-  const pxPerMm = params.pxPerMm ?? 4;
   const { lod, downgraded } = buildAdaptiveLodWithBudget(params, (candidate) => {
     const s = buildSampledProfile(workingProfile, pxPerMm, candidate, false);
     return s.vertices.length * (hasReturn ? 8 : 6);
@@ -3897,10 +5634,13 @@ export function buildPedimentMesh(
 
   const warnings = workingProfile.validation.warnings.map((w) => w.message);
   if (!workingProfile.validation.isValid) {
-    return buildEmptyResult('pediment', workingProfile, lod, [
-      ...workingProfile.validation.errors.map((e) => e.message),
-      ...warnings,
-    ]);
+    return buildEmptyResult(
+      'pediment',
+      workingProfile,
+      lod,
+      [...workingProfile.validation.errors.map((e) => e.message), ...warnings],
+      params
+    );
   }
 
   // Resolve per-segment placement; bridge untouched zero-height steps between identical neighbors
@@ -3963,6 +5703,7 @@ export function buildPedimentMesh(
     mobileMode: params.mobileMode,
     economyMode: params.economyMode,
     targetSegmentPxOverride: lod.targetSegmentPx,
+    exportParams: params.exportParams,
   };
 
   // U-shaped ("П-образный") horizontal sweep path when 90° corner returns are active
@@ -4083,6 +5824,9 @@ export function buildPedimentMesh(
     tangent: v3(-Math.cos(alphaRad), -Math.sin(alphaRad), 0),
   };
 
+  const uvScale = getUvScalePerMm(params);
+  const rakingVOffsetBase = (width + returnDepth * 2 + 200) * uvScale;
+
   const emitRakingArmWithOuterClamp = (
     armSub: Profile2D,
     armMinY: number,
@@ -4106,7 +5850,8 @@ export function buildPedimentMesh(
           lod,
           pxPerMm,
           downgraded,
-          warnings
+          warnings,
+          params.exportParams
         );
         if (armMesh.meta.triangleCount > 0) {
           parts.push(armMesh);
@@ -4145,6 +5890,9 @@ export function buildPedimentMesh(
             closedPath: false,
             planarXY: true,
             orient: 'tangent',
+            frameSemantics: ['raking_cornice_right', 'raking_cornice_left'],
+            capSemantic: 'mitre_joint',
+            uvVOffset: rakingVOffsetBase,
             customFrames: [fRightOuter, fApexOuter, fLeftOuter],
           }
         )
@@ -4181,6 +5929,9 @@ export function buildPedimentMesh(
               closedPath: false,
               planarXY: true,
               orient: 'tangent',
+              frameSemantics: ['raking_cornice_right', 'raking_cornice_left'],
+              capSemantic: 'mitre_joint',
+              uvVOffset: rakingVOffsetBase,
               customFrames: [fRightCut, fApexOuter, fLeftCut],
             }
           )
@@ -4244,11 +5995,15 @@ export function buildPedimentMesh(
             closedPath: true,
             planarXY: true,
             orient: 'tangent',
+            frameSemantics: [
+              'horizontal_cornice',
+              'raking_cornice_right',
+              'raking_cornice_left',
+            ],
             customFrames: [fLeft, fRight, fApex],
           })
         );
       } else {
-        // 1) Horizontal U-shaped ("П-образный") sweep across middle + both 90° returns
         parts.push(
           sweepMitreProfile(sub, uPath, [pLeft, pRight], {
             ...commonSubOpts,
@@ -4256,11 +6011,16 @@ export function buildPedimentMesh(
             planarXY: false,
             alignProfileSpineToPath: true,
             orient: 'tangent',
+            frameSemantics: [
+              'horizontal_cornice',
+              'horizontal_cornice',
+              'horizontal_cornice',
+            ],
+            capSemantic: 'caps',
             customFrames: uFrames,
           })
         );
 
-        // 2) Raking slope arms meeting exact 45° corner miters & clipped cleanly to horizontal cornice
         emitRakingArmWithOuterClamp(sub, relMinY, relMaxY, blockSegments);
       }
     } else if (placement === 'top') {
@@ -4271,11 +6031,13 @@ export function buildPedimentMesh(
             closedPath: false,
             planarXY: true,
             orient: 'tangent',
+            frameSemantics: ['raking_cornice_right', 'raking_cornice_left'],
+            capSemantic: 'mitre_joint',
+            uvVOffset: rakingVOffsetBase,
             customFrames: [fRight, fApex, fLeft],
           })
         );
       } else {
-        // 1) 90° corner returns turn the ENTIRE profile unconditionally up to the 45° miter planes
         parts.push(
           sweepMitreProfile(sub, [pLeftBack, pLeft], [], {
             ...commonSubOpts,
@@ -4283,6 +6045,8 @@ export function buildPedimentMesh(
             planarXY: false,
             alignProfileSpineToPath: true,
             orient: 'tangent',
+            frameSemantics: ['horizontal_cornice'],
+            capSemantic: 'mitre_joint',
             customFrames: leftReturnMiterFrames,
           })
         );
@@ -4293,11 +6057,13 @@ export function buildPedimentMesh(
             planarXY: false,
             alignProfileSpineToPath: true,
             orient: 'tangent',
+            frameSemantics: ['horizontal_cornice'],
+            capSemantic: 'mitre_joint',
+            uvVOffset: (returnDepth + 80) * uvScale,
             customFrames: rightReturnMiterFrames,
           })
         );
 
-        // 2) Middle section omits 'top' horizontally and uses 'top' on the raking slope
         emitRakingArmWithOuterClamp(sub, relMinY, relMaxY, blockSegments);
       }
     } else {
@@ -4308,6 +6074,8 @@ export function buildPedimentMesh(
             closedPath: false,
             planarXY: true,
             orient: 'tangent',
+            frameSemantics: ['horizontal_cornice'],
+            capSemantic: 'mitre_joint',
             customFrames: [fLeft, fRight],
           })
         );
@@ -4319,6 +6087,12 @@ export function buildPedimentMesh(
             planarXY: false,
             alignProfileSpineToPath: true,
             orient: 'tangent',
+            frameSemantics: [
+              'horizontal_cornice',
+              'horizontal_cornice',
+              'horizontal_cornice',
+            ],
+            capSemantic: 'caps',
             customFrames: uFrames,
           })
         );
@@ -4326,8 +6100,6 @@ export function buildPedimentMesh(
     }
   }
 
-  // When 90° returns and raking slopes are active, close the sloped gable roof surface over
-  // both the back footprint and the 45° corner wedges so Top View is completely covered
   if (hasReturn && hasRakingBlocks) {
     const roofEaveY = hasHorizBlocks || fullHeight > 0 ? fullHeight : 0;
     parts.push(
@@ -4339,16 +6111,34 @@ export function buildPedimentMesh(
         returnDepth,
         lod,
         workingProfile.hasApproxSplines,
-        warnings
+        warnings,
+        params.exportParams
       )
     );
   }
 
+  for (const spec of params.tympanums ?? []) {
+    const customPart = buildCustomTympanumPart(
+      spec,
+      lod,
+      workingProfile.hasApproxSplines,
+      warnings,
+      params.exportParams
+    );
+    if (customPart) parts.push(customPart);
+  }
+
   if (parts.length === 0) {
-    return buildEmptyResult('pediment', workingProfile, lod, [
-      'Ни один элемент профиля не имеет ненулевой высоты для построения фронтона.',
-      ...warnings,
-    ]);
+    return buildEmptyResult(
+      'pediment',
+      workingProfile,
+      lod,
+      [
+        'Ни один элемент профиля не имеет ненулевой высоты для построения фронтона.',
+        ...warnings,
+      ],
+      params
+    );
   }
 
   return mergeTessellationResults(parts, {
@@ -4358,6 +6148,7 @@ export function buildPedimentMesh(
     lodDowngraded: downgraded,
     hasApproxSplines: workingProfile.hasApproxSplines,
     warnings,
+    exportParams: params.exportParams,
   });
 }
 

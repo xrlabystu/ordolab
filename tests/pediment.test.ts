@@ -16,6 +16,7 @@ import {
 } from '../lib/pediment-engine';
 import {
   buildPedimentMesh,
+  computeTympanumFromEdges,
   countBoundaryEdgesByPosition,
   sweepMitreProfile,
   type TessellationResult,
@@ -951,4 +952,95 @@ describe('Vignola Pediment Builder & Mitred 3D Sweep', () => {
       );
     }
   });
+
+  it('validates 2 coplanar pediment edges and builds bounded tympanum planes in 3D meshes', () => {
+    // 1. Triangle when two coplanar edges share an endpoint
+    const triRes = computeTympanumFromEdges(
+      { a: { x: -500, y: 120, z: 0 }, b: { x: 0, y: 320, z: 0 } },
+      { a: { x: 0, y: 320, z: 0 }, b: { x: 500, y: 120, z: 0 } }
+    );
+    assert.equal(triRes.valid, true);
+    if (triRes.valid) {
+      assert.equal(triRes.polygon.length, 3);
+      assert.ok(Math.abs(triRes.areaMm2 - 100000) < 1e-1);
+    }
+
+    // 2. Simple non-bowtie quadrilateral for disjoint coplanar/parallel segments
+    const quadRes = computeTympanumFromEdges(
+      { a: { x: -400, y: 120, z: 10 }, b: { x: 400, y: 120, z: 10 } },
+      { a: { x: 200, y: 280, z: 10 }, b: { x: -200, y: 280, z: 10 } }
+    );
+    assert.equal(quadRes.valid, true);
+    if (quadRes.valid) {
+      assert.equal(quadRes.polygon.length, 4);
+      // Area of trapezoid (800 + 400) / 2 * 160 = 96000
+      assert.ok(Math.abs(quadRes.areaMm2 - 96000) < 1e-1);
+    }
+
+    // 3. Reject skew non-coplanar segments
+    const skewRes = computeTympanumFromEdges(
+      { a: { x: 0, y: 0, z: 0 }, b: { x: 300, y: 0, z: 0 } },
+      { a: { x: 100, y: 100, z: 0 }, b: { x: 100, y: 100, z: 120 } }
+    );
+    assert.equal(skewRes.valid, false);
+
+    // 4. Reject collinear segments
+    const colRes = computeTympanumFromEdges(
+      { a: { x: 0, y: 0, z: 0 }, b: { x: 100, y: 0, z: 0 } },
+      { a: { x: 150, y: 0, z: 0 }, b: { x: 250, y: 0, z: 0 } }
+    );
+    assert.equal(colRes.valid, false);
+
+    // 5. Reject segments crossing inside
+    const crossRes = computeTympanumFromEdges(
+      { a: { x: -100, y: 0, z: 0 }, b: { x: 100, y: 200, z: 0 } },
+      { a: { x: -100, y: 200, z: 0 }, b: { x: 100, y: 0, z: 0 } }
+    );
+    assert.equal(crossRes.valid, false);
+
+    // 6. Verify buildPedimentMesh includes custom tympanums in both fast-path (returnDepthMm=0) and general path (returnDepthMm=220)
+    const cornice = buildClassicalCorniceProfile();
+    const tympanumSpec = {
+      id: 'custom_1',
+      edgeA: { a: { x: -500, y: 100, z: 0 }, b: { x: 0, y: 310, z: 0 } },
+      edgeB: { a: { x: 0, y: 310, z: 0 }, b: { x: 500, y: 100, z: 0 } },
+    };
+
+    for (const returnDepthMm of [0, 220]) {
+      const baseMesh = buildPedimentMesh(cornice, {
+        pedimentWidth: 1600,
+        pedimentAngle: 22.5,
+        jointMode: 'mitre',
+        returnDepthMm,
+        lodLevel: 'mid',
+      });
+      const withTymp = buildPedimentMesh(cornice, {
+        pedimentWidth: 1600,
+        pedimentAngle: 22.5,
+        jointMode: 'mitre',
+        returnDepthMm,
+        lodLevel: 'mid',
+        tympanums: [tympanumSpec],
+      });
+
+      assertMeshCleanAndWatertight(withTymp, `PedimentCustomTympanum(return=${returnDepthMm})`);
+      assert.equal(
+        withTymp.meta.triangleCount,
+        baseMesh.meta.triangleCount + 2,
+        `Expected +2 double-sided triangles for triangular tympanum (return=${returnDepthMm})`
+      );
+      const customRange = withTymp.meta.elementRanges.find(
+        (r) => r.elementId === '__tympanum_custom_1'
+      );
+      assert.ok(customRange);
+      assert.equal(customRange.elementName, 'Тимпан');
+      const tympSemantic = withTymp.meta.semanticRanges?.find(
+        (r) =>
+          r.semanticType === 'tympanum' &&
+          r.elementIds.includes('__tympanum_custom_1')
+      );
+      assert.ok(tympSemantic, 'Expected semanticRanges entry for custom tympanum');
+    }
+  });
 });
+

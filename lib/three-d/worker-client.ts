@@ -88,6 +88,11 @@ export class TessellationWorkerClient {
             result: {
               positions: new Float32Array(msg.positionsBuffer),
               normals: new Float32Array(msg.normalsBuffer),
+              ...(msg.uvsBuffer ? { uvs: new Float32Array(msg.uvsBuffer) } : {}),
+              ...(msg.uv1sBuffer ? { uv1s: new Float32Array(msg.uv1sBuffer) } : {}),
+              ...(msg.tangentsBuffer
+                ? { tangents: new Float32Array(msg.tangentsBuffer) }
+                : {}),
               indices: new Uint32Array(msg.indicesBuffer),
               edgePositions: new Float32Array(msg.edgePositionsBuffer),
               meta: msg.meta,

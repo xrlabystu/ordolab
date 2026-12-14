@@ -189,6 +189,30 @@ export type TympanumComputationResult =
       reason: string;
     };
 
+export interface PedimentSlopedDripSpec {
+  id: string;
+  edge: Vec3Segment;
+  distanceMm: number;
+  angleDeg: number;
+  flipSide?: boolean;
+}
+
+export type SlopedDripComputationResult =
+  | {
+      valid: true;
+      offsetEdge: Vec3Segment;
+      polygon: [Vec3, Vec3, Vec3, Vec3];
+      normal: Vec3;
+      uAxis: Vec3;
+      vAxis: Vec3;
+      origin: Vec3;
+      areaMm2: number;
+    }
+  | {
+      valid: false;
+      reason: string;
+    };
+
 export interface PedimentParams extends TessellationOptions {
   pedimentWidth: number;
   pedimentAngle: number;
@@ -197,6 +221,7 @@ export interface PedimentParams extends TessellationOptions {
   returnDepthMm?: number;
   elementPlacements?: Record<string, PedimentElementPlacement>;
   tympanums?: PedimentTympanumSpec[];
+  slopedDrips?: PedimentSlopedDripSpec[];
 }
 
 export interface SweepMitreOptions extends TessellationOptions {
@@ -5475,6 +5500,263 @@ function buildCustomTympanumPart(
   });
 }
 
+export function isHorizontalEdge3D(a: Vec3, b: Vec3): boolean {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-2) return false;
+  return Math.abs(dy) <= Math.max(0.25, len * 1e-3);
+}
+
+/**
+ * Computes a sloped drip ("Наклонный слезник") plane spanned between a selected horizontal 3D edge
+ * and a parallel segment offset by `distanceMm` and tilted by `angleDeg` relative to the
+ * horizontal XZ plane.
+ */
+export function computeSlopedDripFromEdge(
+  edge: Vec3Segment,
+  distanceMm: number,
+  angleDeg: number,
+  flipSide = false
+): SlopedDripComputationResult {
+  const d1 = v3Sub(edge.b, edge.a);
+  const len = v3Len(d1);
+  if (len < 1e-2) {
+    return { valid: false, reason: 'Выбранное ребро слишком короткое.' };
+  }
+  if (!isHorizontalEdge3D(edge.a, edge.b)) {
+    return {
+      valid: false,
+      reason: 'Для «Наклонного слезника» выберите горизонтальное ребро.',
+    };
+  }
+  if (!Number.isFinite(distanceMm) || distanceMm < 0.5) {
+    return {
+      valid: false,
+      reason: 'Расстояние между отрезком и ребром должно быть не менее 0,5 мм.',
+    };
+  }
+  if (!Number.isFinite(angleDeg) || Math.abs(angleDeg) >= 89.9) {
+    return {
+      valid: false,
+      reason: 'Угол наклона должен быть строго в пределах от -89° до +89°.',
+    };
+  }
+
+  const u = v3Scale(d1, 1 / len);
+  const horizLen = Math.hypot(u.x, u.z);
+  const mid = v3Scale(v3Add(edge.a, edge.b), 0.5);
+
+  let hx: number;
+  let hz: number;
+  if (horizLen > 1e-4) {
+    hx = u.z / horizLen;
+    hz = -u.x / horizLen;
+    if (Math.abs(hz) >= Math.abs(hx)) {
+      const wantNegZ = mid.z >= -1e-2;
+      if ((wantNegZ && hz > 0) || (!wantNegZ && hz < 0)) {
+        hx = -hx;
+        hz = -hz;
+      }
+    } else {
+      if (Math.abs(mid.x) > 1e-2) {
+        if (hx * mid.x > 0) {
+          hx = -hx;
+          hz = -hz;
+        }
+      } else if (hx < 0) {
+        hx = -hx;
+        hz = -hz;
+      }
+    }
+    if (flipSide) {
+      hx = -hx;
+      hz = -hz;
+    }
+  } else {
+    hx = 0;
+    hz = flipSide ? 1 : -1;
+  }
+
+  const rad = (angleDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const offsetDir = v3Norm(v3(hx * cosA, sinA, hz * cosA));
+
+  const crossProd = v3Cross(u, offsetDir);
+  const crossLen = v3Len(crossProd);
+  if (crossLen < 1e-3) {
+    return {
+      valid: false,
+      reason: 'Невозможно построить плоскость под этим углом для данного ребра.',
+    };
+  }
+
+  const offsetVec = v3Scale(offsetDir, distanceMm / crossLen);
+  const offsetEdge: Vec3Segment = {
+    a: v3Add(edge.a, offsetVec),
+    b: v3Add(edge.b, offsetVec),
+  };
+
+  let normal = v3Scale(crossProd, 1 / crossLen);
+  if (
+    (Math.abs(normal.y) >= 0.4 && normal.y < 0) ||
+    (Math.abs(normal.y) < 0.4 &&
+      Math.abs(normal.z) >= 0.4 &&
+      normal.z < 0) ||
+    (Math.abs(normal.y) < 0.4 &&
+      Math.abs(normal.z) < 0.4 &&
+      normal.x < 0)
+  ) {
+    normal = v3Scale(normal, -1);
+  }
+
+  const origin = edge.a;
+  const uAxis = u;
+  const vAxis = v3Norm(v3Cross(normal, uAxis));
+
+  const raw3D: [Vec3, Vec3, Vec3, Vec3] = [
+    edge.a,
+    edge.b,
+    offsetEdge.b,
+    offsetEdge.a,
+  ];
+  const pts2D: Point2D[] = raw3D.map((p) => {
+    const rel = v3Sub(p, origin);
+    return {
+      x: v3Dot(rel, uAxis),
+      y: v3Dot(rel, vAxis),
+    };
+  });
+
+  const signedArea = signedPolyArea2D(pts2D);
+  const areaMm2 = Math.abs(signedArea);
+  if (areaMm2 <= 1.0) {
+    return {
+      valid: false,
+      reason: 'Площадь плоскости слишком мала для построения.',
+    };
+  }
+
+  const ordered3D: [Vec3, Vec3, Vec3, Vec3] =
+    signedArea >= 0
+      ? raw3D
+      : [raw3D[3], raw3D[2], raw3D[1], raw3D[0]];
+
+  return {
+    valid: true,
+    offsetEdge,
+    polygon: ordered3D,
+    normal,
+    uAxis,
+    vAxis,
+    origin,
+    areaMm2,
+  };
+}
+
+function buildSlopedDripPart(
+  spec: PedimentSlopedDripSpec,
+  lod: LodConfig,
+  hasApproxSplines: boolean,
+  warnings: string[],
+  exportParams?: ExportTessellationParams
+): TessellationResult | null {
+  const computed = computeSlopedDripFromEdge(
+    spec.edge,
+    spec.distanceMm,
+    spec.angleDeg,
+    Boolean(spec.flipSide)
+  );
+  if (!computed.valid) return null;
+
+  const { polygon, normal, uAxis, vAxis, origin } = computed;
+  const uvScale = getUvScalePerMm({ exportParams });
+
+  const pts2D: Point2D[] = polygon.map((p) => {
+    const rel = v3Sub(p, origin);
+    return {
+      x: v3Dot(rel, uAxis),
+      y: v3Dot(rel, vAxis),
+    };
+  });
+
+  const tri = triangulatePolygon2D(pts2D);
+  if (tri.triangles.length < 3) return null;
+
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  for (const pt of tri.points) {
+    if (pt.x < minU) minU = pt.x;
+    if (pt.x > maxU) maxU = pt.x;
+    if (pt.y < minV) minV = pt.y;
+  }
+  const spanUMm = Math.max(1, maxU - minU);
+  const backOffsetU = (spanUMm + 20) * uvScale;
+
+  const points3D = tri.points.map((pt) =>
+    v3Add(origin, v3Add(v3Scale(uAxis, pt.x), v3Scale(vAxis, pt.y)))
+  );
+
+  const mesh = new MeshAccumulator('pediment', exportParams);
+  const elementId = `__sloped_drip_${spec.id}`;
+  const elementName = 'Наклонный слезник';
+
+  const frontVerts = tri.points.map((pt, i) =>
+    mesh.addVertex(points3D[i], normal, {
+      u: (pt.x - minU) * uvScale,
+      v: (pt.y - minV) * uvScale,
+    })
+  );
+  const negNormal = v3Scale(normal, -1);
+  const backVerts = tri.points.map((pt, i) =>
+    mesh.addVertex(points3D[i], negNormal, {
+      u: backOffsetU + (maxU - pt.x) * uvScale,
+      v: (pt.y - minV) * uvScale,
+    })
+  );
+
+  for (let i = 0; i < tri.triangles.length; i += 3) {
+    const i0 = tri.triangles[i];
+    const i1 = tri.triangles[i + 1];
+    const i2 = tri.triangles[i + 2];
+    mesh.addTriangle(
+      frontVerts[i0],
+      frontVerts[i1],
+      frontVerts[i2],
+      elementId,
+      elementName,
+      1e-6,
+      'horizontal_cornice'
+    );
+    mesh.addTriangle(
+      backVerts[i0],
+      backVerts[i2],
+      backVerts[i1],
+      elementId,
+      elementName,
+      1e-6,
+      'horizontal_cornice'
+    );
+  }
+
+  for (let i = 0; i < points3D.length; i++) {
+    mesh.addEdge(points3D[i], points3D[(i + 1) % points3D.length]);
+  }
+
+  return mesh.finalize({
+    operator: 'pediment',
+    lodLevel: lod.level,
+    effectiveTargetSegmentPx: lod.targetSegmentPx,
+    lodDowngraded: false,
+    maxChordErrorMm: 0,
+    hasApproxSplines,
+    warnings,
+  });
+}
+
 /**
  * Builds a complete watertight 3D Vignola classical pediment assembly (horizontal cornice +
  * left & right sloped raking cornices) supporting both exact bisector mitre joints (`'mitre'`)
@@ -5598,7 +5880,8 @@ export function buildPedimentMesh(
       }
     );
     const customSpecs = params.tympanums ?? [];
-    if (customSpecs.length === 0) {
+    const dripSpecs = params.slopedDrips ?? [];
+    if (customSpecs.length === 0 && dripSpecs.length === 0) {
       return basePediment;
     }
     const baseLod = getLodConfig(basePediment.meta.lodLevel);
@@ -5606,6 +5889,16 @@ export function buildPedimentMesh(
     for (const spec of customSpecs) {
       const part = buildCustomTympanumPart(
         spec,
+        baseLod,
+        workingProfile.hasApproxSplines,
+        [],
+        params.exportParams
+      );
+      if (part) customParts.push(part);
+    }
+    for (const drip of dripSpecs) {
+      const part = buildSlopedDripPart(
+        drip,
         baseLod,
         workingProfile.hasApproxSplines,
         [],
@@ -6126,6 +6419,17 @@ export function buildPedimentMesh(
       params.exportParams
     );
     if (customPart) parts.push(customPart);
+  }
+
+  for (const drip of params.slopedDrips ?? []) {
+    const dripPart = buildSlopedDripPart(
+      drip,
+      lod,
+      workingProfile.hasApproxSplines,
+      warnings,
+      params.exportParams
+    );
+    if (dripPart) parts.push(dripPart);
   }
 
   if (parts.length === 0) {

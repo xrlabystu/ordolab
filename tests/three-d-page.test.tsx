@@ -3,8 +3,20 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import React from 'react';
 import { cleanup, fireEvent, render } from '@testing-library/react';
-import CadSessionProvider, { useCadSession } from '../components/CadSessionProvider';
-import ThreeDViewer from '../app/3d/ThreeDViewer';
+import * as THREE from 'three';
+import CadSessionProvider, {
+  PRESET_TUSCAN_PEDESTAL,
+  useCadSession,
+} from '../components/CadSessionProvider';
+import ThreeDViewer, {
+  pickPedimentEdgeFromScreenPos,
+} from '../app/3d/ThreeDViewer';
+import { DEFAULT_PARTS_DATASET } from '../lib/parts-library';
+import { compileElementsToProfile2D } from '../lib/three-d/profile';
+import {
+  buildPedimentMesh,
+  isHorizontalEdge3D,
+} from '../lib/three-d/tessellate';
 import type { ConstructorElement } from '../lib/cad-engine';
 
 let dom: JSDOM | null = null;
@@ -517,6 +529,19 @@ describe('/3d ThreeDViewer smoke test', () => {
     assert.equal(createTympBtn.disabled, true);
     fireEvent.click(pickEdgesBtn);
     assert.equal(pickEdgesBtn.getAttribute('aria-pressed'), 'true');
+
+    // Single-edge sloped drip controls in Pediment mode (mutually exclusive with 2-edge pick)
+    assert.ok(view.getByText('Наклонный слезник'));
+    assert.ok(view.getByText('0/1 ребро'));
+    const pickDripBtn = view.getByRole('button', { name: 'Выбрать ребро' });
+    assert.equal(pickDripBtn.getAttribute('aria-pressed'), 'false');
+    const createDripBtn = view.getByRole('button', {
+      name: 'Создать',
+    }) as HTMLButtonElement;
+    assert.equal(createDripBtn.disabled, true);
+    fireEvent.click(pickDripBtn);
+    assert.equal(pickDripBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(pickEdgesBtn.getAttribute('aria-pressed'), 'false');
   });
 
   it('displays and removes created custom tympanums in Pediment mode', () => {
@@ -573,6 +598,83 @@ describe('/3d ThreeDViewer smoke test', () => {
     fireEvent.click(deleteBtn);
     assert.equal(
       view.queryByRole('list', { name: 'Список созданных тимпанов' }),
+      null
+    );
+  });
+
+  it('displays, edits angle and distance, and removes created sloped drips in Pediment mode', () => {
+    function DripSeeder() {
+      const { setThreeDState } = useCadSession();
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          onClick: () =>
+            setThreeDState((prev) => ({
+              ...prev,
+              operator: 'pediment',
+              pediment: {
+                ...prev.pediment,
+                returnDepthMm: 220,
+                slopedDrips: [
+                  {
+                    id: 'seed_drip_1',
+                    edge: {
+                      a: { x: -800, y: 120, z: 165 },
+                      b: { x: 800, y: 120, z: 165 },
+                    },
+                    distanceMm: 220,
+                    angleDeg: 15,
+                    flipSide: false,
+                  },
+                ],
+              },
+            })),
+        },
+        'Seed sloped drip'
+      );
+    }
+
+    const view = render(
+      React.createElement(
+        CadSessionProvider,
+        null,
+        React.createElement(DripSeeder),
+        React.createElement(ThreeDViewer)
+      )
+    );
+
+    fireEvent.click(view.getByRole('button', { name: 'Seed sloped drip' }));
+
+    const dripList = view.getByRole('list', {
+      name: 'Список созданных слезников',
+    });
+    assert.ok(dripList);
+    assert.ok(view.getByText(/Слезник #1/));
+
+    const angleInput = view.getByLabelText(
+      'Угол наклона слезника 1 (°)'
+    ) as HTMLInputElement;
+    assert.equal(angleInput.value, '15');
+    fireEvent.change(angleInput, { target: { value: '25' } });
+    assert.equal(angleInput.value, '25');
+
+    const distInput = view.getByLabelText(
+      'Расстояние слезника 1 (мм)'
+    ) as HTMLInputElement;
+    assert.equal(distInput.value, '220');
+    fireEvent.change(distInput, { target: { value: '310' } });
+    assert.equal(distInput.value, '310');
+
+    const flipBtn = view.getByRole('button', {
+      name: 'Сменить сторону слезника 1',
+    });
+    fireEvent.click(flipBtn);
+
+    const deleteBtn = view.getByRole('button', { name: 'Удалить слезник 1' });
+    fireEvent.click(deleteBtn);
+    assert.equal(
+      view.queryByRole('list', { name: 'Список созданных слезников' }),
       null
     );
   });
@@ -792,6 +894,136 @@ describe('/3d ThreeDViewer smoke test', () => {
       'a[href="/terms?term=architrave"]'
     ) as HTMLAnchorElement | null;
     assert.ok(archLink);
+  });
+
+  it('picks visible horizontal pediment edges reliably under perspective and rejects sloped edges when horizontalOnly=true', () => {
+    const profile = compileElementsToProfile2D(
+      DEFAULT_PARTS_DATASET,
+      PRESET_TUSCAN_PEDESTAL.elements,
+      {
+        partMm: 10,
+        moduleParts: 12,
+        startXParts: PRESET_TUSCAN_PEDESTAL.startXParts,
+        close: true,
+      }
+    );
+    const pediment = buildPedimentMesh(profile, {
+      pedimentWidth: 1600,
+      pedimentAngle: 22.5,
+      jointMode: 'mitre',
+      returnDepthMm: 220,
+      lodLevel: 'mid',
+    });
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(pediment.positions, 3)
+    );
+    geo.setAttribute(
+      'normal',
+      new THREE.Float32BufferAttribute(pediment.normals, 3)
+    );
+    geo.setIndex(new THREE.BufferAttribute(pediment.indices, 1));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const width = 1200;
+    const height = 800;
+    const camera = new THREE.PerspectiveCamera(45, width / height, 1, 20000);
+    camera.position.set(1100, 750, 1400);
+    camera.lookAt(0, 350, 0);
+    camera.updateMatrixWorld(true);
+    camera.updateProjectionMatrix();
+
+    const edges = pediment.edgePositions!;
+    assert.ok(edges && edges.length >= 6);
+
+    const projectToScreen = (p: THREE.Vector3) => {
+      const proj = p.clone().project(camera);
+      return {
+        px: (proj.x * 0.5 + 0.5) * width,
+        py: (-proj.y * 0.5 + 0.5) * height,
+      };
+    };
+
+    // Collect frontmost visible horizontal edges (longest horizontal edges on front face)
+    const horizEdges: Array<{ a: THREE.Vector3; b: THREE.Vector3; len: number }> = [];
+    const slopedEdges: Array<{ a: THREE.Vector3; b: THREE.Vector3; len: number }> = [];
+    for (let i = 0; i + 5 < edges.length; i += 6) {
+      const a = new THREE.Vector3(edges[i], edges[i + 1], edges[i + 2]);
+      const b = new THREE.Vector3(edges[i + 3], edges[i + 4], edges[i + 5]);
+      const len = a.distanceTo(b);
+      if (isHorizontalEdge3D(a, b)) {
+        horizEdges.push({ a, b, len });
+      } else if (Math.abs(b.y - a.y) > 40 && Math.abs(b.x - a.x) > 40) {
+        slopedEdges.push({ a, b, len });
+      }
+    }
+
+    horizEdges.sort((e1, e2) => Math.max(e2.a.z, e2.b.z) - Math.max(e1.a.z, e1.b.z) || e2.len - e1.len);
+    slopedEdges.sort((e1, e2) => Math.max(e2.a.z, e2.b.z) - Math.max(e1.a.z, e1.b.z) || e2.len - e1.len);
+
+    assert.ok(horizEdges.length > 0);
+    assert.ok(slopedEdges.length > 0);
+
+    // Probe midpoints and off-center points along the top front horizontal edges
+    const frontHoriz = horizEdges.filter((e) => e.len > 1000).slice(0, 3);
+    assert.ok(frontHoriz.length > 0);
+    for (const edge of frontHoriz) {
+      for (const t of [0.25, 0.5, 0.75]) {
+        const pt = new THREE.Vector3().lerpVectors(edge.a, edge.b, t);
+        const { px, py } = projectToScreen(pt);
+        const picked = pickPedimentEdgeFromScreenPos({
+          edges,
+          camera,
+          viewportWidth: width,
+          viewportHeight: height,
+          px,
+          py,
+          mesh,
+          horizontalOnly: true,
+        });
+        assert.ok(picked, `Expected horizontal edge pick at t=${t}`);
+        assert.equal(isHorizontalEdge3D(picked.a, picked.b), true);
+      }
+    }
+
+    // Probing sloped raking edges with horizontalOnly=true must NEVER return a non-horizontal edge
+    const frontSloped = slopedEdges.filter((e) => e.len > 400).slice(0, 2);
+    assert.ok(frontSloped.length > 0);
+    for (const sEdge of frontSloped) {
+      const mid = new THREE.Vector3().lerpVectors(sEdge.a, sEdge.b, 0.5);
+      const { px, py } = projectToScreen(mid);
+      const pickedHorizOnly = pickPedimentEdgeFromScreenPos({
+        edges,
+        camera,
+        viewportWidth: width,
+        viewportHeight: height,
+        px,
+        py,
+        mesh,
+        horizontalOnly: true,
+      });
+      if (pickedHorizOnly) {
+        assert.equal(isHorizontalEdge3D(pickedHorizOnly.a, pickedHorizOnly.b), true);
+      }
+
+      // Meanwhile horizontalOnly=false (2-edge tympanum mode) picks the sloped edge cleanly
+      const pickedAny = pickPedimentEdgeFromScreenPos({
+        edges,
+        camera,
+        viewportWidth: width,
+        viewportHeight: height,
+        px,
+        py,
+        mesh,
+        horizontalOnly: false,
+      });
+      assert.ok(pickedAny, 'Expected sloped edge pick when horizontalOnly=false');
+    }
+
+    geo.dispose();
   });
 });
 

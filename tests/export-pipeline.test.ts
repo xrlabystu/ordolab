@@ -737,5 +737,66 @@ describe('Deterministic 3D Export Quality Pipeline (GLB / STL / UV / TANGENT / M
     );
     assert.equal(hasCustomTympanum, true);
   });
+
+  it('includes custom sloped drips ("Наклонный слезник") in both GLB and STL exports', async () => {
+    const profile = buildPedimentProfile();
+    const baseJob: TessellateJobPayload = {
+      operator: 'pediment',
+      profile,
+      params: {
+        pedimentWidth: 1600,
+        pedimentAngle: 22.5,
+        moldingMode: 'denticular',
+        jointMode: 'mitre',
+        returnDepthMm: 220,
+      },
+    };
+    const withDripJob: TessellateJobPayload = {
+      operator: 'pediment',
+      profile,
+      params: {
+        ...baseJob.params,
+        slopedDrips: [
+          {
+            id: 'd1',
+            edge: {
+              a: { x: -800, y: 120, z: 165 },
+              b: { x: 800, y: 120, z: 165 },
+            },
+            distanceMm: 220,
+            angleDeg: 15,
+            flipSide: false,
+          },
+        ],
+      },
+    };
+
+    const [baseGlb, dripGlb, baseStl, dripStl] = await Promise.all([
+      exportGLB(baseJob, { exportQuality: 'standard' }),
+      exportGLB(withDripJob, { exportQuality: 'standard' }),
+      exportSTL(baseJob, { exportQuality: 'standard' }),
+      exportSTL(withDripJob, { exportQuality: 'standard' }),
+    ]);
+
+    const report = validateGlbBinary(dripGlb.bytes);
+    assert.equal(report.valid, true, report.errors.join('; '));
+    assert.equal(dripGlb.triangleCount, baseGlb.triangleCount + 4);
+    assert.equal(dripStl.triangleCount, baseStl.triangleCount + 4);
+    assert.equal(dripStl.bytes.byteLength, 84 + dripStl.triangleCount * 50);
+
+    const { gltf } = parseGlbChunks(dripGlb.bytes);
+    const prims = (
+      gltf.meshes as Array<{
+        primitives: Array<{ extras: Record<string, unknown> }>;
+      }>
+    )[0].primitives;
+    const hasCustomDrip = prims.some(
+      (p) =>
+        Array.isArray(p.extras.elementIds) &&
+        p.extras.elementIds.includes('__sloped_drip_d1')
+    );
+    assert.equal(hasCustomDrip, true);
+  });
 });
+
 

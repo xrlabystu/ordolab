@@ -19,7 +19,10 @@ import type { AnalysisReport } from '@/lib/primitive-analyzer';
 import type { UnderlayState } from '@/lib/primitive-project';
 import type { DrawingAnchorRef } from '@/lib/anchor-point';
 import type { ExportQuality } from '@/lib/three-d/lod';
-import type { PedimentTympanumSpec } from '@/lib/three-d/tessellate';
+import type {
+  PedimentSlopedDripSpec,
+  PedimentTympanumSpec,
+} from '@/lib/three-d/tessellate';
 
 export type UnitMode = 'parts' | 'mm';
 export type ViewportTheme = 'light' | 'dark';
@@ -106,6 +109,7 @@ export interface ThreeDSessionState {
     returnDepthMm: number;
     elementPlacements: Record<string, PedimentElementPlacement>;
     tympanums: PedimentTympanumSpec[];
+    slopedDrips: PedimentSlopedDripSpec[];
   };
   lightingMode: LightingMode;
   lightPreset: LightPreset;
@@ -197,6 +201,7 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
     returnDepthMm: 220,
     elementPlacements: {},
     tympanums: [],
+    slopedDrips: [],
   },
   lightingMode: 'realistic',
   lightPreset: 'daylight',

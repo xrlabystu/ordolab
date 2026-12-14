@@ -87,7 +87,9 @@ import {
 import {
   buildSweepFrames,
   buildSweepPathPoints,
+  computeSlopedDripFromEdge,
   computeTympanumFromEdges,
+  isHorizontalEdge3D,
   sampleSegmentPoints2D,
   type HybridElementMode,
   type TessellationMeta,
@@ -240,6 +242,120 @@ function segmentsEqual3D(s1: Vec3Segment, s2: Vec3Segment, eps = 0.08): boolean 
     (dist(s1.a, s2.a) <= eps && dist(s1.b, s2.b) <= eps) ||
     (dist(s1.a, s2.b) <= eps && dist(s1.b, s2.a) <= eps)
   );
+}
+
+export function pickPedimentEdgeFromScreenPos(options: {
+  edges: Float32Array;
+  camera: THREE.Camera;
+  viewportWidth: number;
+  viewportHeight: number;
+  px: number;
+  py: number;
+  mesh: THREE.Object3D | null;
+  horizontalOnly?: boolean;
+  maxDistPx?: number;
+}): Vec3Segment | null {
+  const {
+    edges,
+    camera,
+    viewportWidth,
+    viewportHeight,
+    px,
+    py,
+    mesh,
+    horizontalOnly = false,
+    maxDistPx = 12,
+  } = options;
+  if (viewportWidth <= 0 || viewportHeight <= 0 || edges.length < 6) {
+    return null;
+  }
+
+  const ndc = new THREE.Vector2(
+    (px / viewportWidth) * 2 - 1,
+    -(py / viewportHeight) * 2 + 1
+  );
+  const raycaster = new THREE.Raycaster();
+  raycaster.setFromCamera(ndc, camera);
+  const frontHit = mesh ? raycaster.intersectObject(mesh, false)[0] ?? null : null;
+
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const pA = new THREE.Vector3();
+  const pB = new THREE.Vector3();
+  const ptOnRay = new THREE.Vector3();
+  const ptOnSeg = new THREE.Vector3();
+
+  const candidates: Array<{
+    seg: Vec3Segment;
+    distPx: number;
+    camDist: number;
+    ptOnSeg: THREE.Vector3;
+  }> = [];
+
+  for (let i = 0; i + 5 < edges.length; i += 6) {
+    vA.set(edges[i], edges[i + 1], edges[i + 2]);
+    vB.set(edges[i + 3], edges[i + 4], edges[i + 5]);
+
+    if (horizontalOnly && !isHorizontalEdge3D(vA, vB)) continue;
+
+    pA.copy(vA).project(camera);
+    pB.copy(vB).project(camera);
+    if (pA.z > 1 && pB.z > 1) continue;
+
+    const ax = (pA.x * 0.5 + 0.5) * viewportWidth;
+    const ay = (-pA.y * 0.5 + 0.5) * viewportHeight;
+    const bx = (pB.x * 0.5 + 0.5) * viewportWidth;
+    const by = (-pB.y * 0.5 + 0.5) * viewportHeight;
+
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    let t = 0;
+    if (lenSq > 1e-6) {
+      t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+    }
+    const distPx = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+    if (distPx > maxDistPx) continue;
+
+    // Exact 3D closest point along the segment to the camera ray (avoids perspective lerp skew)
+    raycaster.ray.distanceSqToSegment(vA, vB, ptOnRay, ptOnSeg);
+    const camDist = camera.position.distanceTo(ptOnSeg);
+
+    candidates.push({
+      seg: {
+        a: { x: vA.x, y: vA.y, z: vA.z },
+        b: { x: vB.x, y: vB.y, z: vB.z },
+      },
+      distPx,
+      camDist,
+      ptOnSeg: ptOnSeg.clone(),
+    });
+  }
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((c1, c2) => {
+    if (Math.abs(c1.distPx - c2.distPx) > 1.5) {
+      return c1.distPx - c2.distPx;
+    }
+    return c1.camDist - c2.camDist;
+  });
+
+  const occRay = new THREE.Raycaster();
+  const dir = new THREE.Vector3();
+  for (const c of candidates) {
+    if (mesh && frontHit && c.camDist > frontHit.distance + 12.0) {
+      dir.copy(c.ptOnSeg).sub(camera.position).normalize();
+      occRay.set(camera.position, dir);
+      const occHits = occRay.intersectObject(mesh, false);
+      if (occHits.length > 0 && occHits[0].distance < c.camDist - 12.0) {
+        continue;
+      }
+    }
+    return c.seg;
+  }
+
+  return null;
 }
 
 function appendPedimentEdgeHighlight(
@@ -629,6 +745,38 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     );
   }, [selectedPedimentEdges]);
 
+  // Pediment single-edge sloped drip ("Наклонный слезник") creation state
+  const [dripEdgePickMode, setDripEdgePickMode] = useState(false);
+  const [selectedDripEdge, setSelectedDripEdge] = useState<Vec3Segment | null>(
+    null
+  );
+  const [dripDraftAngleDeg, setDripDraftAngleDeg] = useState(15);
+  const [dripDraftDistanceOverrideMm, setDripDraftDistanceOverrideMm] =
+    useState<number | null>(null);
+  const [dripDraftFlipSide, setDripDraftFlipSide] = useState(false);
+  const isDripEdgePickActive =
+    threeDState.operator === 'pediment' && dripEdgePickMode;
+  const isAnyPedimentEdgePickActive =
+    isPedimentEdgePickActive || isDripEdgePickActive;
+
+  const effectiveDripDraftDistanceMm =
+    dripDraftDistanceOverrideMm ?? threeDState.pediment.returnDepthMm;
+
+  const slopedDripCandidate = useMemo(() => {
+    if (!selectedDripEdge) return null;
+    return computeSlopedDripFromEdge(
+      selectedDripEdge,
+      effectiveDripDraftDistanceMm,
+      dripDraftAngleDeg,
+      dripDraftFlipSide
+    );
+  }, [
+    selectedDripEdge,
+    effectiveDripDraftDistanceMm,
+    dripDraftAngleDeg,
+    dripDraftFlipSide,
+  ]);
+
   // Path tracing state
   const [pathTracePaused, setPathTracePaused] = useState(false);
   const [pathTraceSamples, setPathTraceSamples] = useState(0);
@@ -801,6 +949,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               returnDepthMm: threeDState.pediment.returnDepthMm,
               elementPlacements: threeDState.pediment.elementPlacements,
               tympanums: threeDState.pediment.tympanums,
+              slopedDrips: threeDState.pediment.slopedDrips,
             },
           };
           break;
@@ -1621,7 +1770,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     }
 
     const showStructuralEdges =
-      threeDState.showOutline || isPedimentEdgePickActive;
+      threeDState.showOutline || isAnyPedimentEdgePickActive;
     outlineGroup.visible = showStructuralEdges;
     if (
       !showStructuralEdges ||
@@ -1631,13 +1780,64 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       return;
     }
 
+    if (isDripEdgePickActive) {
+      const edges = tessResult.edgePositions;
+      const horizPos: number[] = [];
+      const otherPos: number[] = [];
+      for (let i = 0; i + 5 < edges.length; i += 6) {
+        const a = { x: edges[i], y: edges[i + 1], z: edges[i + 2] };
+        const b = { x: edges[i + 3], y: edges[i + 4], z: edges[i + 5] };
+        const target = isHorizontalEdge3D(a, b) ? horizPos : otherPos;
+        target.push(a.x, a.y, a.z, b.x, b.y, b.z);
+      }
+
+      if (otherPos.length >= 6) {
+        const otherGeo = new THREE.BufferGeometry();
+        otherGeo.setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute(otherPos, 3)
+        );
+        const otherMat = new THREE.LineBasicMaterial({
+          color: isDarkUi ? '#64748b' : '#94a3b8',
+          depthTest: true,
+          depthWrite: false,
+          transparent: true,
+          opacity: 0.25,
+        });
+        const otherLines = new THREE.LineSegments(otherGeo, otherMat);
+        otherLines.name = 'StructuralOutlineOtherLines';
+        otherLines.renderOrder = 3;
+        outlineGroup.add(otherLines);
+      }
+
+      if (horizPos.length >= 6) {
+        const horizGeo = new THREE.BufferGeometry();
+        horizGeo.setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute(horizPos, 3)
+        );
+        const horizMat = new THREE.LineBasicMaterial({
+          color: isDarkUi ? '#e2e8f0' : '#0f172a',
+          depthTest: true,
+          depthWrite: false,
+          transparent: true,
+          opacity: 0.96,
+        });
+        const horizLines = new THREE.LineSegments(horizGeo, horizMat);
+        horizLines.name = 'StructuralOutlineHorizontalLines';
+        horizLines.renderOrder = 4;
+        outlineGroup.add(horizLines);
+      }
+      return;
+    }
+
     const edgeGeo = new THREE.BufferGeometry();
     edgeGeo.setAttribute(
       'position',
       new THREE.BufferAttribute(tessResult.edgePositions, 3)
     );
     const edgeMat = new THREE.LineBasicMaterial({
-      color: isPedimentEdgePickActive
+      color: isAnyPedimentEdgePickActive
         ? isDarkUi
           ? '#94a3b8'
           : '#334155'
@@ -1645,13 +1845,19 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       depthTest: true,
       depthWrite: false,
       transparent: true,
-      opacity: isPedimentEdgePickActive ? 0.95 : isDarkUi ? 0.9 : 0.92,
+      opacity: isAnyPedimentEdgePickActive ? 0.95 : isDarkUi ? 0.9 : 0.92,
     });
     const lines = new THREE.LineSegments(edgeGeo, edgeMat);
     lines.name = 'StructuralOutlineLines';
     lines.renderOrder = 4;
     outlineGroup.add(lines);
-  }, [tessResult, threeDState.showOutline, isPedimentEdgePickActive, isDarkUi]);
+  }, [
+    tessResult,
+    threeDState.showOutline,
+    isAnyPedimentEdgePickActive,
+    isDripEdgePickActive,
+    isDarkUi,
+  ]);
 
   // Pediment selected edges + hovered edge + tympanum polygon preview
   useEffect(() => {
@@ -1677,10 +1883,16 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       ? Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y, 100)
       : 400;
 
+    const isHoveredAlreadySelected =
+      hoveredPedimentEdge !== null &&
+      (selectedPedimentEdges.some((s) => segmentsEqual3D(s, hoveredPedimentEdge)) ||
+        (selectedDripEdge !== null &&
+          segmentsEqual3D(selectedDripEdge, hoveredPedimentEdge)));
+
     if (
       hoveredPedimentEdge &&
-      isPedimentEdgePickActive &&
-      !selectedPedimentEdges.some((s) => segmentsEqual3D(s, hoveredPedimentEdge))
+      isAnyPedimentEdgePickActive &&
+      !isHoveredAlreadySelected
     ) {
       appendPedimentEdgeHighlight(group, hoveredPedimentEdge, '#38bdf8', 9, false, span);
     }
@@ -1725,12 +1937,62 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       pMesh.renderOrder = 8;
       group.add(pMesh);
     }
+
+    if (selectedDripEdge) {
+      appendPedimentEdgeHighlight(group, selectedDripEdge, '#10b981', 10, true, span);
+    }
+
+    if (slopedDripCandidate?.valid) {
+      appendPedimentEdgeHighlight(
+        group,
+        slopedDripCandidate.offsetEdge,
+        '#f59e0b',
+        10,
+        true,
+        span
+      );
+      const poly = slopedDripCandidate.polygon;
+      const pos = [
+        poly[0].x,
+        poly[0].y,
+        poly[0].z,
+        poly[1].x,
+        poly[1].y,
+        poly[1].z,
+        poly[2].x,
+        poly[2].y,
+        poly[2].z,
+        poly[0].x,
+        poly[0].y,
+        poly[0].z,
+        poly[2].x,
+        poly[2].y,
+        poly[2].z,
+        poly[3].x,
+        poly[3].y,
+        poly[3].z,
+      ];
+      const pGeo = new THREE.BufferGeometry();
+      pGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      const pMat = new THREE.MeshBasicMaterial({
+        color: '#06b6d4',
+        transparent: true,
+        opacity: 0.26,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const pMesh = new THREE.Mesh(pGeo, pMat);
+      pMesh.renderOrder = 8;
+      group.add(pMesh);
+    }
   }, [
     threeDState.operator,
-    isPedimentEdgePickActive,
+    isAnyPedimentEdgePickActive,
     selectedPedimentEdges,
     hoveredPedimentEdge,
     tympanumCandidate,
+    selectedDripEdge,
+    slopedDripCandidate,
     tessResult,
   ]);
 
@@ -2226,7 +2488,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
   const pickEdgeAtClientPos = (
     clientX: number,
-    clientY: number
+    clientY: number,
+    horizontalOnly = false
   ): Vec3Segment | null => {
     const canvas = canvasRef.current;
     const camera = cameraRef.current;
@@ -2236,70 +2499,28 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
-    const px = clientX - rect.left;
-    const py = clientY - rect.top;
-    const frontHit = raycastHitAtEvent(clientX, clientY);
-    const maxCamDist = frontHit ? frontHit.distance + 8.0 : Infinity;
-
-    const vA = new THREE.Vector3();
-    const vB = new THREE.Vector3();
-    const pA = new THREE.Vector3();
-    const pB = new THREE.Vector3();
-    const hitPt = new THREE.Vector3();
-
-    let bestDistPx = 12;
-    let bestCamDist = Infinity;
-    let bestSeg: Vec3Segment | null = null;
-
-    for (let i = 0; i + 5 < edges.length; i += 6) {
-      vA.set(edges[i], edges[i + 1], edges[i + 2]);
-      vB.set(edges[i + 3], edges[i + 4], edges[i + 5]);
-
-      pA.copy(vA).project(camera);
-      pB.copy(vB).project(camera);
-      if (pA.z > 1 && pB.z > 1) continue;
-
-      const ax = (pA.x * 0.5 + 0.5) * rect.width;
-      const ay = (-pA.y * 0.5 + 0.5) * rect.height;
-      const bx = (pB.x * 0.5 + 0.5) * rect.width;
-      const by = (-pB.y * 0.5 + 0.5) * rect.height;
-
-      const dx = bx - ax;
-      const dy = by - ay;
-      const lenSq = dx * dx + dy * dy;
-      let t = 0;
-      if (lenSq > 1e-6) {
-        t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
-      }
-      const distPx = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-      if (distPx > bestDistPx) continue;
-
-      hitPt.lerpVectors(vA, vB, t);
-      const camDist = camera.position.distanceTo(hitPt);
-      if (camDist > maxCamDist) continue;
-
-      if (
-        distPx < bestDistPx - 0.5 ||
-        (Math.abs(distPx - bestDistPx) <= 0.5 && camDist < bestCamDist)
-      ) {
-        bestDistPx = distPx;
-        bestCamDist = camDist;
-        bestSeg = {
-          a: { x: vA.x, y: vA.y, z: vA.z },
-          b: { x: vB.x, y: vB.y, z: vB.z },
-        };
-      }
-    }
-
-    return bestSeg;
+    return pickPedimentEdgeFromScreenPos({
+      edges,
+      camera,
+      viewportWidth: rect.width,
+      viewportHeight: rect.height,
+      px: clientX - rect.left,
+      py: clientY - rect.top,
+      mesh: mainMeshRef.current,
+      horizontalOnly,
+    });
   };
 
   const handleCanvasPointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isPedimentEdgePickActive) {
+    if (!isAnyPedimentEdgePickActive) {
       if (hoveredPedimentEdge !== null) setHoveredPedimentEdge(null);
       return;
     }
-    const picked = pickEdgeAtClientPos(ev.clientX, ev.clientY);
+    const picked = pickEdgeAtClientPos(
+      ev.clientX,
+      ev.clientY,
+      isDripEdgePickActive
+    );
     if (!picked) {
       if (hoveredPedimentEdge !== null) setHoveredPedimentEdge(null);
       return;
@@ -2317,7 +2538,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
     // In Pediment edge-picking mode, select up to 2 coplanar edges
     if (isPedimentEdgePickActive) {
-      const pickedEdge = pickEdgeAtClientPos(ev.clientX, ev.clientY);
+      const pickedEdge = pickEdgeAtClientPos(ev.clientX, ev.clientY, false);
       if (pickedEdge) {
         setSelectedPedimentEdges((prev) => {
           const existingIdx = prev.findIndex((s) =>
@@ -2331,6 +2552,17 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
           }
           return [prev[1], pickedEdge];
         });
+      }
+      return;
+    }
+
+    // In Pediment single-edge sloped drip picking mode, select 1 horizontal edge only
+    if (isDripEdgePickActive) {
+      const pickedEdge = pickEdgeAtClientPos(ev.clientX, ev.clientY, true);
+      if (pickedEdge) {
+        setSelectedDripEdge((prev) =>
+          prev && segmentsEqual3D(prev, pickedEdge) ? null : pickedEdge
+        );
       }
       return;
     }
@@ -2563,6 +2795,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             returnDepthMm: threeDState.pediment.returnDepthMm,
             elementPlacements: threeDState.pediment.elementPlacements,
             tympanums: threeDState.pediment.tympanums,
+            slopedDrips: threeDState.pediment.slopedDrips,
           },
         };
     }
@@ -4150,7 +4383,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       type="button"
                       aria-pressed={pedimentEdgePickMode}
                       onClick={() => {
-                        setPedimentEdgePickMode((v) => !v);
+                        setPedimentEdgePickMode((v) => {
+                          const next = !v;
+                          if (next) setDripEdgePickMode(false);
+                          return next;
+                        });
                         setHoveredPedimentEdge(null);
                       }}
                       className={`flex-1 py-1.5 px-2 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
@@ -4262,6 +4499,319 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+
+                {/* Sloped drip ("Наклонный слезник") by 1 edge */}
+                <div className="pt-2 border-t border-slate-200 dark:border-neutral-800 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">Наклонный слезник</span>
+                    <span className="font-mono text-[10px] text-slate-500 dark:text-neutral-400">
+                      {selectedDripEdge ? '1/1 ребро' : '0/1 ребро'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={dripEdgePickMode}
+                      onClick={() => {
+                        setDripEdgePickMode((v) => {
+                          const next = !v;
+                          if (next) setPedimentEdgePickMode(false);
+                          return next;
+                        });
+                        setHoveredPedimentEdge(null);
+                      }}
+                      className={`flex-1 py-1.5 px-2 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
+                        dripEdgePickMode
+                          ? 'bg-sky-600 text-white border-transparent'
+                          : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                      }`}
+                    >
+                      {dripEdgePickMode ? 'Выбор ребра (вкл.)' : 'Выбрать ребро'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!slopedDripCandidate?.valid}
+                      onClick={() => {
+                        if (!selectedDripEdge || !slopedDripCandidate?.valid) return;
+                        const id = `drip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                        const edge = selectedDripEdge;
+                        const distanceMm = effectiveDripDraftDistanceMm;
+                        const angleDeg = dripDraftAngleDeg;
+                        const flipSide = dripDraftFlipSide;
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          pediment: {
+                            ...prev.pediment,
+                            slopedDrips: [
+                              ...prev.pediment.slopedDrips,
+                              { id, edge, distanceMm, angleDeg, flipSide },
+                            ],
+                          },
+                        }));
+                        setSelectedDripEdge(null);
+                        setHoveredPedimentEdge(null);
+                        setDripDraftAngleDeg(15);
+                        setDripDraftDistanceOverrideMm(null);
+                        setDripDraftFlipSide(false);
+                      }}
+                      className={`py-1.5 px-3 rounded text-[11px] font-semibold transition-colors ${
+                        slopedDripCandidate?.valid
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                          : 'bg-slate-200 dark:bg-neutral-800 text-slate-400 dark:text-neutral-500 cursor-not-allowed'
+                      }`}
+                    >
+                      Создать
+                    </button>
+                  </div>
+
+                  {selectedDripEdge && (
+                    <div className="p-2 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 space-y-1.5 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Угол наклона (°)</span>
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={-85}
+                            max={85}
+                            step={0.5}
+                            aria-label="Угол наклона нового слезника (°)"
+                            value={dripDraftAngleDeg}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (Number.isFinite(val)) {
+                                setDripDraftAngleDeg(Math.max(-85, Math.min(85, val)));
+                              }
+                            }}
+                            className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setDripDraftFlipSide((v) => !v)}
+                            className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-[10px] cursor-pointer hover:bg-slate-100 dark:hover:bg-neutral-800"
+                          >
+                            Сторона
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Расстояние (мм)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={2000}
+                          step={1}
+                          aria-label="Расстояние нового слезника (мм)"
+                          value={effectiveDripDraftDistanceMm}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            if (Number.isFinite(val)) {
+                              setDripDraftDistanceOverrideMm(Math.max(0, val));
+                            }
+                          }}
+                          className="w-20 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 text-[10px] leading-snug">
+                    <span
+                      className={
+                        slopedDripCandidate && !slopedDripCandidate.valid
+                          ? 'text-red-600 dark:text-red-400'
+                          : slopedDripCandidate?.valid
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-500 dark:text-neutral-400'
+                      }
+                    >
+                      {!selectedDripEdge
+                        ? `Включите «Выбрать ребро» и отметьте 1 горизонтальное ребро (вынос ${threeDState.pediment.returnDepthMm} мм, наклон 15°).`
+                        : slopedDripCandidate?.valid
+                          ? 'Плоскость готова — нажмите «Создать».'
+                          : slopedDripCandidate?.reason}
+                    </span>
+                    {selectedDripEdge && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDripEdge(null);
+                          setHoveredPedimentEdge(null);
+                          setDripDraftAngleDeg(15);
+                          setDripDraftDistanceOverrideMm(null);
+                          setDripDraftFlipSide(false);
+                        }}
+                        className="shrink-0 text-slate-500 hover:text-slate-800 dark:hover:text-neutral-200 underline cursor-pointer"
+                      >
+                        Сбросить
+                      </button>
+                    )}
+                  </div>
+
+                  {threeDState.pediment.slopedDrips.length > 0 && (
+                    <ul
+                      aria-label="Список созданных слезников"
+                      className="space-y-1.5 max-h-56 overflow-y-auto"
+                    >
+                      {threeDState.pediment.slopedDrips.map((drip, idx) => {
+                        const info = computeSlopedDripFromEdge(
+                          drip.edge,
+                          drip.distanceMm,
+                          drip.angleDeg,
+                          Boolean(drip.flipSide)
+                        );
+                        const updateDrip = (
+                          patch: Partial<{
+                            distanceMm: number;
+                            angleDeg: number;
+                            flipSide: boolean;
+                          }>
+                        ) => {
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            pediment: {
+                              ...prev.pediment,
+                              slopedDrips: prev.pediment.slopedDrips.map((item) =>
+                                item.id === drip.id ? { ...item, ...patch } : item
+                              ),
+                            },
+                          }));
+                        };
+                        return (
+                          <li
+                            key={drip.id}
+                            className="p-2 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 space-y-1.5 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-mono font-medium">
+                                Слезник #{idx + 1}
+                                {info.valid
+                                  ? ` · ${Math.round(info.areaMm2).toLocaleString('ru-RU')} мм²`
+                                  : ''}
+                              </span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  aria-label={`Сменить сторону слезника ${idx + 1}`}
+                                  onClick={() =>
+                                    updateDrip({ flipSide: !drip.flipSide })
+                                  }
+                                  className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-[10px] hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                                >
+                                  Сторона
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Удалить слезник ${idx + 1}`}
+                                  onClick={() =>
+                                    setThreeDState((prev) => ({
+                                      ...prev,
+                                      pediment: {
+                                        ...prev.pediment,
+                                        slopedDrips:
+                                          prev.pediment.slopedDrips.filter(
+                                            (item) => item.id !== drip.id
+                                          ),
+                                      },
+                                    }))
+                                  }
+                                  className="p-0.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <label className="block space-y-0.5">
+                              <div className="flex items-center justify-between gap-2 text-[10px]">
+                                <span>Угол наклона</span>
+                                <input
+                                  type="number"
+                                  min={-85}
+                                  max={85}
+                                  step={0.5}
+                                  aria-label={`Угол наклона слезника ${idx + 1} (°)`}
+                                  value={drip.angleDeg}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    if (Number.isFinite(v)) {
+                                      updateDrip({
+                                        angleDeg: Math.max(-85, Math.min(85, v)),
+                                      });
+                                    }
+                                  }}
+                                  className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[10px] text-right"
+                                />
+                              </div>
+                              <input
+                                type="range"
+                                min={-85}
+                                max={85}
+                                step={0.5}
+                                aria-label={`Ползунок угла наклона слезника ${idx + 1}`}
+                                value={drip.angleDeg}
+                                onChange={(e) =>
+                                  updateDrip({ angleDeg: Number(e.target.value) })
+                                }
+                                className="w-full accent-amber-600"
+                              />
+                            </label>
+
+                            <label className="block space-y-0.5">
+                              <div className="flex items-center justify-between gap-2 text-[10px]">
+                                <span>Расстояние (мм)</span>
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={2000}
+                                    step={1}
+                                    aria-label={`Расстояние слезника ${idx + 1} (мм)`}
+                                    value={drip.distanceMm}
+                                    onChange={(e) => {
+                                      const v = Number(e.target.value);
+                                      if (Number.isFinite(v) && v >= 1) {
+                                        updateDrip({ distanceMm: v });
+                                      }
+                                    }}
+                                    className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[10px] text-right"
+                                  />
+                                  {threeDState.pediment.returnDepthMm > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateDrip({
+                                          distanceMm:
+                                            threeDState.pediment.returnDepthMm,
+                                        })
+                                      }
+                                      className="px-1 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-[9px] hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                                      title="Приравнять к длине угловых элементов"
+                                    >
+                                      = угл.
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={5}
+                                max={Math.max(500, Math.round(drip.distanceMm))}
+                                step={1}
+                                aria-label={`Ползунок расстояния слезника ${idx + 1}`}
+                                value={drip.distanceMm}
+                                onChange={(e) =>
+                                  updateDrip({ distanceMm: Number(e.target.value) })
+                                }
+                                className="w-full accent-amber-600"
+                              />
+                            </label>
                           </li>
                         );
                       })}
@@ -4511,7 +5061,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             onClick={handleCanvasClick}
             onDoubleClick={handleCanvasDoubleClick}
             className={`w-full h-full block outline-none ${
-              isPedimentEdgePickActive ? 'cursor-crosshair' : ''
+              isAnyPedimentEdgePickActive ? 'cursor-crosshair' : ''
             } ${
               threeDState.lightingMode === 'pathtraced' && webGpuSupported && !threeDState.mobileMode
                 ? 'hidden'

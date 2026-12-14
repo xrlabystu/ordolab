@@ -16,8 +16,10 @@ import {
 } from '../lib/pediment-engine';
 import {
   buildPedimentMesh,
+  computeSlopedDripFromEdge,
   computeTympanumFromEdges,
   countBoundaryEdgesByPosition,
+  isHorizontalEdge3D,
   sweepMitreProfile,
   type TessellationResult,
 } from '../lib/three-d/tessellate';
@@ -1042,5 +1044,115 @@ describe('Vignola Pediment Builder & Mitred 3D Sweep', () => {
       assert.ok(tympSemantic, 'Expected semanticRanges entry for custom tympanum');
     }
   });
+
+  it('computes single-edge sloped drip ("Наклонный слезник") at 15° and integrates into 3D pediment meshes', () => {
+    const frontEdge = {
+      a: { x: -800, y: 120, z: 165 },
+      b: { x: 800, y: 120, z: 165 },
+    };
+    const returnDist = 220;
+    const angleDeg = 15;
+
+    const drip = computeSlopedDripFromEdge(frontEdge, returnDist, angleDeg, false);
+    assert.equal(drip.valid, true);
+    if (drip.valid) {
+      assert.equal(drip.polygon.length, 4);
+      const rad = (angleDeg * Math.PI) / 180;
+      const expectedDz = -returnDist * Math.cos(rad);
+      const expectedDy = returnDist * Math.sin(rad);
+
+      // Offset segment must be shifted by exact returnDist along (-Z, +Y) at 15° from horizontal
+      assert.ok(Math.abs(drip.offsetEdge.a.x - frontEdge.a.x) < 1e-4);
+      assert.ok(Math.abs(drip.offsetEdge.a.y - (frontEdge.a.y + expectedDy)) < 1e-4);
+      assert.ok(Math.abs(drip.offsetEdge.a.z - (frontEdge.a.z + expectedDz)) < 1e-4);
+
+      const dist3D = Math.hypot(
+        drip.offsetEdge.a.x - frontEdge.a.x,
+        drip.offsetEdge.a.y - frontEdge.a.y,
+        drip.offsetEdge.a.z - frontEdge.a.z
+      );
+      assert.ok(Math.abs(dist3D - returnDist) < 1e-4);
+      assert.ok(Math.abs(drip.normal.y - Math.cos(rad)) < 1e-4);
+      assert.ok(Math.abs(drip.areaMm2 - 1600 * returnDist) < 1e-1);
+    }
+
+    // Flip side reverses horizontal offset to +Z
+    const flipped = computeSlopedDripFromEdge(frontEdge, returnDist, angleDeg, true);
+    assert.equal(flipped.valid, true);
+    if (flipped.valid) {
+      assert.ok(flipped.offsetEdge.a.z > frontEdge.a.z);
+    }
+
+    // Invalid inputs rejected cleanly
+    assert.equal(computeSlopedDripFromEdge(frontEdge, 0, 15).valid, false);
+    assert.equal(computeSlopedDripFromEdge(frontEdge, 220, 90).valid, false);
+
+    // Horizontal-only constraint: isHorizontalEdge3D and sloped/vertical edge rejection
+    assert.equal(isHorizontalEdge3D(frontEdge.a, frontEdge.b), true);
+    assert.equal(
+      isHorizontalEdge3D({ x: 800, y: 120, z: 165 }, { x: 800, y: 120, z: -55 }),
+      true
+    );
+    assert.equal(
+      isHorizontalEdge3D({ x: 0, y: 120, z: 0 }, { x: 100, y: 120, z: 100 }),
+      true
+    );
+
+    const rakingEdge = {
+      a: { x: -800, y: 120, z: 165 },
+      b: { x: 0, y: 451.37, z: 165 },
+    };
+    assert.equal(isHorizontalEdge3D(rakingEdge.a, rakingEdge.b), false);
+    const rakingDrip = computeSlopedDripFromEdge(rakingEdge, 220, 15, false);
+    assert.equal(rakingDrip.valid, false);
+    if (!rakingDrip.valid) {
+      assert.match(rakingDrip.reason, /горизонтальное ребро/i);
+    }
+
+    const verticalEdge = {
+      a: { x: 0, y: 0, z: 0 },
+      b: { x: 0, y: 100, z: 0 },
+    };
+    assert.equal(isHorizontalEdge3D(verticalEdge.a, verticalEdge.b), false);
+    const verticalDrip = computeSlopedDripFromEdge(verticalEdge, 220, 15, false);
+    assert.equal(verticalDrip.valid, false);
+
+    // Integrate into buildPedimentMesh on both fast-path (returnDepthMm=0) and general path (returnDepthMm=220)
+    const cornice = buildClassicalCorniceProfile();
+    const dripSpec = {
+      id: 'drip_1',
+      edge: frontEdge,
+      distanceMm: 220,
+      angleDeg: 15,
+      flipSide: false,
+    };
+    for (const returnDepthMm of [0, 220]) {
+      const baseMesh = buildPedimentMesh(cornice, {
+        pedimentWidth: 1600,
+        pedimentAngle: 22.5,
+        jointMode: 'mitre',
+        returnDepthMm,
+        lodLevel: 'mid',
+      });
+      const withDrip = buildPedimentMesh(cornice, {
+        pedimentWidth: 1600,
+        pedimentAngle: 22.5,
+        jointMode: 'mitre',
+        returnDepthMm,
+        lodLevel: 'mid',
+        slopedDrips: [dripSpec],
+      });
+
+      assertMeshCleanAndWatertight(withDrip, `PedimentSlopedDrip(return=${returnDepthMm})`);
+      // Quad sloped drip adds 2 front + 2 back = 4 triangles
+      assert.equal(withDrip.meta.triangleCount, baseMesh.meta.triangleCount + 4);
+      const dripRange = withDrip.meta.elementRanges.find(
+        (r) => r.elementId === '__sloped_drip_drip_1'
+      );
+      assert.ok(dripRange);
+      assert.equal(dripRange.elementName, 'Наклонный слезник');
+    }
+  });
 });
+
 

@@ -20,6 +20,8 @@ import type { UnderlayState } from '@/lib/primitive-project';
 import type { DrawingAnchorRef } from '@/lib/anchor-point';
 import type { ExportQuality } from '@/lib/three-d/lod';
 import type {
+  OpeningAnchorMode,
+  OpeningPathKind,
   PedimentSlopedDripSpec,
   PedimentTympanumSpec,
 } from '@/lib/three-d/tessellate';
@@ -34,7 +36,8 @@ export type ThreeDOperator =
   | 'loft'
   | 'hybrid'
   | 'square'
-  | 'pediment';
+  | 'pediment'
+  | 'opening';
 export type LightingMode = 'draft' | 'analysis' | 'realistic' | 'pathtraced';
 export type LightPreset = 'daylight' | 'studio' | 'antique' | 'shadow_study';
 export type PedimentElementPlacement = 'both' | 'top' | 'bottom';
@@ -110,6 +113,22 @@ export interface ThreeDSessionState {
     elementPlacements: Record<string, PedimentElementPlacement>;
     tympanums: PedimentTympanumSpec[];
     slopedDrips: PedimentSlopedDripSpec[];
+  };
+  opening: {
+    pathKind: OpeningPathKind;
+    widthMm: number;
+    heightMm: number;
+    archRiseMm: number;
+    customPoints: Array<{ x: number; y: number; z: number }>;
+    closedPath: boolean;
+    profileDepthMm: number | null;
+    profileWidthMm: number | null;
+    lockProportions: boolean;
+    rotationDeg: number;
+    mirrorProfile: boolean;
+    anchorMode: OpeningAnchorMode;
+    offsetOutwardMm: number;
+    offsetZMm: number;
   };
   lightingMode: LightingMode;
   lightPreset: LightPreset;
@@ -202,6 +221,27 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
     elementPlacements: {},
     tympanums: [],
     slopedDrips: [],
+  },
+  opening: {
+    pathKind: 'u_vertical',
+    widthMm: 900,
+    heightMm: 1500,
+    archRiseMm: 450,
+    customPoints: [
+      { x: -450, y: 0, z: 0 },
+      { x: -450, y: 1500, z: 0 },
+      { x: 450, y: 1500, z: 0 },
+      { x: 450, y: 0, z: 0 },
+    ],
+    closedPath: false,
+    profileDepthMm: null,
+    profileWidthMm: null,
+    lockProportions: true,
+    rotationDeg: 0,
+    mirrorProfile: false,
+    anchorMode: 'inner',
+    offsetOutwardMm: 0,
+    offsetZMm: 0,
   },
   lightingMode: 'realistic',
   lightPreset: 'daylight',

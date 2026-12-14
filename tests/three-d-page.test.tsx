@@ -1025,5 +1025,82 @@ describe('/3d ThreeDViewer smoke test', () => {
 
     geo.dispose();
   });
+
+  it('renders and updates controls for the Opening ("Проем") 3D operator', () => {
+    const view = render(
+      React.createElement(
+        CadSessionProvider,
+        null,
+        React.createElement(ThreeDViewer)
+      )
+    );
+
+    const openingBtn = view.getByRole('button', { name: 'Проем' });
+    fireEvent.click(openingBtn);
+
+    // Default U-vertical mode and presets
+    const uShapeBtn = view.getByRole('button', { name: 'П-образный' });
+    assert.equal(uShapeBtn.getAttribute('aria-pressed'), 'true');
+    assert.ok(view.getByLabelText('Профиль наличника'));
+
+    const widthInput = view.getByLabelText('Ширина проема (мм)') as HTMLInputElement;
+    const heightInput = view.getByLabelText('Высота проема (мм)') as HTMLInputElement;
+    assert.equal(widthInput.value, '900');
+    assert.equal(heightInput.value, '1500');
+
+    // Preset Door 800x2100
+    fireEvent.click(view.getByRole('button', { name: 'Дверь 800×2100' }));
+    assert.equal(widthInput.value, '800');
+    assert.equal(heightInput.value, '2100');
+
+    // Arched mode reveals arch rise input + R = W/2 quick button
+    fireEvent.click(view.getByRole('button', { name: 'Арочный' }));
+    const archInput = view.getByLabelText('Подъём арки (мм)') as HTMLInputElement;
+    fireEvent.click(view.getByRole('button', { name: 'R = W/2' }));
+    assert.equal(archInput.value, '400');
+
+    // Custom path renders interactive SketchPad defaulting to XY vertical plane
+    fireEvent.click(view.getByRole('button', { name: 'Свой путь' }));
+    assert.equal(
+      view.getByRole('button', { name: /XY/ }).getAttribute('aria-pressed'),
+      'true'
+    );
+    assert.ok(view.getByText('Замкнуть контур пути'));
+
+    // Profile-to-path binding controls
+    const outerAnchorBtn = view.getByRole('button', { name: 'Внеш.' });
+    fireEvent.click(outerAnchorBtn);
+    assert.equal(outerAnchorBtn.getAttribute('aria-pressed'), 'true');
+
+    const rotInput = view.getByLabelText('Поворот сечения (°)') as HTMLInputElement;
+    fireEvent.click(view.getByRole('button', { name: '90°' }));
+    assert.equal(rotInput.value, '90');
+
+    const mirrorBtn = view.getByRole('button', { name: 'Зеркально' });
+    fireEvent.click(mirrorBtn);
+    assert.equal(mirrorBtn.getAttribute('aria-pressed'), 'true');
+
+    const offsetOutward = view.getByLabelText('Смещение от пути (мм)') as HTMLInputElement;
+    fireEvent.change(offsetOutward, { target: { value: '25' } });
+    assert.equal(offsetOutward.value, '25');
+
+    const offsetZ = view.getByLabelText('Вынос от стены Z (мм)') as HTMLInputElement;
+    fireEvent.change(offsetZ, { target: { value: '15' } });
+    assert.equal(offsetZ.value, '15');
+
+    const depthInput = view.getByLabelText('Вынос профиля (мм)') as HTMLInputElement;
+    const widthSectionInput = view.getByLabelText('Ширина планки (мм)') as HTMLInputElement;
+    const initialDepth = Number(depthInput.value);
+    const initialSectionW = Number(widthSectionInput.value);
+    const nextDepth = initialDepth === 80 ? 120 : 80;
+    fireEvent.change(depthInput, { target: { value: String(nextDepth) } });
+    assert.equal(depthInput.value, String(nextDepth));
+    const expectedSectionW = (initialSectionW * nextDepth) / initialDepth;
+    assert.ok(
+      Math.abs(Number(widthSectionInput.value) - expectedSectionW) <= 1.5,
+      `Expected proportional scaling (${widthSectionInput.value} vs ${expectedSectionW})`
+    );
+  });
 });
+
 

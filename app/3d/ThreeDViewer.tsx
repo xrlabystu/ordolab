@@ -89,9 +89,12 @@ import {
   buildSweepPathPoints,
   computeSlopedDripFromEdge,
   computeTympanumFromEdges,
+  getOpeningOverlayData,
   isHorizontalEdge3D,
   sampleSegmentPoints2D,
   type HybridElementMode,
+  type OpeningAnchorMode,
+  type OpeningPathKind,
   type TessellationMeta,
   type TessellationResult,
   type Vec3Segment,
@@ -953,6 +956,28 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             },
           };
           break;
+        case 'opening':
+          payload = {
+            operator: 'opening',
+            profile: activeProfile,
+            params: {
+              ...commonOpts,
+              pathKind: threeDState.opening.pathKind,
+              widthMm: threeDState.opening.widthMm,
+              heightMm: threeDState.opening.heightMm,
+              archRiseMm: threeDState.opening.archRiseMm,
+              customPoints: threeDState.opening.customPoints,
+              closedPath: threeDState.opening.closedPath,
+              profileDepthMm: threeDState.opening.profileDepthMm,
+              profileWidthMm: threeDState.opening.profileWidthMm,
+              rotationDeg: threeDState.opening.rotationDeg,
+              mirrorProfile: threeDState.opening.mirrorProfile,
+              anchorMode: threeDState.opening.anchorMode,
+              offsetOutwardMm: threeDState.opening.offsetOutwardMm,
+              offsetZMm: threeDState.opening.offsetZMm,
+            },
+          };
+          break;
       }
 
       try {
@@ -986,6 +1011,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     threeDState.hybrid,
     threeDState.square,
     threeDState.pediment,
+    threeDState.opening,
     threeDState.mobileMode,
     threeDState.economyMode,
   ]);
@@ -2020,8 +2046,34 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       return;
     }
 
-    const yOffset = activeProfile.bounds.minY;
     const lodCfg = getLodConfig(effectiveLod);
+    const openingOverlay =
+      threeDState.operator === 'opening'
+        ? getOpeningOverlayData(
+            activeProfile,
+            {
+              pathKind: threeDState.opening.pathKind,
+              widthMm: threeDState.opening.widthMm,
+              heightMm: threeDState.opening.heightMm,
+              archRiseMm: threeDState.opening.archRiseMm,
+              customPoints: threeDState.opening.customPoints,
+              closedPath: threeDState.opening.closedPath,
+              profileDepthMm: threeDState.opening.profileDepthMm,
+              profileWidthMm: threeDState.opening.profileWidthMm,
+              rotationDeg: threeDState.opening.rotationDeg,
+              mirrorProfile: threeDState.opening.mirrorProfile,
+              anchorMode: threeDState.opening.anchorMode,
+              offsetOutwardMm: threeDState.opening.offsetOutwardMm,
+              offsetZMm: threeDState.opening.offsetZMm,
+            },
+            effectiveLod
+          )
+        : null;
+    const overlayProfile = openingOverlay?.scaledProfile ?? activeProfile;
+    const overlayElementsInfo = openingOverlay
+      ? extractProfileElementsInfo(overlayProfile)
+      : profileElementsInfo;
+    const yOffset = overlayProfile.bounds.minY;
 
     // Determine exact 3D placement matching active operator's profile cross-section
     let mapPt2DTo3D: (px: number, py: number) => THREE.Vector3;
@@ -2064,6 +2116,14 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       const xOff = activeProfile.bounds.minX;
       mapPt2DTo3D = (px, py) =>
         new THREE.Vector3(-halfW - dxMitre * py, py, px - xOff);
+    } else if (openingOverlay?.startFrame) {
+      const f0 = openingOverlay.startFrame;
+      mapPt2DTo3D = (px, py) =>
+        new THREE.Vector3(
+          f0.origin.x + f0.right.x * px + f0.up.x * py - f0.tangent.x * 0.35,
+          f0.origin.y + f0.right.y * px + f0.up.y * py - f0.tangent.y * 0.35,
+          f0.origin.z + f0.right.z * px + f0.up.z * py - f0.tangent.z * 0.35
+        );
     } else {
       // Revolve & Hybrid: source meridian cross-section lies at Z = 0
       mapPt2DTo3D = (px, py) => new THREE.Vector3(px, py, 0);
@@ -2108,8 +2168,29 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       }
     }
 
+    // Draw opening trajectory guide in Opening mode
+    if (openingOverlay && openingOverlay.path.length >= 2) {
+      const guidePts = openingOverlay.path.map(
+        (p) => new THREE.Vector3(p.x, p.y, p.z - 0.5)
+      );
+      if (openingOverlay.closedPath) {
+        guidePts.push(guidePts[0].clone());
+      }
+      const pathGeo = new THREE.BufferGeometry().setFromPoints(guidePts);
+      const pathMat = new THREE.LineBasicMaterial({
+        color: '#10b981',
+        depthTest: false,
+        depthWrite: false,
+        transparent: true,
+        opacity: 0.78,
+      });
+      const pathLine = new THREE.Line(pathGeo, pathMat);
+      pathLine.renderOrder = 14;
+      overlayGroup.add(pathLine);
+    }
+
     // Draw clickable curves per profile segment (dual pass: foreground + X-ray through solid)
-    for (const seg of activeProfile.segments) {
+    for (const seg of overlayProfile.segments) {
       const pts2d = sampleSegmentPoints2D(seg, yOffset, pxPerMm, effectiveLod);
       if (pts2d.length < 2) continue;
 
@@ -2162,8 +2243,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     }
 
     // Subtle closing contour lines
-    if (activeProfile.closingSegments.length > 0) {
-      for (const seg of activeProfile.closingSegments) {
+    if (overlayProfile.closingSegments.length > 0) {
+      for (const seg of overlayProfile.closingSegments) {
         const pts3d = [
           mapPt2DTo3D(seg.start.x, seg.start.y - yOffset),
           mapPt2DTo3D(seg.end.x, seg.end.y - yOffset),
@@ -2185,10 +2266,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     // Node markers at start/end of each architectural element for crisp visual boundaries & picking
     const profileDiag = Math.max(
       40,
-      Math.hypot(activeProfile.bounds.widthMm, activeProfile.bounds.heightMm)
+      Math.hypot(overlayProfile.bounds.widthMm, overlayProfile.bounds.heightMm)
     );
     const nodeRadius = Math.max(1.2, Math.min(4.5, profileDiag * 0.011));
-    for (const elInfo of profileElementsInfo) {
+    for (const elInfo of overlayElementsInfo) {
       const isSelected = selectedElementId === elInfo.elementId;
       const hybridMode: HybridElementMode | null =
         threeDState.operator === 'hybrid'
@@ -2240,6 +2321,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     threeDState.sweep,
     threeDState.loft.axis,
     threeDState.hybrid,
+    threeDState.opening,
     selectedElementId,
     effectiveLod,
     pxPerMm,
@@ -2798,6 +2880,26 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             slopedDrips: threeDState.pediment.slopedDrips,
           },
         };
+      case 'opening':
+        return {
+          operator: 'opening',
+          profile: activeProfile,
+          params: {
+            pathKind: threeDState.opening.pathKind,
+            widthMm: threeDState.opening.widthMm,
+            heightMm: threeDState.opening.heightMm,
+            archRiseMm: threeDState.opening.archRiseMm,
+            customPoints: threeDState.opening.customPoints,
+            closedPath: threeDState.opening.closedPath,
+            profileDepthMm: threeDState.opening.profileDepthMm,
+            profileWidthMm: threeDState.opening.profileWidthMm,
+            rotationDeg: threeDState.opening.rotationDeg,
+            mirrorProfile: threeDState.opening.mirrorProfile,
+            anchorMode: threeDState.opening.anchorMode,
+            offsetOutwardMm: threeDState.opening.offsetOutwardMm,
+            offsetZMm: threeDState.opening.offsetZMm,
+          },
+        };
     }
   }, [
     activeProfile,
@@ -2810,6 +2912,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     threeDState.hybrid,
     threeDState.square,
     threeDState.pediment,
+    threeDState.opening,
   ]);
 
   const exportMetadata: ExportContextMetadata = useMemo(
@@ -2942,6 +3045,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     { id: 'square', label: 'Квадрат' },
     { id: 'hybrid', label: 'Вращение + путь' },
     { id: 'pediment', label: 'Фронтон' },
+    { id: 'opening', label: 'Проем' },
   ];
 
   return (
@@ -3049,11 +3153,22 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               <option value="__session__">
                 Текущий чертёж 2D ({present.profileName || 'Без имени'})
               </option>
-              {libraryAssemblies.map((item) => (
-                <option key={item.key} value={item.key}>
-                  [L{item.level}] {item.label}
-                </option>
-              ))}
+              <optgroup label="Узлы и ордера (L1–L2)">
+                {libraryAssemblies.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    [L{item.level}] {item.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Обломы и профили (L0)">
+                {allLibraryProfiles
+                  .filter((item) => item.level === 0)
+                  .map((item) => (
+                    <option key={item.key} value={item.key}>
+                      [L0] {item.label}
+                    </option>
+                  ))}
+              </optgroup>
             </select>
 
             <div className="grid grid-cols-3 gap-1 text-[11px]">
@@ -4817,6 +4932,739 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       })}
                     </ul>
                   )}
+                </div>
+              </div>
+            )}
+
+            {threeDState.operator === 'opening' && (
+              <div className="space-y-3 pt-1">
+                <p className="text-[11px] leading-relaxed text-slate-600 dark:text-neutral-400">
+                  Обрамление оконного или дверного проёма: профиль с чистыми
+                  стыками «на ус» вдоль П-образного, прямоугольного, арочного
+                  или произвольного пути.
+                </p>
+
+                {/* Casing Profile Source */}
+                <div className="space-y-1 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span>Профиль наличника</span>
+                    <span className="font-mono text-[10px] text-slate-500 dark:text-neutral-400">
+                      {activeProfile.bounds.widthMm.toFixed(0)}×
+                      {activeProfile.bounds.heightMm.toFixed(0)} мм
+                    </span>
+                  </div>
+                  {!initialAssemblyId ? (
+                    <select
+                      aria-label="Профиль наличника"
+                      value={activeAssemblyKey ?? '__session__'}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        hasAutoFramedRef.current = false;
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          selectedAssemblyId: v === '__session__' ? null : v,
+                        }));
+                      }}
+                      className="w-full px-2 py-1 text-xs rounded border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 text-slate-900 dark:text-neutral-100"
+                    >
+                      <option value="__session__">
+                        Текущий чертёж 2D ({present.profileName || 'Без имени'})
+                      </option>
+                      <optgroup label="Узлы и ордера (L1–L2)">
+                        {libraryAssemblies.map((item) => (
+                          <option key={item.key} value={item.key}>
+                            [L{item.level}] {item.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Обломы и профили (L0)">
+                        {allLibraryProfiles
+                          .filter((item) => item.level === 0)
+                          .map((item) => (
+                            <option key={item.key} value={item.key}>
+                              [L0] {item.label}
+                            </option>
+                          ))}
+                      </optgroup>
+                    </select>
+                  ) : (
+                    <div className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 text-[11px] font-medium truncate">
+                      {activeProfile.name}
+                    </div>
+                  )}
+                </div>
+
+                {/* Opening Path Shape */}
+                <div className="space-y-1 text-xs">
+                  <span>Форма пути проёма</span>
+                  <div
+                    role="group"
+                    aria-label="Форма пути проёма"
+                    className="grid grid-cols-2 gap-1"
+                  >
+                    {(
+                      [
+                        ['u_vertical', 'П-образный'],
+                        ['closed_rect', 'Рамка'],
+                        ['arched', 'Арочный'],
+                        ['custom', 'Свой путь'],
+                      ] as Array<[OpeningPathKind, string]>
+                    ).map(([kind, lbl]) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        aria-pressed={threeDState.opening.pathKind === kind}
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            opening: { ...prev.opening, pathKind: kind },
+                          }))
+                        }
+                        className={`py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                          threeDState.opening.pathKind === kind
+                            ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                            : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Path Dimensions / Presets */}
+                {threeDState.opening.pathKind !== 'custom' ? (
+                  <div className="space-y-2.5 p-2.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70">
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          { label: 'Дверь 800×2100', w: 800, h: 2100 },
+                          { label: 'Окно 900×1500', w: 900, h: 1500 },
+                          { label: 'Окно 1200×1500', w: 1200, h: 1500 },
+                        ] as const
+                      ).map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              opening: {
+                                ...prev.opening,
+                                widthMm: preset.w,
+                                heightMm: preset.h,
+                                archRiseMm:
+                                  prev.opening.pathKind === 'arched'
+                                    ? Math.min(preset.h, Math.round(preset.w / 2))
+                                    : prev.opening.archRiseMm,
+                              },
+                            }))
+                          }
+                          className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-[10px] hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="space-y-1 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Ширина (мм)</span>
+                        <input
+                          type="number"
+                          min={200}
+                          max={3000}
+                          step={10}
+                          aria-label="Ширина проема (мм)"
+                          value={threeDState.opening.widthMm}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (Number.isFinite(v)) {
+                              setThreeDState((prev) => ({
+                                ...prev,
+                                opening: {
+                                  ...prev.opening,
+                                  widthMm: Math.max(200, Math.min(3000, v)),
+                                },
+                              }));
+                            }
+                          }}
+                          className="w-20 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                        />
+                      </div>
+                      <input
+                        type="range"
+                        min={200}
+                        max={3000}
+                        step={10}
+                        aria-label="Ползунок ширины проема"
+                        value={threeDState.opening.widthMm}
+                        onChange={(e) =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            opening: {
+                              ...prev.opening,
+                              widthMm: Number(e.target.value),
+                            },
+                          }))
+                        }
+                        className="w-full accent-amber-600"
+                      />
+                    </div>
+
+                    <div className="space-y-1 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Высота (мм)</span>
+                        <input
+                          type="number"
+                          min={200}
+                          max={3200}
+                          step={10}
+                          aria-label="Высота проема (мм)"
+                          value={threeDState.opening.heightMm}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (Number.isFinite(v)) {
+                              setThreeDState((prev) => ({
+                                ...prev,
+                                opening: {
+                                  ...prev.opening,
+                                  heightMm: Math.max(200, Math.min(3200, v)),
+                                },
+                              }));
+                            }
+                          }}
+                          className="w-20 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                        />
+                      </div>
+                      <input
+                        type="range"
+                        min={200}
+                        max={3200}
+                        step={10}
+                        aria-label="Ползунок высоты проема"
+                        value={threeDState.opening.heightMm}
+                        onChange={(e) =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            opening: {
+                              ...prev.opening,
+                              heightMm: Number(e.target.value),
+                            },
+                          }))
+                        }
+                        className="w-full accent-amber-600"
+                      />
+                    </div>
+
+                    {threeDState.opening.pathKind === 'arched' && (
+                      <div className="space-y-1 text-xs">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span>Подъём арки (мм)</span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setThreeDState((prev) => ({
+                                  ...prev,
+                                  opening: {
+                                    ...prev.opening,
+                                    archRiseMm: Math.min(
+                                      prev.opening.heightMm,
+                                      Math.round(prev.opening.widthMm / 2)
+                                    ),
+                                  },
+                                }))
+                              }
+                              className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-[10px] hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                              title="Полуциркульная арка (R = W / 2)"
+                            >
+                              R = W/2
+                            </button>
+                            <input
+                              type="number"
+                              min={50}
+                              max={threeDState.opening.heightMm}
+                              step={10}
+                              aria-label="Подъём арки (мм)"
+                              value={threeDState.opening.archRiseMm}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                if (Number.isFinite(v)) {
+                                  setThreeDState((prev) => ({
+                                    ...prev,
+                                    opening: {
+                                      ...prev.opening,
+                                      archRiseMm: Math.max(
+                                        50,
+                                        Math.min(prev.opening.heightMm, v)
+                                      ),
+                                    },
+                                  }));
+                                }
+                              }}
+                              className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                            />
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min={50}
+                          max={Math.max(100, threeDState.opening.heightMm)}
+                          step={10}
+                          aria-label="Ползунок подъёма арки"
+                          value={Math.min(
+                            threeDState.opening.archRiseMm,
+                            threeDState.opening.heightMm
+                          )}
+                          onChange={(e) =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              opening: {
+                                ...prev.opening,
+                                archRiseMm: Number(e.target.value),
+                              },
+                            }))
+                          }
+                          className="w-full accent-amber-600"
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <SweepSketchPad
+                      allowNegativeZ
+                      allowPlaneSwitch
+                      defaultPlane="XY"
+                      points={threeDState.opening.customPoints}
+                      gridStepMm={50}
+                      partMm={activeProfile.partMm}
+                      moduleParts={activeProfile.moduleParts}
+                      onChange={(pts) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          opening: { ...prev.opening, customPoints: pts },
+                        }))
+                      }
+                    />
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={threeDState.opening.closedPath}
+                          onChange={(e) =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              opening: {
+                                ...prev.opening,
+                                closedPath: e.target.checked,
+                              },
+                            }))
+                          }
+                          className="accent-amber-600"
+                        />
+                        <span>Замкнуть контур пути</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => {
+                            const hw = Math.round(prev.opening.widthMm * 0.5);
+                            const h = prev.opening.heightMm;
+                            return {
+                              ...prev,
+                              opening: {
+                                ...prev.opening,
+                                closedPath: false,
+                                customPoints: [
+                                  { x: -hw, y: 0, z: 0 },
+                                  { x: -hw, y: h, z: 0 },
+                                  { x: hw, y: h, z: 0 },
+                                  { x: hw, y: 0, z: 0 },
+                                ],
+                              },
+                            };
+                          })
+                        }
+                        className="px-2 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 text-[10px] hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                      >
+                        Сбросить на П-образный
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Profile Binding to Path */}
+                <div className="space-y-2.5 p-2.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold">Привязка профиля к пути</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          opening: {
+                            ...prev.opening,
+                            profileDepthMm: null,
+                            profileWidthMm: null,
+                            lockProportions: true,
+                            rotationDeg: 0,
+                            mirrorProfile: false,
+                            anchorMode: 'inner',
+                            offsetOutwardMm: 0,
+                            offsetZMm: 0,
+                          },
+                        }))
+                      }
+                      className="text-[10px] text-slate-500 hover:text-slate-900 dark:hover:text-neutral-200 cursor-pointer"
+                    >
+                      Сбросить
+                    </button>
+                  </div>
+
+                  {/* Anchor mode */}
+                  <div className="space-y-1 text-xs">
+                    <span className="text-[11px] text-slate-600 dark:text-neutral-400">
+                      Точка привязки
+                    </span>
+                    <div
+                      role="group"
+                      aria-label="Точка привязки профиля"
+                      className="grid grid-cols-3 gap-1"
+                    >
+                      {(
+                        [
+                          ['inner', 'Внутр.'],
+                          ['center', 'Центр'],
+                          ['outer', 'Внеш.'],
+                        ] as Array<[OpeningAnchorMode, string]>
+                      ).map(([mode, lbl]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          aria-pressed={threeDState.opening.anchorMode === mode}
+                          onClick={() =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              opening: { ...prev.opening, anchorMode: mode },
+                            }))
+                          }
+                          className={`py-1 px-1.5 rounded border text-[11px] cursor-pointer ${
+                            threeDState.opening.anchorMode === mode
+                              ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                              : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Outward & Z offsets */}
+                  <div className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Смещение от пути (мм)</span>
+                      <input
+                        type="number"
+                        min={-300}
+                        max={300}
+                        step={5}
+                        aria-label="Смещение от пути (мм)"
+                        value={threeDState.opening.offsetOutwardMm}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v)) {
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              opening: {
+                                ...prev.opening,
+                                offsetOutwardMm: Math.max(-300, Math.min(300, v)),
+                              },
+                            }));
+                          }
+                        }}
+                        className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={-300}
+                      max={300}
+                      step={5}
+                      aria-label="Ползунок смещения от пути"
+                      value={threeDState.opening.offsetOutwardMm}
+                      onChange={(e) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          opening: {
+                            ...prev.opening,
+                            offsetOutwardMm: Number(e.target.value),
+                          },
+                        }))
+                      }
+                      className="w-full accent-amber-600"
+                    />
+                  </div>
+
+                  <div className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Вынос от стены Z (мм)</span>
+                      <input
+                        type="number"
+                        min={-200}
+                        max={200}
+                        step={5}
+                        aria-label="Вынос от стены Z (мм)"
+                        value={threeDState.opening.offsetZMm}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v)) {
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              opening: {
+                                ...prev.opening,
+                                offsetZMm: Math.max(-200, Math.min(200, v)),
+                              },
+                            }));
+                          }
+                        }}
+                        className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={-200}
+                      max={200}
+                      step={5}
+                      aria-label="Ползунок выноса от стены Z"
+                      value={threeDState.opening.offsetZMm}
+                      onChange={(e) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          opening: {
+                            ...prev.opening,
+                            offsetZMm: Number(e.target.value),
+                          },
+                        }))
+                      }
+                      className="w-full accent-amber-600"
+                    />
+                  </div>
+
+                  {/* Rotation & mirror */}
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Поворот сечения (°)</span>
+                      <input
+                        type="number"
+                        min={-180}
+                        max={180}
+                        step={5}
+                        aria-label="Поворот сечения (°)"
+                        value={threeDState.opening.rotationDeg}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v)) {
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              opening: {
+                                ...prev.opening,
+                                rotationDeg: Math.max(-180, Math.min(180, v)),
+                              },
+                            }));
+                          }
+                        }}
+                        className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      step={5}
+                      aria-label="Ползунок поворота сечения"
+                      value={threeDState.opening.rotationDeg}
+                      onChange={(e) =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          opening: {
+                            ...prev.opening,
+                            rotationDeg: Number(e.target.value),
+                          },
+                        }))
+                      }
+                      className="w-full accent-amber-600"
+                    />
+                    <div className="flex flex-wrap items-center gap-1">
+                      {[0, 90, 180, -90].map((deg) => (
+                        <button
+                          key={deg}
+                          type="button"
+                          onClick={() =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              opening: { ...prev.opening, rotationDeg: deg },
+                            }))
+                          }
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-mono cursor-pointer ${
+                            threeDState.opening.rotationDeg === deg
+                              ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                              : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                          }`}
+                        >
+                          {deg}°
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        aria-pressed={threeDState.opening.mirrorProfile}
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            opening: {
+                              ...prev.opening,
+                              mirrorProfile: !prev.opening.mirrorProfile,
+                            },
+                          }))
+                        }
+                        className={`ml-auto px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+                          threeDState.opening.mirrorProfile
+                            ? 'bg-amber-600 text-white border-amber-600 font-semibold'
+                            : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                        }`}
+                      >
+                        Зеркально
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Section dimensions (scale) */}
+                  {(() => {
+                    const srcW = Math.max(1, activeProfile.bounds.widthMm);
+                    const srcH = Math.max(1, activeProfile.bounds.heightMm);
+                    const effDepth =
+                      threeDState.opening.profileDepthMm ??
+                      Math.round(srcW * 10) / 10;
+                    const effWidth =
+                      threeDState.opening.profileWidthMm ??
+                      Math.round(srcH * 10) / 10;
+                    const updateDepth = (nextDepthRaw: number) => {
+                      const nextDepth = Math.max(2, Math.min(600, nextDepthRaw));
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        opening: {
+                          ...prev.opening,
+                          profileDepthMm: nextDepth,
+                          profileWidthMm: prev.opening.lockProportions
+                            ? Math.max(
+                                2,
+                                Math.round(((nextDepth * srcH) / srcW) * 10) / 10
+                              )
+                            : prev.opening.profileWidthMm,
+                        },
+                      }));
+                    };
+                    const updateWidth = (nextWidthRaw: number) => {
+                      const nextWidth = Math.max(2, Math.min(600, nextWidthRaw));
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        opening: {
+                          ...prev.opening,
+                          profileWidthMm: nextWidth,
+                          profileDepthMm: prev.opening.lockProportions
+                            ? Math.max(
+                                2,
+                                Math.round(((nextWidth * srcW) / srcH) * 10) / 10
+                              )
+                            : prev.opening.profileDepthMm,
+                        },
+                      }));
+                    };
+                    return (
+                      <div className="space-y-2 pt-1 border-t border-slate-200 dark:border-neutral-800">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium">Габариты сечения</span>
+                          <label className="flex items-center gap-1 text-[10px] text-slate-600 dark:text-neutral-400 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={threeDState.opening.lockProportions}
+                              onChange={(e) =>
+                                setThreeDState((prev) => ({
+                                  ...prev,
+                                  opening: {
+                                    ...prev.opening,
+                                    lockProportions: e.target.checked,
+                                  },
+                                }))
+                              }
+                              className="accent-amber-600"
+                            />
+                            <span>Пропорции</span>
+                          </label>
+                        </div>
+
+                        <div className="space-y-1 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>Вынос профиля (мм)</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={600}
+                              step={1}
+                              aria-label="Вынос профиля (мм)"
+                              value={effDepth}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                if (Number.isFinite(v)) updateDepth(v);
+                              }}
+                              className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                            />
+                          </div>
+                          <input
+                            type="range"
+                            min={5}
+                            max={Math.max(300, Math.round(effDepth))}
+                            step={1}
+                            aria-label="Ползунок выноса профиля"
+                            value={effDepth}
+                            onChange={(e) => updateDepth(Number(e.target.value))}
+                            className="w-full accent-amber-600"
+                          />
+                        </div>
+
+                        <div className="space-y-1 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>Ширина планки (мм)</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={600}
+                              step={1}
+                              aria-label="Ширина планки (мм)"
+                              value={effWidth}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                if (Number.isFinite(v)) updateWidth(v);
+                              }}
+                              className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                            />
+                          </div>
+                          <input
+                            type="range"
+                            min={5}
+                            max={Math.max(400, Math.round(effWidth))}
+                            step={1}
+                            aria-label="Ползунок ширины планки"
+                            value={effWidth}
+                            onChange={(e) => updateWidth(Number(e.target.value))}
+                            className="w-full accent-amber-600"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             )}

@@ -34,6 +34,7 @@ interface SweepSketchPadProps {
   gridStepMm: number;
   allowNegativeZ?: boolean;
   allowPlaneSwitch?: boolean;
+  defaultPlane?: SketchPlane;
   partMm?: number;
   moduleParts?: 12 | 18;
 }
@@ -277,13 +278,15 @@ export default function SweepSketchPad({
   gridStepMm,
   allowNegativeZ = false,
   allowPlaneSwitch = false,
+  defaultPlane = 'XZ',
   partMm = 10,
   moduleParts = 12,
 }: SweepSketchPadProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
-  const [activePlane, setActivePlane] = useState<SketchPlane>('XZ');
+  const initialPlane: SketchPlane = allowPlaneSwitch ? defaultPlane : 'XZ';
+  const [activePlane, setActivePlane] = useState<SketchPlane>(initialPlane);
   const effectivePlane: SketchPlane = allowPlaneSwitch ? activePlane : 'XZ';
   const planeMeta = PLANE_CONFIG[effectivePlane];
   const canNegativeZ = allowNegativeZ || allowPlaneSwitch;
@@ -318,7 +321,7 @@ export default function SweepSketchPad({
   const [viewCenter, setViewCenter] = useState<{ u: number; v: number }>(() =>
     computeFitParams(
       points,
-      PLANE_CONFIG.XZ,
+      PLANE_CONFIG[initialPlane],
       DEFAULT_INLINE_SIZE,
       DEFAULT_INLINE_SIZE,
       canNegativeZ
@@ -327,7 +330,7 @@ export default function SweepSketchPad({
   const [pxPerMm, setPxPerMm] = useState<number>(() =>
     computeFitParams(
       points,
-      PLANE_CONFIG.XZ,
+      PLANE_CONFIG[initialPlane],
       DEFAULT_INLINE_SIZE,
       DEFAULT_INLINE_SIZE,
       canNegativeZ

@@ -59,7 +59,8 @@ export interface TessellationMeta {
     | 'loft'
     | 'hybrid'
     | 'square'
-    | 'pediment';
+    | 'pediment'
+    | 'opening';
   triangleCount: number;
   vertexCount: number;
   lodLevel: LodLevel;
@@ -224,7 +225,27 @@ export interface PedimentParams extends TessellationOptions {
   slopedDrips?: PedimentSlopedDripSpec[];
 }
 
+export type OpeningPathKind = 'u_vertical' | 'closed_rect' | 'arched' | 'custom';
+export type OpeningAnchorMode = 'inner' | 'center' | 'outer';
+
+export interface OpeningParams extends TessellationOptions {
+  pathKind: OpeningPathKind;
+  widthMm: number;
+  heightMm: number;
+  archRiseMm?: number;
+  customPoints?: Vec3[];
+  closedPath?: boolean;
+  profileDepthMm?: number | null;
+  profileWidthMm?: number | null;
+  rotationDeg?: number;
+  mirrorProfile?: boolean;
+  anchorMode?: OpeningAnchorMode;
+  offsetOutwardMm?: number;
+  offsetZMm?: number;
+}
+
 export interface SweepMitreOptions extends TessellationOptions {
+  operator?: TessellationMeta['operator'];
   closedPath?: boolean;
   orient?: 'tangent' | 'fixed';
   planarXY?: boolean;
@@ -296,6 +317,7 @@ export function inferSemanticTypeFromElement(
   const lower = (elementName || '').toLowerCase();
   if (/наличник|рама|окон|window|frame/.test(lower)) return 'window_frame';
   if (/тимпан|tympan/.test(lower)) return 'tympanum';
+  if (operator === 'opening') return 'window_frame';
   if (operator === 'pediment') return 'horizontal_cornice';
   return 'profile_moldings';
 }
@@ -316,6 +338,8 @@ export function buildSemanticTags(
     tags.push('joint', 'miter_45');
   } else if (semanticType === 'tympanum') {
     tags.push('infill', 'gable');
+  } else if (semanticType === 'window_frame') {
+    tags.push('casing', 'opening', 'architectural_trim');
   } else if (semanticType === 'caps') {
     tags.push('cap', 'uv_island');
   }
@@ -4046,10 +4070,11 @@ export function sweepMitreProfile(
     return s.vertices.length * Math.max(2, path.length) * 2;
   });
 
+  const op = options.operator ?? 'pediment';
   const warnings = profile.validation.warnings.map((w) => w.message);
   if (!profile.validation.isValid || path.length < 2) {
     return buildEmptyResult(
-      'pediment',
+      op,
       profile,
       lod,
       [...profile.validation.errors.map((e) => e.message), ...warnings],
@@ -4100,7 +4125,7 @@ export function sweepMitreProfile(
         planarXY: isPlanarXY,
       });
 
-  const mesh = new MeshAccumulator('pediment', options.exportParams);
+  const mesh = new MeshAccumulator(op, options.exportParams);
   const loopArea = isClosed ? signedArea2D(sampled.closedLoop) : -1;
   const normalSign = loopArea >= 0 ? 1 : -1;
 
@@ -4326,7 +4351,7 @@ export function sweepMitreProfile(
   }
 
   return mesh.finalize({
-    operator: 'pediment',
+    operator: op,
     lodLevel: lod.level,
     effectiveTargetSegmentPx: lod.targetSegmentPx,
     lodDowngraded: downgraded,
@@ -6490,3 +6515,550 @@ export function countBoundaryEdgesByPosition(mesh: TessellationResult): number {
   }
   return boundaryCount;
 }
+
+export function buildOpeningPathPoints(
+  params: Pick<
+    OpeningParams,
+    'pathKind' | 'widthMm' | 'heightMm' | 'archRiseMm' | 'customPoints' | 'closedPath'
+  >,
+  lod: LodConfig,
+  exportParams?: ExportTessellationParams
+): { path: Vec3[]; closedPath: boolean; sharpCorners: Vec3[] } {
+  const widthMm = Math.max(40, Math.abs(params.widthMm || 900));
+  const heightMm = Math.max(40, Math.abs(params.heightMm || 1500));
+  const halfW = widthMm * 0.5;
+
+  if (params.pathKind === 'custom') {
+    const raw = params.customPoints ?? [];
+    const pts: Vec3[] = [];
+    for (const p of raw) {
+      const prev = pts[pts.length - 1];
+      if (!prev || v3Len(v3Sub(p, prev)) > 1e-3) {
+        pts.push({ x: p.x, y: p.y, z: p.z });
+      }
+    }
+    let closedPath = Boolean(params.closedPath);
+    if (
+      pts.length >= 3 &&
+      v3Len(v3Sub(pts[0], pts[pts.length - 1])) <= 1e-2
+    ) {
+      closedPath = true;
+      pts.pop();
+    }
+    if (pts.length < 2) {
+      return {
+        path: [
+          v3(-halfW, 0, 0),
+          v3(-halfW, heightMm, 0),
+          v3(halfW, heightMm, 0),
+          v3(halfW, 0, 0),
+        ],
+        closedPath: false,
+        sharpCorners: [v3(-halfW, heightMm, 0), v3(halfW, heightMm, 0)],
+      };
+    }
+    const sharpCorners: Vec3[] = [];
+    const segCount = closedPath ? pts.length : pts.length - 1;
+    for (let i = 0; i < pts.length; i++) {
+      if (!closedPath && (i === 0 || i === pts.length - 1)) continue;
+      const pPrev = pts[(i - 1 + pts.length) % pts.length];
+      const pCurr = pts[i];
+      const pNext = pts[(i + 1) % pts.length];
+      const t1 = v3Norm(v3Sub(pCurr, pPrev));
+      const t2 = v3Norm(v3Sub(pNext, pCurr));
+      if (v3Dot(t1, t2) < 0.995 && segCount >= 2) {
+        sharpCorners.push(pCurr);
+      }
+    }
+    return { path: pts, closedPath, sharpCorners };
+  }
+
+  if (params.pathKind === 'closed_rect') {
+    const corners = [
+      v3(-halfW, 0, 0),
+      v3(-halfW, heightMm, 0),
+      v3(halfW, heightMm, 0),
+      v3(halfW, 0, 0),
+    ];
+    return {
+      path: corners,
+      closedPath: true,
+      sharpCorners: corners,
+    };
+  }
+
+  if (params.pathKind === 'arched') {
+    const maxRise = Math.max(10, heightMm - 10);
+    const rise = Math.max(
+      10,
+      Math.min(maxRise, Math.abs(params.archRiseMm ?? halfW))
+    );
+    const springY = Math.max(0, heightMm - rise);
+    const rMax = Math.max(halfW, rise);
+    const arcApproxLen =
+      Math.PI * (3 * (halfW + rise) - Math.sqrt((3 * halfW + rise) * (halfW + 3 * rise)));
+    const steps = exportParams
+      ? computeExportArcSegments(arcApproxLen, rMax, Math.PI, exportParams)
+      : Math.max(16, lod.sweepPathSegmentsPerArc * 2);
+
+    const pts: Vec3[] = [];
+    if (springY > 1e-2) {
+      pts.push(v3(-halfW, 0, 0));
+    }
+    for (let i = 0; i <= steps; i++) {
+      const theta = Math.PI * (1 - i / steps);
+      pts.push(
+        v3(
+          halfW * Math.cos(theta),
+          springY + rise * Math.sin(theta),
+          0
+        )
+      );
+    }
+    if (springY > 1e-2) {
+      pts.push(v3(halfW, 0, 0));
+    }
+    return { path: pts, closedPath: false, sharpCorners: [] };
+  }
+
+  // Default: 'u_vertical' — vertical Π-shaped frame standing on Y = 0 in XY plane
+  return {
+    path: [
+      v3(-halfW, 0, 0),
+      v3(-halfW, heightMm, 0),
+      v3(halfW, heightMm, 0),
+      v3(halfW, 0, 0),
+    ],
+    closedPath: false,
+    sharpCorners: [v3(-halfW, heightMm, 0), v3(halfW, heightMm, 0)],
+  };
+}
+
+export function transformProfile2DForOpening(
+  profile: Profile2D,
+  params: Pick<
+    OpeningParams,
+    'profileDepthMm' | 'profileWidthMm' | 'mirrorProfile'
+  >
+): Profile2D {
+  const srcMinX = profile.bounds.minX;
+  const srcMinY = profile.bounds.minY;
+  const srcW = profile.bounds.widthMm;
+  const srcH = profile.bounds.heightMm;
+
+  const targetDepth =
+    params.profileDepthMm && params.profileDepthMm > 0.1
+      ? params.profileDepthMm
+      : srcW;
+  const targetWidth =
+    params.profileWidthMm && params.profileWidthMm > 0.1
+      ? params.profileWidthMm
+      : srcH;
+
+  const sx = srcW > 1e-3 ? targetDepth / srcW : 1;
+  const sy = srcH > 1e-3 ? targetWidth / srcH : 1;
+  const mirror = Boolean(params.mirrorProfile);
+  const nonUniform = Math.abs(sx - sy) > 1e-5;
+
+  const tx = (x: number) => (x - srcMinX) * sx;
+  const ty = (y: number) =>
+    mirror ? targetWidth - (y - srcMinY) * sy : (y - srcMinY) * sy;
+  const tPt = (p: Point2D): Point2D => ({ x: tx(p.x), y: ty(p.y) });
+
+  const transformSeg = (seg: ProfileSegment2D): ProfileSegment2D => {
+    const hasArcCenter =
+      seg.center !== undefined &&
+      (seg.radius !== undefined || (seg.rx !== undefined && seg.ry !== undefined));
+
+    let nextKind = seg.kind;
+    let rx = seg.rx !== undefined ? seg.rx * sx : undefined;
+    let ry = seg.ry !== undefined ? seg.ry * sy : undefined;
+    let radius = seg.radius !== undefined ? seg.radius * sx : undefined;
+    let startAngleDeg = seg.startAngleDeg;
+    let endAngleDeg = seg.endAngleDeg;
+
+    if (hasArcCenter) {
+      const baseRx = seg.rx ?? seg.radius ?? 0;
+      const baseRy = seg.ry ?? seg.radius ?? 0;
+      const scaledRx = baseRx * sx;
+      const scaledRy = baseRy * sy;
+      if (nonUniform || Math.abs(scaledRx - scaledRy) > 1e-5) {
+        nextKind = 'ellipse_arc';
+        rx = scaledRx;
+        ry = scaledRy;
+        radius = undefined;
+      } else if (radius !== undefined) {
+        radius = scaledRx;
+      } else {
+        rx = scaledRx;
+        ry = scaledRy;
+      }
+
+      if (mirror) {
+        const a1 = seg.startAngleDeg ?? 0;
+        const a2 = seg.endAngleDeg ?? 90;
+        const spanDeg = ((a2 - a1 + 360) % 360) || 360;
+        const normA1 = (((-(a1 + spanDeg)) % 360) + 360) % 360;
+        startAngleDeg = normA1;
+        endAngleDeg = (normA1 + spanDeg) % 360;
+      }
+    }
+
+    return {
+      ...seg,
+      kind: nextKind,
+      start: tPt(seg.start),
+      end: tPt(seg.end),
+      ...(seg.center ? { center: tPt(seg.center) } : {}),
+      ...(radius !== undefined ? { radius } : { radius: undefined }),
+      ...(rx !== undefined ? { rx } : {}),
+      ...(ry !== undefined ? { ry } : {}),
+      ...(startAngleDeg !== undefined ? { startAngleDeg } : {}),
+      ...(endAngleDeg !== undefined ? { endAngleDeg } : {}),
+      ...(seg.controlPoints
+        ? {
+            controlPoints: [
+              tPt(seg.controlPoints[0]),
+              tPt(seg.controlPoints[1]),
+              tPt(seg.controlPoints[2]),
+              tPt(seg.controlPoints[3]),
+            ] as [Point2D, Point2D, Point2D, Point2D],
+          }
+        : {}),
+      ...(seg.lineEnd ? { lineEnd: tPt(seg.lineEnd) } : {}),
+      ...(seg.points ? { points: seg.points.map(tPt) } : {}),
+    };
+  };
+
+  const segments = profile.segments.map(transformSeg);
+  const closingSegments = profile.closingSegments.map(transformSeg);
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const includePt = (pt: Point2D) => {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  };
+  for (const seg of [...segments, ...closingSegments]) {
+    if (seg.points && seg.points.length > 0) {
+      for (const pt of seg.points) includePt(pt);
+    } else {
+      includePt(seg.start);
+      includePt(seg.end);
+    }
+    if (seg.controlPoints) {
+      const [p0, p1, p2, p3] = seg.controlPoints;
+      for (let i = 0; i <= 16; i++) {
+        const t = i / 16;
+        const mt = 1 - t;
+        includePt({
+          x: mt ** 3 * p0.x + 3 * mt ** 2 * t * p1.x + 3 * mt * t ** 2 * p2.x + t ** 3 * p3.x,
+          y: mt ** 3 * p0.y + 3 * mt ** 2 * t * p1.y + 3 * mt * t ** 2 * p2.y + t ** 3 * p3.y,
+        });
+      }
+    } else if (seg.center && (seg.rx || seg.radius)) {
+      const rxv = seg.rx ?? seg.radius ?? 0;
+      const ryv = seg.ry ?? seg.radius ?? 0;
+      const a1 = seg.startAngleDeg ?? 0;
+      const a2 = seg.endAngleDeg ?? 90;
+      const span = ((a2 - a1 + 360) % 360) || 360;
+      for (let i = 0; i <= 16; i++) {
+        const rad = ((a1 + (span * i) / 16) * Math.PI) / 180;
+        includePt({
+          x: seg.center.x + rxv * Math.cos(rad),
+          y: seg.center.y + ryv * Math.sin(rad),
+        });
+      }
+    }
+  }
+  if (!Number.isFinite(minX)) {
+    minX = 0;
+    maxX = targetDepth;
+    minY = 0;
+    maxY = targetWidth;
+  }
+
+  return {
+    ...profile,
+    segments,
+    closingSegments,
+    bounds: {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      widthMm: Math.max(0, maxX - minX),
+      heightMm: Math.max(0, maxY - minY),
+    },
+  };
+}
+
+export function buildOpeningSweepFrames(
+  scaledProfile: Profile2D,
+  path: Vec3[],
+  closedPath: boolean,
+  sharpCorners: Vec3[],
+  params: Pick<
+    OpeningParams,
+    'rotationDeg' | 'anchorMode' | 'offsetOutwardMm' | 'offsetZMm'
+  >,
+  lod: LodConfig
+): NonNullable<SweepMitreOptions['customFrames']> {
+  if (path.length < 2) return [];
+
+  const rotRad = ((params.rotationDeg ?? 0) * Math.PI) / 180;
+  const cosT = Math.cos(rotRad);
+  const sinT = Math.sin(rotRad);
+
+  // Evaluate exact rotated bounds of the scaled profile so anchorMode and wall flush Z=0 stay accurate
+  const sampled = buildSampledProfile(scaledProfile, 4, lod, false);
+  const xMin = scaledProfile.bounds.minX;
+  let minDz = Infinity;
+  let maxDz = -Infinity;
+  let minDu = Infinity;
+  let maxDu = -Infinity;
+
+  for (const v of sampled.vertices) {
+    const px = v.x - xMin;
+    const py = v.y;
+    const dz = cosT * px - sinT * py;
+    const du = sinT * px + cosT * py;
+    if (dz < minDz) minDz = dz;
+    if (dz > maxDz) maxDz = dz;
+    if (du < minDu) minDu = du;
+    if (du > maxDu) maxDu = du;
+  }
+  if (!Number.isFinite(minDz)) {
+    minDz = 0;
+    maxDz = scaledProfile.bounds.widthMm;
+    minDu = 0;
+    maxDu = scaledProfile.bounds.heightMm;
+  }
+
+  const zShift = -minDz + (params.offsetZMm ?? 0);
+  const anchorMode: OpeningAnchorMode = params.anchorMode ?? 'inner';
+  const anchorBaseU =
+    anchorMode === 'inner'
+      ? -minDu
+      : anchorMode === 'outer'
+        ? -maxDu
+        : -(minDu + maxDu) * 0.5;
+  const uShift = anchorBaseU + (params.offsetOutwardMm ?? 0);
+
+  const isPlanarXY = path.every((p) => Math.abs(p.z - path[0].z) < 1e-3);
+
+  if (isPlanarXY) {
+    const n = path.length;
+    const segCount = closedPath ? n : n - 1;
+    const segT: Vec3[] = [];
+    for (let k = 0; k < segCount; k++) {
+      segT.push(
+        v3Norm(v3Sub(path[(k + 1) % n], path[k]), v3(0, 1, 0))
+      );
+    }
+
+    // Determine winding in XY so outward normal (-ty, tx) points away from opening interior
+    let signedA = 0;
+    for (let i = 0; i < n; i++) {
+      const a = path[i];
+      const b = path[(i + 1) % n];
+      signedA += a.x * b.y - b.x * a.y;
+    }
+    const outSign = signedA > 1e-2 ? -1 : 1;
+
+    const baseU: Vec3[] = segT.map((t) =>
+      v3Norm(
+        v3(-t.y * outSign, t.x * outSign, 0),
+        v3(0, 1, 0)
+      )
+    );
+    const zAxis = v3(0, 0, 1);
+
+    const outFrames: NonNullable<SweepMitreOptions['customFrames']> = [];
+    for (let i = 0; i < n; i++) {
+      const hasPrev = closedPath || i > 0;
+      const hasNext = closedPath || i < n - 1;
+      const prevIdx = (i - 1 + segCount) % segCount;
+      const nextIdx = i % segCount;
+
+      let miterU: Vec3;
+      let segUOut: Vec3;
+      let tangent: Vec3;
+
+      if (!hasPrev) {
+        miterU = baseU[0];
+        segUOut = baseU[0];
+        tangent = segT[0];
+      } else if (!hasNext) {
+        const lastIdx = segCount - 1;
+        miterU = baseU[lastIdx];
+        segUOut = baseU[lastIdx];
+        tangent = segT[lastIdx];
+      } else {
+        const tPrev = segT[prevIdx];
+        const tNext = segT[nextIdx];
+        const uIn = baseU[prevIdx];
+        const uOut = baseU[nextIdx];
+        segUOut = uOut;
+        tangent = v3Norm(v3Add(tPrev, tNext), tNext);
+
+        const det = tPrev.x * -tNext.y - tPrev.y * -tNext.x;
+        if (Math.abs(det) > 1e-4) {
+          const diff = v3Sub(uOut, uIn);
+          const s = (diff.x * -tNext.y - diff.y * -tNext.x) / det;
+          const candidate = v3Add(uIn, v3Scale(tPrev, s));
+          miterU =
+            v3Len(candidate) <= 6
+              ? candidate
+              : v3Norm(v3Add(uIn, uOut), uOut);
+        } else {
+          miterU = uOut;
+        }
+      }
+
+      const origin = v3Add(
+        path[i],
+        v3Add(v3Scale(zAxis, zShift), v3Scale(miterU, uShift))
+      );
+      const right = v3Add(v3Scale(zAxis, cosT), v3Scale(miterU, sinT));
+      const up = v3Add(v3Scale(zAxis, -sinT), v3Scale(miterU, cosT));
+      const segRightOut = v3Add(v3Scale(zAxis, cosT), v3Scale(segUOut, sinT));
+      const segUpOut = v3Add(v3Scale(zAxis, -sinT), v3Scale(segUOut, cosT));
+
+      outFrames.push({
+        origin,
+        right,
+        up,
+        segRightOut,
+        segUpOut,
+        tangent,
+      });
+    }
+    return outFrames;
+  }
+
+  // Non-planar 3D custom path fallback using Bishop + miter frames
+  const baseFrames = buildMitreSweepFramesFromPath(path, sharpCorners, {
+    closedPath,
+    orient: 'tangent',
+    planarXY: false,
+  });
+
+  return baseFrames.map((bf) => {
+    const r0 = bf.right;
+    const u0 = bf.up;
+    const sr0 = bf.segRightOut ?? bf.unitRight ?? bf.right;
+    const su0 = bf.segUpOut ?? bf.unitUp ?? bf.up;
+    return {
+      origin: v3Add(
+        bf.origin,
+        v3Add(v3Scale(r0, zShift), v3Scale(u0, uShift))
+      ),
+      right: v3Add(v3Scale(r0, cosT), v3Scale(u0, sinT)),
+      up: v3Add(v3Scale(r0, -sinT), v3Scale(u0, cosT)),
+      segRightOut: v3Add(v3Scale(sr0, cosT), v3Scale(su0, sinT)),
+      segUpOut: v3Add(v3Scale(sr0, -sinT), v3Scale(su0, cosT)),
+      tangent: bf.tangent,
+    };
+  });
+}
+
+export function getOpeningOverlayData(
+  profile: Profile2D,
+  params: OpeningParams,
+  lodLevel: LodLevel = 'mid'
+): {
+  path: Vec3[];
+  closedPath: boolean;
+  scaledProfile: Profile2D;
+  startFrame: NonNullable<SweepMitreOptions['customFrames']>[number] | null;
+} {
+  const lod = params.exportParams
+    ? exportParamsToLodConfig(params.exportParams)
+    : getLodConfig(lodLevel);
+  const { path, closedPath, sharpCorners } = buildOpeningPathPoints(
+    params,
+    lod,
+    params.exportParams
+  );
+  const scaledProfile = transformProfile2DForOpening(profile, params);
+  const frames = buildOpeningSweepFrames(
+    scaledProfile,
+    path,
+    closedPath,
+    sharpCorners,
+    params,
+    lod
+  );
+  return {
+    path,
+    closedPath,
+    scaledProfile,
+    startFrame: frames[0] ?? null,
+  };
+}
+
+/**
+ * Builds a window/door casing ("Проем") by sweeping a scaled, rotated, offset 2D profile
+ * along a vertical U-shaped, closed rectangular, arched, or custom opening path with
+ * exact watertight mitered corners.
+ */
+export function buildOpeningMesh(
+  profile: Profile2D,
+  params: OpeningParams
+): TessellationResult {
+  const { lod } = buildAdaptiveLodWithBudget(params, (candidate) => {
+    const s = buildSampledProfile(profile, params.pxPerMm ?? 4, candidate, false);
+    const { path } = buildOpeningPathPoints(params, candidate, params.exportParams);
+    return s.vertices.length * Math.max(2, path.length) * 2;
+  });
+
+  if (!profile.validation.isValid) {
+    return buildEmptyResult(
+      'opening',
+      profile,
+      lod,
+      [
+        ...profile.validation.errors.map((e) => e.message),
+        ...profile.validation.warnings.map((w) => w.message),
+      ],
+      params
+    );
+  }
+
+  const { path, closedPath, sharpCorners } = buildOpeningPathPoints(
+    params,
+    lod,
+    params.exportParams
+  );
+  const scaledProfile = transformProfile2DForOpening(profile, params);
+  const frames = buildOpeningSweepFrames(
+    scaledProfile,
+    path,
+    closedPath,
+    sharpCorners,
+    params,
+    lod
+  );
+
+  const spanCount = closedPath ? frames.length : Math.max(1, frames.length - 1);
+  const frameSemantics = new Array<SemanticElementType>(spanCount).fill(
+    'window_frame'
+  );
+
+  return sweepMitreProfile(scaledProfile, path, sharpCorners, {
+    ...params,
+    operator: 'opening',
+    closedPath,
+    planarXY: false,
+    alignProfileSpineToPath: true,
+    frameSemantics,
+    capSemantic: 'caps',
+    customFrames: frames,
+  });
+}
+

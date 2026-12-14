@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import React from 'react';
-import { cleanup, fireEvent, render } from '@testing-library/react';
 import * as THREE from 'three';
 import CadSessionProvider, {
   PRESET_TUSCAN_PEDESTAL,
@@ -20,9 +19,12 @@ import {
 import type { ConstructorElement } from '../lib/cad-engine';
 
 let dom: JSDOM | null = null;
+let cleanup!: typeof import('@testing-library/react').cleanup;
+let fireEvent!: typeof import('@testing-library/react').fireEvent;
+let render!: typeof import('@testing-library/react').render;
 
 describe('/3d ThreeDViewer smoke test', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     dom = new JSDOM('<!doctype html><html><body class="dark"></body></html>', {
       url: 'http://localhost:3000/3d',
     });
@@ -52,10 +54,13 @@ describe('/3d ThreeDViewer smoke test', () => {
         configurable: true,
       });
     }
+    if (!render) {
+      ({ cleanup, fireEvent, render } = await import('@testing-library/react'));
+    }
   });
 
   afterEach(() => {
-    cleanup();
+    cleanup?.();
     dom?.window.close();
     dom = null;
   });
@@ -1100,6 +1105,34 @@ describe('/3d ThreeDViewer smoke test', () => {
       Math.abs(Number(widthSectionInput.value) - expectedSectionW) <= 1.5,
       `Expected proportional scaling (${widthSectionInput.value} vs ${expectedSectionW})`
     );
+
+    // Sandrik ("Сандрик") property: select profile element and toggle Sandrik
+    assert.ok(view.getByRole('group', { name: 'Элементы со свойством Сандрик' }));
+    const elementsList = view.getByRole('list', {
+      name: 'Список элементов исходного профиля',
+    });
+    const firstElementBtn = elementsList.querySelector('button');
+    assert.ok(firstElementBtn, 'Expected at least one profile element button');
+    fireEvent.click(firstElementBtn);
+
+    const openingPropGroup = view.getByRole('group', {
+      name: 'Свойство выбранного элемента в проёме',
+    });
+    assert.ok(openingPropGroup);
+
+    const normalPropBtn = view.getByRole('button', { name: 'Обычный' });
+    const sandrikPropBtn = view.getByRole('button', { name: 'Сандрик' });
+    assert.equal(normalPropBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(sandrikPropBtn.getAttribute('aria-pressed'), 'false');
+
+    fireEvent.click(sandrikPropBtn);
+    assert.equal(sandrikPropBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(normalPropBtn.getAttribute('aria-pressed'), 'false');
+    assert.ok(view.getByRole('button', { name: 'Убрать сандрик' }));
+
+    fireEvent.click(view.getByRole('button', { name: 'Сбросить сандрик' }));
+    assert.equal(sandrikPropBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(normalPropBtn.getAttribute('aria-pressed'), 'true');
   });
 });
 

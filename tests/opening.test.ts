@@ -346,4 +346,175 @@ describe('3D Opening operator ("Проем")', () => {
     });
     assert.ok(stl.bytes.length > 84);
   });
+
+  it('builds Sandrik elements only on upper horizontal run with 90-degree horizontal returns flush to path plane', async () => {
+    const profile = buildCasingProfile();
+
+    // Top two elements marked as Sandrik (o1 + o2), bottom (o3 + o4) sweep the full U-path
+    const uSandrik = buildOpeningMesh(profile, {
+      pathKind: 'u_vertical',
+      widthMm: 800,
+      heightMm: 2100,
+      sandrikElementIds: ['o1', 'o2'],
+      offsetZMm: 0,
+      lodLevel: 'mid',
+    });
+    assertWatertight(uSandrik, 'sandrik_u_vertical');
+    assert.ok(
+      uSandrik.meta.semanticRanges?.some((r) => r.semanticType === 'horizontal_cornice'),
+      'expected horizontal_cornice semantic range for Sandrik'
+    );
+    assert.ok(
+      uSandrik.meta.semanticRanges?.some((r) => r.semanticType === 'window_frame'),
+      'expected window_frame semantic range for non-Sandrik jambs'
+    );
+    // Return wings terminate strictly at the path plane Z = 0
+    assert.ok(
+      Math.abs(uSandrik.meta.boundingBox.min.z) < 1e-3,
+      `expected Sandrik return to end flush at Z=0, got minZ=${uSandrik.meta.boundingBox.min.z}`
+    );
+
+    // Check that all horizontal_cornice triangles stay at top horizontal run (none in lower jambs)
+    const corniceRanges = (uSandrik.meta.semanticRanges ?? []).filter(
+      (r) => r.semanticType === 'horizontal_cornice'
+    );
+    let corniceMinY = Infinity;
+    let corniceMaxZ = -Infinity;
+    for (const r of corniceRanges) {
+      for (let i = r.startIndex; i < r.startIndex + r.count; i++) {
+        const vi = uSandrik.indices[i];
+        const y = uSandrik.positions[vi * 3 + 1];
+        const z = uSandrik.positions[vi * 3 + 2];
+        if (y < corniceMinY) corniceMinY = y;
+        if (z > corniceMaxZ) corniceMaxZ = z;
+      }
+    }
+    assert.ok(corniceMinY >= 2100 - 1, `expected Sandrik only on top run y>=2100, got ${corniceMinY}`);
+    assert.ok(corniceMaxZ > 10, `expected Sandrik 3D projection in +Z, got ${corniceMaxZ}`);
+
+    // Respects non-zero offsetZMm: jambs shift to Z = 30 while Sandrik returns back to path plane Z = 0
+    const uSandrikOffsetZ = buildOpeningMesh(profile, {
+      pathKind: 'u_vertical',
+      widthMm: 800,
+      heightMm: 2100,
+      sandrikElementIds: ['o1', 'o2'],
+      offsetZMm: 30,
+      lodLevel: 'mid',
+    });
+    assertWatertight(uSandrikOffsetZ, 'sandrik_offsetZ_30');
+    assert.ok(
+      Math.abs(uSandrikOffsetZ.meta.boundingBox.min.z) < 1e-3,
+      `expected Sandrik return to reach path plane Z=0, got minZ=${uSandrikOffsetZ.meta.boundingBox.min.z}`
+    );
+    let jambMinZ = Infinity;
+    for (const r of (uSandrikOffsetZ.meta.semanticRanges ?? []).filter(
+      (s) => s.semanticType === 'window_frame'
+    )) {
+      for (let i = r.startIndex; i < r.startIndex + r.count; i++) {
+        const vi = uSandrikOffsetZ.indices[i];
+        const z = uSandrikOffsetZ.positions[vi * 3 + 2];
+        if (z < jambMinZ) jambMinZ = z;
+      }
+    }
+    assert.ok(
+      Math.abs(jambMinZ - 30) < 1e-3,
+      `expected jambs to shift to minZ=30, got ${jambMinZ}`
+    );
+
+    // closed_rect must NOT emit Sandrik on the bottom sill (y <= 0)
+    const rectSandrik = buildOpeningMesh(profile, {
+      pathKind: 'closed_rect',
+      widthMm: 900,
+      heightMm: 1500,
+      sandrikElementIds: ['o1', 'o2'],
+      lodLevel: 'mid',
+    });
+    assertWatertight(rectSandrik, 'sandrik_closed_rect');
+    for (const r of (rectSandrik.meta.semanticRanges ?? []).filter(
+      (s) => s.semanticType === 'horizontal_cornice'
+    )) {
+      for (let i = r.startIndex; i < r.startIndex + r.count; i++) {
+        const vi = rectSandrik.indices[i];
+        const y = rectSandrik.positions[vi * 3 + 1];
+        assert.ok(y >= 1500 - 1, `closed_rect bottom sill should not contain Sandrik (y=${y})`);
+      }
+    }
+
+    // All elements marked Sandrik (no jambs)
+    const allSandrik = buildOpeningMesh(profile, {
+      pathKind: 'u_vertical',
+      widthMm: 900,
+      heightMm: 1500,
+      sandrikElementIds: ['o1', 'o2', 'o3', 'o4'],
+      lodLevel: 'mid',
+    });
+    assertWatertight(allSandrik, 'sandrik_all_elements');
+    assert.ok(allSandrik.meta.boundingBox.min.y >= 1500 - 1);
+
+    // Middle element marked Sandrik
+    const midSandrik = buildOpeningMesh(profile, {
+      pathKind: 'u_vertical',
+      widthMm: 900,
+      heightMm: 1500,
+      sandrikElementIds: ['o2'],
+      lodLevel: 'mid',
+    });
+    assertWatertight(midSandrik, 'sandrik_middle_element');
+
+    // Rotated and mirrored profiles stay watertight with Sandrik
+    const rot45Sandrik = buildOpeningMesh(profile, {
+      pathKind: 'u_vertical',
+      widthMm: 900,
+      heightMm: 1500,
+      rotationDeg: 45,
+      sandrikElementIds: ['o1', 'o2'],
+      lodLevel: 'mid',
+    });
+    assertWatertight(rot45Sandrik, 'sandrik_rot45');
+
+    const rot90Mirrored = buildOpeningMesh(profile, {
+      pathKind: 'u_vertical',
+      widthMm: 900,
+      heightMm: 1500,
+      rotationDeg: 90,
+      mirrorProfile: true,
+      sandrikElementIds: ['o1', 'o2'],
+      lodLevel: 'mid',
+    });
+    assertWatertight(rot90Mirrored, 'sandrik_rot90_mirrored');
+
+    // Arched path has no horizontal segment -> emits warning and remains watertight
+    const archSandrik = buildOpeningMesh(profile, {
+      pathKind: 'arched',
+      widthMm: 1000,
+      heightMm: 2000,
+      archRiseMm: 500,
+      sandrikElementIds: ['o1', 'o2'],
+      lodLevel: 'mid',
+    });
+    assertWatertight(archSandrik, 'sandrik_arched_warning');
+    assert.ok(archSandrik.meta.warnings.some((w) => w.includes('Сандрик')));
+
+    // GLB export with Sandrik
+    const glbSandrik = await exportGLB(
+      {
+        operator: 'opening',
+        profile,
+        params: {
+          pathKind: 'u_vertical',
+          widthMm: 800,
+          heightMm: 2100,
+          sandrikElementIds: ['o1', 'o2'],
+        },
+      },
+      {
+        exportQuality: 'standard',
+        chordErrorMm: 1,
+        includeAO: false,
+        includeLods: false,
+      }
+    );
+    const val = validateGlbBinary(glbSandrik.bytes);
+    assert.equal(val.valid, true, val.errors.join('; '));
+  });
 });

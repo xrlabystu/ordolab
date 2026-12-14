@@ -975,6 +975,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               anchorMode: threeDState.opening.anchorMode,
               offsetOutwardMm: threeDState.opening.offsetOutwardMm,
               offsetZMm: threeDState.opening.offsetZMm,
+              sandrikElementIds: threeDState.opening.sandrikElementIds,
             },
           };
           break;
@@ -2065,6 +2066,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               anchorMode: threeDState.opening.anchorMode,
               offsetOutwardMm: threeDState.opening.offsetOutwardMm,
               offsetZMm: threeDState.opening.offsetZMm,
+              sandrikElementIds: threeDState.opening.sandrikElementIds,
             },
             effectiveLod
           )
@@ -2195,6 +2197,9 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       if (pts2d.length < 2) continue;
 
       const isSelected = selectedElementId === seg.elementId;
+      const isSandrik =
+        threeDState.operator === 'opening' &&
+        threeDState.opening.sandrikElementIds.includes(seg.elementId);
       const hybridMode: HybridElementMode | null =
         threeDState.operator === 'hybrid'
           ? threeDState.hybrid.elementModes[seg.elementId] ??
@@ -2204,6 +2209,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       let lineColor = isDarkUi ? '#38bdf8' : '#0284c7';
       if (isSelected) {
         lineColor = '#f59e0b';
+      } else if (isSandrik) {
+        lineColor = '#f97316';
       } else if (hybridMode === 'sweep') {
         lineColor = '#10b981';
       } else if (hybridMode === 'square') {
@@ -2271,6 +2278,9 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     const nodeRadius = Math.max(1.2, Math.min(4.5, profileDiag * 0.011));
     for (const elInfo of overlayElementsInfo) {
       const isSelected = selectedElementId === elInfo.elementId;
+      const isSandrik =
+        threeDState.operator === 'opening' &&
+        threeDState.opening.sandrikElementIds.includes(elInfo.elementId);
       const hybridMode: HybridElementMode | null =
         threeDState.operator === 'hybrid'
           ? threeDState.hybrid.elementModes[elInfo.elementId] ??
@@ -2278,15 +2288,17 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
           : null;
       const nodeColor = isSelected
         ? '#fbbf24'
-        : hybridMode === 'sweep'
-          ? '#10b981'
-          : hybridMode === 'square'
-            ? isDarkUi
-              ? '#c084fc'
-              : '#9333ea'
-            : isDarkUi
-              ? '#38bdf8'
-              : '#0284c7';
+        : isSandrik
+          ? '#f97316'
+          : hybridMode === 'sweep'
+            ? '#10b981'
+            : hybridMode === 'square'
+              ? isDarkUi
+                ? '#c084fc'
+                : '#9333ea'
+              : isDarkUi
+                ? '#38bdf8'
+                : '#0284c7';
 
       const positionsToMark = isSelected ? [elInfo.start, elInfo.end] : [elInfo.start];
       for (const pt of positionsToMark) {
@@ -2321,6 +2333,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     threeDState.sweep,
     threeDState.loft.axis,
     threeDState.hybrid,
+    threeDState.pediment,
     threeDState.opening,
     selectedElementId,
     effectiveLod,
@@ -2898,6 +2911,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             anchorMode: threeDState.opening.anchorMode,
             offsetOutwardMm: threeDState.opening.offsetOutwardMm,
             offsetZMm: threeDState.opening.offsetZMm,
+            sandrikElementIds: threeDState.opening.sandrikElementIds,
           },
         };
     }
@@ -5666,6 +5680,87 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     );
                   })()}
                 </div>
+
+                {/* Sandrik (top horizontal cornice with 90-degree horizontal returns to wall plane) */}
+                <div className="space-y-2 p-2.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold">Сандрик</span>
+                    {threeDState.opening.sandrikElementIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            opening: { ...prev.opening, sandrikElementIds: [] },
+                          }))
+                        }
+                        className="text-[10px] text-slate-500 hover:text-slate-900 dark:hover:text-neutral-200 cursor-pointer"
+                      >
+                        Сбросить сандрик
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-slate-500 dark:text-neutral-400 leading-snug">
+                    Отмеченные элементы формируют объём только по горизонтальному верху и поворачивают по краям на 90° к плоскости пути.
+                  </p>
+                  {profileElementsInfo.length > 0 && (
+                    <div
+                      role="group"
+                      aria-label="Элементы со свойством Сандрик"
+                      className="flex flex-wrap gap-1"
+                    >
+                      {profileElementsInfo.map((el, idx) => {
+                        const isSandrik =
+                          threeDState.opening.sandrikElementIds.includes(
+                            el.elementId
+                          );
+                        const elLabel =
+                          (dataset[el.elementName]?.label &&
+                          dataset[el.elementName].label !== el.elementName
+                            ? dataset[el.elementName].label
+                            : el.elementName) || el.elementName;
+                        return (
+                          <button
+                            key={el.elementId}
+                            type="button"
+                            aria-pressed={isSandrik}
+                            aria-label={`Сандрик для ${idx + 1}. ${elLabel}`}
+                            onClick={() => {
+                              setSelectedElementId(el.elementId);
+                              setThreeDState((prev) => {
+                                const exists =
+                                  prev.opening.sandrikElementIds.includes(
+                                    el.elementId
+                                  );
+                                return {
+                                  ...prev,
+                                  opening: {
+                                    ...prev.opening,
+                                    sandrikElementIds: exists
+                                      ? prev.opening.sandrikElementIds.filter(
+                                          (id) => id !== el.elementId
+                                        )
+                                      : [
+                                          ...prev.opening.sandrikElementIds,
+                                          el.elementId,
+                                        ],
+                                  },
+                                };
+                              });
+                            }}
+                            className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+                              isSandrik
+                                ? 'bg-orange-600 text-white border-orange-600 font-semibold'
+                                : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                            }`}
+                          >
+                            {idx + 1}. {elLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -5707,6 +5802,9 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       : placement === 'bottom'
                         ? 'Низ'
                         : 'В/Н';
+                  const isSandrik =
+                    threeDState.operator === 'opening' &&
+                    threeDState.opening.sandrikElementIds.includes(el.elementId);
                   return (
                     <li key={el.elementId}>
                       <button
@@ -5726,17 +5824,24 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                           {idx + 1}. {label}
                         </span>
                         <span className="flex items-center gap-1.5 shrink-0">
-                          <span
-                            className={`text-[10px] font-mono ${
-                              placement === 'top'
-                                ? 'text-amber-700 dark:text-amber-300 font-semibold'
-                                : placement === 'bottom'
-                                  ? 'text-sky-700 dark:text-sky-300 font-semibold'
-                                  : 'text-slate-400 dark:text-neutral-500'
-                            }`}
-                          >
-                            {placementTag}
-                          </span>
+                          {threeDState.operator === 'pediment' && (
+                            <span
+                              className={`text-[10px] font-mono ${
+                                placement === 'top'
+                                  ? 'text-amber-700 dark:text-amber-300 font-semibold'
+                                  : placement === 'bottom'
+                                    ? 'text-sky-700 dark:text-sky-300 font-semibold'
+                                    : 'text-slate-400 dark:text-neutral-500'
+                              }`}
+                            >
+                              {placementTag}
+                            </span>
+                          )}
+                          {isSandrik && (
+                            <span className="text-[10px] font-semibold text-orange-600 dark:text-orange-400">
+                              Сандрик
+                            </span>
+                          )}
                           <span className="text-[10px] font-mono text-slate-500 dark:text-neutral-400">
                             {formatMmInUnit(
                               el.heightMm,
@@ -5752,124 +5857,247 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 })}
               </ul>
 
-              <div className="pt-2 border-t border-slate-200 dark:border-neutral-800 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-medium text-slate-700 dark:text-neutral-200">
-                    Во фронтоне:
-                  </span>
-                  {Object.values(threeDState.pediment.elementPlacements).some(
-                    (v) => v !== 'both'
-                  ) && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setThreeDState((prev) => ({
-                          ...prev,
-                          pediment: {
-                            ...prev.pediment,
-                            elementPlacements: {},
-                          },
-                        }))
-                      }
-                      className="text-[10px] text-slate-500 hover:text-slate-800 dark:hover:text-neutral-200 cursor-pointer"
-                    >
-                      Всё Верх/низ
-                    </button>
+              {threeDState.operator === 'pediment' && (
+                <div className="pt-2 border-t border-slate-200 dark:border-neutral-800 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-medium text-slate-700 dark:text-neutral-200">
+                      Во фронтоне:
+                    </span>
+                    {Object.values(threeDState.pediment.elementPlacements).some(
+                      (v) => v !== 'both'
+                    ) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            pediment: {
+                              ...prev.pediment,
+                              elementPlacements: {},
+                            },
+                          }))
+                        }
+                        className="text-[10px] text-slate-500 hover:text-slate-800 dark:hover:text-neutral-200 cursor-pointer"
+                      >
+                        Всё Верх/низ
+                      </button>
+                    )}
+                  </div>
+
+                  {activeSelectedElementInfo ? (
+                    (() => {
+                      const selPlacement: PedimentElementPlacement =
+                        threeDState.pediment.elementPlacements[
+                          activeSelectedElementInfo.elementId
+                        ] ?? 'both';
+                      const selLabel =
+                        (dataset[activeSelectedElementInfo.elementName]?.label &&
+                        dataset[activeSelectedElementInfo.elementName].label !==
+                          activeSelectedElementInfo.elementName
+                          ? dataset[activeSelectedElementInfo.elementName].label
+                          : activeSelectedElementInfo.elementName) ||
+                        activeSelectedElementInfo.elementName;
+                      return (
+                        <div className="space-y-1">
+                          <div className="text-[10px] text-slate-600 dark:text-neutral-400 truncate">
+                            Элемент: <span className="font-medium text-slate-800 dark:text-neutral-200">{selLabel}</span>
+                          </div>
+                          <div
+                            role="group"
+                            aria-label="Размещение выбранного элемента во фронтоне"
+                            className="grid grid-cols-3 gap-1"
+                          >
+                            {(
+                              [
+                                [
+                                  'both',
+                                  'Верх/низ',
+                                  'Горизонтален и под углом наклона ската',
+                                ],
+                                [
+                                  'top',
+                                  'Верх',
+                                  'Только под углом наклона ската',
+                                ],
+                                [
+                                  'bottom',
+                                  'Низ',
+                                  'Только горизонтален',
+                                ],
+                              ] as const
+                            ).map(([val, lbl, hint]) => (
+                              <button
+                                key={val}
+                                type="button"
+                                aria-pressed={selPlacement === val}
+                                title={hint}
+                                onClick={() =>
+                                  setThreeDState((prev) => {
+                                    const nextMap = {
+                                      ...prev.pediment.elementPlacements,
+                                    };
+                                    if (val === 'both') {
+                                      delete nextMap[activeSelectedElementInfo.elementId];
+                                    } else {
+                                      nextMap[activeSelectedElementInfo.elementId] = val;
+                                    }
+                                    return {
+                                      ...prev,
+                                      pediment: {
+                                        ...prev.pediment,
+                                        elementPlacements: nextMap,
+                                      },
+                                    };
+                                  })
+                                }
+                                className={`py-1 px-1.5 rounded border text-[11px] cursor-pointer ${
+                                  selPlacement === val
+                                    ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                                    : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                                }`}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-neutral-400">
+                            {selPlacement === 'both'
+                              ? 'Горизонтально и под углом наклона ската'
+                              : selPlacement === 'top'
+                                ? 'Только под углом наклона ската'
+                                : 'Только горизонтально'}
+                          </div>
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <p className="text-[10px] text-slate-500 dark:text-neutral-400 leading-snug">
+                      Выберите элемент в списке выше, чтобы задать свойство для фронтона: Верх/низ, Верх или Низ.
+                    </p>
                   )}
                 </div>
+              )}
 
-                {activeSelectedElementInfo ? (
-                  (() => {
-                    const selPlacement: PedimentElementPlacement =
-                      threeDState.pediment.elementPlacements[
-                        activeSelectedElementInfo.elementId
-                      ] ?? 'both';
-                    const selLabel =
-                      (dataset[activeSelectedElementInfo.elementName]?.label &&
-                      dataset[activeSelectedElementInfo.elementName].label !==
-                        activeSelectedElementInfo.elementName
-                        ? dataset[activeSelectedElementInfo.elementName].label
-                        : activeSelectedElementInfo.elementName) ||
-                      activeSelectedElementInfo.elementName;
-                    return (
-                      <div className="space-y-1">
-                        <div className="text-[10px] text-slate-600 dark:text-neutral-400 truncate">
-                          Элемент: <span className="font-medium text-slate-800 dark:text-neutral-200">{selLabel}</span>
-                        </div>
-                        <div
-                          role="group"
-                          aria-label="Размещение выбранного элемента во фронтоне"
-                          className="grid grid-cols-3 gap-1"
-                        >
-                          {(
-                            [
-                              [
-                                'both',
-                                'Верх/низ',
-                                'Горизонтален и под углом наклона ската',
-                              ],
-                              [
-                                'top',
-                                'Верх',
-                                'Только под углом наклона ската',
-                              ],
-                              [
-                                'bottom',
-                                'Низ',
-                                'Только горизонтален',
-                              ],
-                            ] as const
-                          ).map(([val, lbl, hint]) => (
+              {threeDState.operator === 'opening' && (
+                <div className="pt-2 border-t border-slate-200 dark:border-neutral-800 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-medium text-slate-700 dark:text-neutral-200">
+                      В проёме:
+                    </span>
+                    {threeDState.opening.sandrikElementIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            opening: {
+                              ...prev.opening,
+                              sandrikElementIds: [],
+                            },
+                          }))
+                        }
+                        className="text-[10px] text-slate-500 hover:text-slate-800 dark:hover:text-neutral-200 cursor-pointer"
+                      >
+                        Всё Обычный
+                      </button>
+                    )}
+                  </div>
+
+                  {activeSelectedElementInfo ? (
+                    (() => {
+                      const selIsSandrik =
+                        threeDState.opening.sandrikElementIds.includes(
+                          activeSelectedElementInfo.elementId
+                        );
+                      const selLabel =
+                        (dataset[activeSelectedElementInfo.elementName]?.label &&
+                        dataset[activeSelectedElementInfo.elementName].label !==
+                          activeSelectedElementInfo.elementName
+                          ? dataset[activeSelectedElementInfo.elementName].label
+                          : activeSelectedElementInfo.elementName) ||
+                        activeSelectedElementInfo.elementName;
+                      return (
+                        <div className="space-y-1">
+                          <div className="text-[10px] text-slate-600 dark:text-neutral-400 truncate">
+                            Элемент:{' '}
+                            <span className="font-medium text-slate-800 dark:text-neutral-200">
+                              {selLabel}
+                            </span>
+                          </div>
+                          <div
+                            role="group"
+                            aria-label="Свойство выбранного элемента в проёме"
+                            className="grid grid-cols-2 gap-1"
+                          >
                             <button
-                              key={val}
                               type="button"
-                              aria-pressed={selPlacement === val}
-                              title={hint}
+                              aria-pressed={!selIsSandrik}
                               onClick={() =>
-                                setThreeDState((prev) => {
-                                  const nextMap = {
-                                    ...prev.pediment.elementPlacements,
-                                  };
-                                  if (val === 'both') {
-                                    delete nextMap[activeSelectedElementInfo.elementId];
-                                  } else {
-                                    nextMap[activeSelectedElementInfo.elementId] = val;
-                                  }
-                                  return {
-                                    ...prev,
-                                    pediment: {
-                                      ...prev.pediment,
-                                      elementPlacements: nextMap,
-                                    },
-                                  };
-                                })
+                                setThreeDState((prev) => ({
+                                  ...prev,
+                                  opening: {
+                                    ...prev.opening,
+                                    sandrikElementIds:
+                                      prev.opening.sandrikElementIds.filter(
+                                        (id) =>
+                                          id !==
+                                          activeSelectedElementInfo.elementId
+                                      ),
+                                  },
+                                }))
                               }
                               className={`py-1 px-1.5 rounded border text-[11px] cursor-pointer ${
-                                selPlacement === val
+                                !selIsSandrik
                                   ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
                                   : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
                               }`}
                             >
-                              {lbl}
+                              Обычный
                             </button>
-                          ))}
+                            <button
+                              type="button"
+                              aria-pressed={selIsSandrik}
+                              onClick={() =>
+                                setThreeDState((prev) => ({
+                                  ...prev,
+                                  opening: {
+                                    ...prev.opening,
+                                    sandrikElementIds:
+                                      prev.opening.sandrikElementIds.includes(
+                                        activeSelectedElementInfo.elementId
+                                      )
+                                        ? prev.opening.sandrikElementIds
+                                        : [
+                                            ...prev.opening.sandrikElementIds,
+                                            activeSelectedElementInfo.elementId,
+                                          ],
+                                  },
+                                }))
+                              }
+                              className={`py-1 px-1.5 rounded border text-[11px] cursor-pointer ${
+                                selIsSandrik
+                                  ? 'bg-orange-600 text-white border-orange-600 font-semibold'
+                                  : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                              }`}
+                            >
+                              Сандрик
+                            </button>
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-neutral-400">
+                            {selIsSandrik
+                              ? 'Только по горизонтальному верху с поворотом 90° к плоскости пути'
+                              : 'По всему контуру пути проёма'}
+                          </div>
                         </div>
-                        <div className="text-[10px] text-slate-500 dark:text-neutral-400">
-                          {selPlacement === 'both'
-                            ? 'Горизонтально и под углом наклона ската'
-                            : selPlacement === 'top'
-                              ? 'Только под углом наклона ската'
-                              : 'Только горизонтально'}
-                        </div>
-                      </div>
-                    );
-                  })()
-                ) : (
-                  <p className="text-[10px] text-slate-500 dark:text-neutral-400 leading-snug">
-                    Выберите элемент в списке выше, чтобы задать свойство для фронтона: Верх/низ, Верх или Низ.
-                  </p>
-                )}
-              </div>
+                      );
+                    })()
+                  ) : (
+                    <p className="text-[10px] text-slate-500 dark:text-neutral-400 leading-snug">
+                      Выберите элемент в списке выше или на 3D-модели, чтобы задать свойство «Сандрик».
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -6289,6 +6517,55 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   </div>
                 </div>
               )}
+              {threeDState.operator === 'opening' && (() => {
+                const isSandrik =
+                  threeDState.opening.sandrikElementIds.includes(
+                    activeSelectedElementInfo.elementId
+                  );
+                return (
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200 dark:border-neutral-800 text-[11px]">
+                    <span className="text-slate-600 dark:text-neutral-400">
+                      В проёме:{' '}
+                      <strong
+                        className={
+                          isSandrik
+                            ? 'text-orange-600 dark:text-orange-400'
+                            : 'text-slate-800 dark:text-neutral-200'
+                        }
+                      >
+                        {isSandrik ? 'Сандрик' : 'Обычный'}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          opening: {
+                            ...prev.opening,
+                            sandrikElementIds: isSandrik
+                              ? prev.opening.sandrikElementIds.filter(
+                                  (id) =>
+                                    id !== activeSelectedElementInfo.elementId
+                                )
+                              : [
+                                  ...prev.opening.sandrikElementIds,
+                                  activeSelectedElementInfo.elementId,
+                                ],
+                          },
+                        }))
+                      }
+                      className={`px-2 py-0.5 rounded cursor-pointer font-semibold ${
+                        isSandrik
+                          ? 'bg-slate-200 dark:bg-neutral-800 text-slate-800 dark:text-neutral-100'
+                          : 'bg-orange-600 text-white'
+                      }`}
+                    >
+                      {isSandrik ? 'Убрать сандрик' : 'Сделать сандриком'}
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           )}
 

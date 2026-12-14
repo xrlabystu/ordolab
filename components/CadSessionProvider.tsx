@@ -129,6 +129,7 @@ export interface ThreeDSessionState {
     anchorMode: OpeningAnchorMode;
     offsetOutwardMm: number;
     offsetZMm: number;
+    sandrikElementIds: string[];
   };
   lightingMode: LightingMode;
   lightPreset: LightPreset;
@@ -242,6 +243,7 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
     anchorMode: 'inner',
     offsetOutwardMm: 0,
     offsetZMm: 0,
+    sandrikElementIds: [],
   },
   lightingMode: 'realistic',
   lightPreset: 'daylight',

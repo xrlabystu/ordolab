@@ -604,6 +604,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   const [termTooltipElementId, setTermTooltipElementId] = useState<string | null>(
     null
   );
+  const [isSillPickerOpen, setIsSillPickerOpen] = useState(false);
+  const [sillDraftIds, setSillDraftIds] = useState<string[]>([]);
 
   const activeSelectedElementInfo: ProfileElementInfo | null = useMemo(() => {
     if (!selectedElementId) return null;
@@ -976,6 +978,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               offsetOutwardMm: threeDState.opening.offsetOutwardMm,
               offsetZMm: threeDState.opening.offsetZMm,
               sandrikElementIds: threeDState.opening.sandrikElementIds,
+              sillElementIds: threeDState.opening.sillElementIds ?? [],
+              sillOverhangMm: threeDState.opening.sillOverhangMm ?? 50,
             },
           };
           break;
@@ -2067,6 +2071,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               offsetOutwardMm: threeDState.opening.offsetOutwardMm,
               offsetZMm: threeDState.opening.offsetZMm,
               sandrikElementIds: threeDState.opening.sandrikElementIds,
+              sillElementIds: threeDState.opening.sillElementIds ?? [],
+              sillOverhangMm: threeDState.opening.sillOverhangMm ?? 50,
             },
             effectiveLod
           )
@@ -2200,6 +2206,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       const isSandrik =
         threeDState.operator === 'opening' &&
         threeDState.opening.sandrikElementIds.includes(seg.elementId);
+      const isSill =
+        threeDState.operator === 'opening' &&
+        !isSandrik &&
+        (threeDState.opening.sillElementIds ?? []).includes(seg.elementId);
       const hybridMode: HybridElementMode | null =
         threeDState.operator === 'hybrid'
           ? threeDState.hybrid.elementModes[seg.elementId] ??
@@ -2211,6 +2221,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         lineColor = '#f59e0b';
       } else if (isSandrik) {
         lineColor = '#f97316';
+      } else if (isSill) {
+        lineColor = '#14b8a6';
       } else if (hybridMode === 'sweep') {
         lineColor = '#10b981';
       } else if (hybridMode === 'square') {
@@ -2281,6 +2293,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       const isSandrik =
         threeDState.operator === 'opening' &&
         threeDState.opening.sandrikElementIds.includes(elInfo.elementId);
+      const isSill =
+        threeDState.operator === 'opening' &&
+        !isSandrik &&
+        (threeDState.opening.sillElementIds ?? []).includes(elInfo.elementId);
       const hybridMode: HybridElementMode | null =
         threeDState.operator === 'hybrid'
           ? threeDState.hybrid.elementModes[elInfo.elementId] ??
@@ -2290,15 +2306,17 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         ? '#fbbf24'
         : isSandrik
           ? '#f97316'
-          : hybridMode === 'sweep'
-            ? '#10b981'
-            : hybridMode === 'square'
-              ? isDarkUi
-                ? '#c084fc'
-                : '#9333ea'
-              : isDarkUi
-                ? '#38bdf8'
-                : '#0284c7';
+          : isSill
+            ? '#14b8a6'
+            : hybridMode === 'sweep'
+              ? '#10b981'
+              : hybridMode === 'square'
+                ? isDarkUi
+                  ? '#c084fc'
+                  : '#9333ea'
+                : isDarkUi
+                  ? '#38bdf8'
+                  : '#0284c7';
 
       const positionsToMark = isSelected ? [elInfo.start, elInfo.end] : [elInfo.start];
       for (const pt of positionsToMark) {
@@ -2912,6 +2930,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             offsetOutwardMm: threeDState.opening.offsetOutwardMm,
             offsetZMm: threeDState.opening.offsetZMm,
             sandrikElementIds: threeDState.opening.sandrikElementIds,
+            sillElementIds: threeDState.opening.sillElementIds ?? [],
+            sillOverhangMm: threeDState.opening.sillOverhangMm ?? 50,
           },
         };
     }
@@ -5743,20 +5763,25 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                                       prev.opening.sandrikElementIds.includes(
                                         el.elementId
                                       );
-                                    return {
-                                      ...prev,
-                                      opening: {
-                                        ...prev.opening,
-                                        sandrikElementIds: exists
-                                          ? prev.opening.sandrikElementIds.filter(
-                                              (id) => id !== el.elementId
-                                            )
-                                          : [
-                                              ...prev.opening.sandrikElementIds,
-                                              el.elementId,
-                                            ],
-                                      },
-                                    };
+                                      return {
+                                        ...prev,
+                                        opening: {
+                                          ...prev.opening,
+                                          sandrikElementIds: exists
+                                            ? prev.opening.sandrikElementIds.filter(
+                                                (id) => id !== el.elementId
+                                              )
+                                            : [
+                                                ...prev.opening.sandrikElementIds,
+                                                el.elementId,
+                                              ],
+                                          sillElementIds: exists
+                                            ? prev.opening.sillElementIds ?? []
+                                            : (prev.opening.sillElementIds ?? []).filter(
+                                                (id) => id !== el.elementId
+                                              ),
+                                        },
+                                      };
                                   });
                                 }}
                                 className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
@@ -5782,6 +5807,288 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                               )}
                             </p>
                           )}
+                      </>
+                    );
+                  })()}
+                </div>
+
+                {/* Sill / Подоконник (bottom horizontal cornice with 90-degree horizontal returns & side overhang) */}
+                <div className="space-y-2 p-2.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <button
+                      type="button"
+                      aria-expanded={isSillPickerOpen}
+                      onClick={() => {
+                        setIsSillPickerOpen((wasOpen) => {
+                          if (!wasOpen) {
+                            const currentSill = threeDState.opening.sillElementIds ?? [];
+                            setSillDraftIds(
+                              currentSill.length > 0
+                                ? [...currentSill]
+                                : selectedElementId &&
+                                    profileElementsInfo.some(
+                                      (el) => el.elementId === selectedElementId
+                                    )
+                                  ? [selectedElementId]
+                                  : []
+                            );
+                          }
+                          return !wasOpen;
+                        });
+                      }}
+                      className={`px-2 py-1 rounded font-semibold cursor-pointer ${
+                        isSillPickerOpen ||
+                        (threeDState.opening.sillElementIds ?? []).length > 0
+                          ? 'bg-teal-600 hover:bg-teal-700 text-white'
+                          : 'bg-slate-900 hover:bg-slate-800 text-white dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200'
+                      }`}
+                    >
+                      Подоконник
+                    </button>
+                    {(threeDState.opening.sillElementIds ?? []).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            opening: { ...prev.opening, sillElementIds: [] },
+                          }))
+                        }
+                        className="text-[10px] text-slate-500 hover:text-slate-900 dark:hover:text-neutral-200 cursor-pointer"
+                      >
+                        Сбросить подоконник
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-slate-500 dark:text-neutral-400 leading-snug">
+                    Нижние элементы формируют подоконник с поворотом по краям на 90° к плоскости пути и выносом по сторонам.
+                  </p>
+
+                  {isSillPickerOpen && profileElementsInfo.length > 0 && (
+                    <div className="p-2 rounded border border-teal-500/40 bg-teal-50/50 dark:bg-teal-950/25 space-y-2">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-semibold text-teal-800 dark:text-teal-200">
+                          Выберите элементы ({sillDraftIds.length})
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const half = Math.floor(profileElementsInfo.length / 2);
+                              setSillDraftIds(
+                                profileElementsInfo
+                                  .slice(half)
+                                  .map((el) => el.elementId)
+                              );
+                            }}
+                            className="text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                          >
+                            Нижние
+                          </button>
+                          {sillDraftIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSillDraftIds([])}
+                              className="text-slate-500 hover:underline cursor-pointer"
+                            >
+                              Снять
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div
+                        role="group"
+                        aria-label="Выбор элементов для Подоконника"
+                        className="space-y-1 max-h-36 overflow-y-auto pr-0.5"
+                      >
+                        {profileElementsInfo.map((el, idx) => {
+                          const checked = sillDraftIds.includes(el.elementId);
+                          const elLabel =
+                            (dataset[el.elementName]?.label &&
+                            dataset[el.elementName].label !== el.elementName
+                              ? dataset[el.elementName].label
+                              : el.elementName) || el.elementName;
+                          return (
+                            <label
+                              key={el.elementId}
+                              className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-white/80 dark:bg-neutral-900/80 border border-slate-200 dark:border-neutral-800 text-[10px] cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                aria-label={`Выбрать для подоконника ${idx + 1}. ${elLabel}`}
+                                onChange={(e) => {
+                                  const isChecked = e.target.checked;
+                                  setSillDraftIds((prev) =>
+                                    isChecked
+                                      ? prev.includes(el.elementId)
+                                        ? prev
+                                        : [...prev, el.elementId]
+                                      : prev.filter((id) => id !== el.elementId)
+                                  );
+                                }}
+                                className="accent-teal-600"
+                              />
+                              <span className="truncate">
+                                {idx + 1}. {elLabel}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center justify-end gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setIsSillPickerOpen(false)}
+                          className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 text-[10px] text-slate-600 dark:text-neutral-300 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                        >
+                          Отмена
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextSillIds = [...sillDraftIds];
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              opening: {
+                                ...prev.opening,
+                                sillElementIds: nextSillIds,
+                                sandrikElementIds: prev.opening.sandrikElementIds.filter(
+                                  (id) => !nextSillIds.includes(id)
+                                ),
+                              },
+                            }));
+                            setIsSillPickerOpen(false);
+                          }}
+                          className="px-2 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-semibold cursor-pointer"
+                        >
+                          Присвоить «Подоконник» ({sillDraftIds.length})
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {(() => {
+                    const baseAnchorMm = activeProfile.anchorOffsetXMm ?? 0;
+                    const srcW = activeProfile.bounds.widthMm;
+                    const targetDepth =
+                      threeDState.opening.profileDepthMm &&
+                      threeDState.opening.profileDepthMm > 0.1
+                        ? threeDState.opening.profileDepthMm
+                        : srcW;
+                    const sillAnchorShiftMm =
+                      srcW > 1e-3 ? baseAnchorMm * (targetDepth / srcW) : baseAnchorMm;
+                    const sillIds = threeDState.opening.sillElementIds ?? [];
+                    const effOverhang = threeDState.opening.sillOverhangMm ?? 50;
+                    return (
+                      <>
+                        {!isSillPickerOpen && profileElementsInfo.length > 0 && (
+                          <div
+                            role="group"
+                            aria-label="Элементы со свойством Подоконник"
+                            className="flex flex-wrap gap-1"
+                          >
+                            {profileElementsInfo.map((el, idx) => {
+                              const isSill = sillIds.includes(el.elementId);
+                              const elLabel =
+                                (dataset[el.elementName]?.label &&
+                                dataset[el.elementName].label !== el.elementName
+                                  ? dataset[el.elementName].label
+                                  : el.elementName) || el.elementName;
+                              return (
+                                <button
+                                  key={el.elementId}
+                                  type="button"
+                                  aria-pressed={isSill}
+                                  aria-label={`Подоконник для ${idx + 1}. ${elLabel}`}
+                                  onClick={() => {
+                                    setSelectedElementId(el.elementId);
+                                    setThreeDState((prev) => {
+                                      const curSill = prev.opening.sillElementIds ?? [];
+                                      const exists = curSill.includes(el.elementId);
+                                      return {
+                                        ...prev,
+                                        opening: {
+                                          ...prev.opening,
+                                          sillElementIds: exists
+                                            ? curSill.filter((id) => id !== el.elementId)
+                                            : [...curSill, el.elementId],
+                                          sandrikElementIds: exists
+                                            ? prev.opening.sandrikElementIds
+                                            : prev.opening.sandrikElementIds.filter(
+                                                (id) => id !== el.elementId
+                                              ),
+                                        },
+                                      };
+                                    });
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+                                    isSill
+                                      ? 'bg-teal-600 text-white border-teal-600 font-semibold'
+                                      : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                                  }`}
+                                >
+                                  {idx + 1}. {elLabel}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <div className="space-y-1 text-xs pt-1 border-t border-slate-200 dark:border-neutral-800">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>Вынос по краям (мм)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={500}
+                              step={1}
+                              aria-label="Вынос подоконника по краям (мм)"
+                              value={effOverhang}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                if (!Number.isFinite(v)) return;
+                                setThreeDState((prev) => ({
+                                  ...prev,
+                                  opening: {
+                                    ...prev.opening,
+                                    sillOverhangMm: Math.max(0, Math.min(500, v)),
+                                  },
+                                }));
+                              }}
+                              className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                            />
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={Math.max(250, Math.round(effOverhang))}
+                            step={1}
+                            aria-label="Ползунок выноса подоконника по краям"
+                            value={effOverhang}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              setThreeDState((prev) => ({
+                                ...prev,
+                                opening: {
+                                  ...prev.opening,
+                                  sillOverhangMm: Math.max(0, Math.min(500, v)),
+                                },
+                              }));
+                            }}
+                            className="w-full accent-teal-600"
+                          />
+                        </div>
+                        {sillIds.length > 0 && sillAnchorShiftMm > 1e-2 && (
+                          <p className="text-[10px] text-amber-700 dark:text-amber-300 leading-snug">
+                            Смещение краёв к оси симметрии: −
+                            {formatMmInUnit(
+                              sillAnchorShiftMm,
+                              threeDState.displayUnit,
+                              activeProfile.partMm,
+                              activeProfile.moduleParts
+                            )}
+                          </p>
+                        )}
                       </>
                     );
                   })()}
@@ -5830,6 +6137,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   const isSandrik =
                     threeDState.operator === 'opening' &&
                     threeDState.opening.sandrikElementIds.includes(el.elementId);
+                  const isSill =
+                    threeDState.operator === 'opening' &&
+                    !isSandrik &&
+                    (threeDState.opening.sillElementIds ?? []).includes(el.elementId);
                   return (
                     <li key={el.elementId}>
                       <button
@@ -5865,6 +6176,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                           {isSandrik && (
                             <span className="text-[10px] font-semibold text-orange-600 dark:text-orange-400">
                               Сандрик
+                            </span>
+                          )}
+                          {isSill && (
+                            <span className="text-[10px] font-semibold text-teal-600 dark:text-teal-400">
+                              Подоконник
                             </span>
                           )}
                           <span className="text-[10px] font-mono text-slate-500 dark:text-neutral-400">
@@ -6009,7 +6325,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     <span className="font-medium text-slate-700 dark:text-neutral-200">
                       В проёме:
                     </span>
-                    {threeDState.opening.sandrikElementIds.length > 0 && (
+                    {(threeDState.opening.sandrikElementIds.length > 0 ||
+                      (threeDState.opening.sillElementIds ?? []).length > 0) && (
                       <button
                         type="button"
                         onClick={() =>
@@ -6018,6 +6335,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                             opening: {
                               ...prev.opening,
                               sandrikElementIds: [],
+                              sillElementIds: [],
                             },
                           }))
                         }
@@ -6032,6 +6350,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     (() => {
                       const selIsSandrik =
                         threeDState.opening.sandrikElementIds.includes(
+                          activeSelectedElementInfo.elementId
+                        );
+                      const selIsSill =
+                        !selIsSandrik &&
+                        (threeDState.opening.sillElementIds ?? []).includes(
                           activeSelectedElementInfo.elementId
                         );
                       const selLabel =
@@ -6052,11 +6375,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                           <div
                             role="group"
                             aria-label="Свойство выбранного элемента в проёме"
-                            className="grid grid-cols-2 gap-1"
+                            className="grid grid-cols-3 gap-1"
                           >
                             <button
                               type="button"
-                              aria-pressed={!selIsSandrik}
+                              aria-pressed={!selIsSandrik && !selIsSill}
                               onClick={() =>
                                 setThreeDState((prev) => ({
                                   ...prev,
@@ -6068,11 +6391,18 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                                           id !==
                                           activeSelectedElementInfo.elementId
                                       ),
+                                    sillElementIds: (
+                                      prev.opening.sillElementIds ?? []
+                                    ).filter(
+                                      (id) =>
+                                        id !==
+                                        activeSelectedElementInfo.elementId
+                                    ),
                                   },
                                 }))
                               }
-                              className={`py-1 px-1.5 rounded border text-[11px] cursor-pointer ${
-                                !selIsSandrik
+                              className={`py-1 px-1 rounded border text-[10px] cursor-pointer ${
+                                !selIsSandrik && !selIsSill
                                   ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
                                   : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
                               }`}
@@ -6096,10 +6426,17 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                                             ...prev.opening.sandrikElementIds,
                                             activeSelectedElementInfo.elementId,
                                           ],
+                                    sillElementIds: (
+                                      prev.opening.sillElementIds ?? []
+                                    ).filter(
+                                      (id) =>
+                                        id !==
+                                        activeSelectedElementInfo.elementId
+                                    ),
                                   },
                                 }))
                               }
-                              className={`py-1 px-1.5 rounded border text-[11px] cursor-pointer ${
+                              className={`py-1 px-1 rounded border text-[10px] cursor-pointer ${
                                 selIsSandrik
                                   ? 'bg-orange-600 text-white border-orange-600 font-semibold'
                                   : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
@@ -6107,11 +6444,48 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                             >
                               Сандрик
                             </button>
+                            <button
+                              type="button"
+                              aria-pressed={selIsSill}
+                              onClick={() =>
+                                setThreeDState((prev) => ({
+                                  ...prev,
+                                  opening: {
+                                    ...prev.opening,
+                                    sillElementIds: (
+                                      prev.opening.sillElementIds ?? []
+                                    ).includes(
+                                      activeSelectedElementInfo.elementId
+                                    )
+                                      ? (prev.opening.sillElementIds ?? [])
+                                      : [
+                                          ...(prev.opening.sillElementIds ?? []),
+                                          activeSelectedElementInfo.elementId,
+                                        ],
+                                    sandrikElementIds:
+                                      prev.opening.sandrikElementIds.filter(
+                                        (id) =>
+                                          id !==
+                                          activeSelectedElementInfo.elementId
+                                      ),
+                                  },
+                                }))
+                              }
+                              className={`py-1 px-1 rounded border text-[10px] cursor-pointer ${
+                                selIsSill
+                                  ? 'bg-teal-600 text-white border-teal-600 font-semibold'
+                                  : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                              }`}
+                            >
+                              Подоконник
+                            </button>
                           </div>
                           <div className="text-[10px] text-slate-500 dark:text-neutral-400">
                             {selIsSandrik
                               ? 'Только по горизонтальному верху с поворотом 90° к плоскости пути'
-                              : 'По всему контуру пути проёма'}
+                              : selIsSill
+                                ? 'Только по нижнему краю с поворотом 90° к плоскости пути и выносом'
+                                : 'По всему контуру пути проёма'}
                           </div>
                         </div>
                       );
@@ -6547,6 +6921,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   threeDState.opening.sandrikElementIds.includes(
                     activeSelectedElementInfo.elementId
                   );
+                const isSill =
+                  !isSandrik &&
+                  (threeDState.opening.sillElementIds ?? []).includes(
+                    activeSelectedElementInfo.elementId
+                  );
                 return (
                   <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200 dark:border-neutral-800 text-[11px]">
                     <span className="text-slate-600 dark:text-neutral-400">
@@ -6555,39 +6934,82 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                         className={
                           isSandrik
                             ? 'text-orange-600 dark:text-orange-400'
-                            : 'text-slate-800 dark:text-neutral-200'
+                            : isSill
+                              ? 'text-teal-600 dark:text-teal-400'
+                              : 'text-slate-800 dark:text-neutral-200'
                         }
                       >
-                        {isSandrik ? 'Сандрик' : 'Обычный'}
+                        {isSandrik ? 'Сандрик' : isSill ? 'Подоконник' : 'Обычный'}
                       </strong>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setThreeDState((prev) => ({
-                          ...prev,
-                          opening: {
-                            ...prev.opening,
-                            sandrikElementIds: isSandrik
-                              ? prev.opening.sandrikElementIds.filter(
-                                  (id) =>
-                                    id !== activeSelectedElementInfo.elementId
-                                )
-                              : [
-                                  ...prev.opening.sandrikElementIds,
-                                  activeSelectedElementInfo.elementId,
-                                ],
-                          },
-                        }))
-                      }
-                      className={`px-2 py-0.5 rounded cursor-pointer font-semibold ${
-                        isSandrik
-                          ? 'bg-slate-200 dark:bg-neutral-800 text-slate-800 dark:text-neutral-100'
-                          : 'bg-orange-600 text-white'
-                      }`}
-                    >
-                      {isSandrik ? 'Убрать сандрик' : 'Сделать сандриком'}
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            opening: {
+                              ...prev.opening,
+                              sandrikElementIds: isSandrik
+                                ? prev.opening.sandrikElementIds.filter(
+                                    (id) =>
+                                      id !== activeSelectedElementInfo.elementId
+                                  )
+                                : [
+                                    ...prev.opening.sandrikElementIds,
+                                    activeSelectedElementInfo.elementId,
+                                  ],
+                              sillElementIds: isSandrik
+                                ? prev.opening.sillElementIds ?? []
+                                : (prev.opening.sillElementIds ?? []).filter(
+                                    (id) =>
+                                      id !== activeSelectedElementInfo.elementId
+                                  ),
+                            },
+                          }))
+                        }
+                        className={`px-2 py-0.5 rounded cursor-pointer font-semibold ${
+                          isSandrik
+                            ? 'bg-slate-200 dark:bg-neutral-800 text-slate-800 dark:text-neutral-100'
+                            : 'bg-orange-600 text-white'
+                        }`}
+                      >
+                        {isSandrik ? 'Убрать сандрик' : 'Сделать сандриком'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            opening: {
+                              ...prev.opening,
+                              sillElementIds: isSill
+                                ? (prev.opening.sillElementIds ?? []).filter(
+                                    (id) =>
+                                      id !== activeSelectedElementInfo.elementId
+                                  )
+                                : [
+                                    ...(prev.opening.sillElementIds ?? []),
+                                    activeSelectedElementInfo.elementId,
+                                  ],
+                              sandrikElementIds: isSill
+                                ? prev.opening.sandrikElementIds
+                                : prev.opening.sandrikElementIds.filter(
+                                    (id) =>
+                                      id !== activeSelectedElementInfo.elementId
+                                  ),
+                            },
+                          }))
+                        }
+                        className={`px-2 py-0.5 rounded cursor-pointer font-semibold ${
+                          isSill
+                            ? 'bg-slate-200 dark:bg-neutral-800 text-slate-800 dark:text-neutral-100'
+                            : 'bg-teal-600 text-white'
+                        }`}
+                      >
+                        {isSill ? 'Убрать подоконник' : 'Подоконник'}
+                      </button>
+                    </div>
                   </div>
                 );
               })()}

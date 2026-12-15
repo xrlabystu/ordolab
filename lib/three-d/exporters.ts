@@ -91,6 +91,7 @@ export interface GlbValidationReport {
 
 const SEMANTIC_ORDER: SemanticElementType[] = [
   'horizontal_cornice',
+  'window_sill',
   'raking_cornice_left',
   'raking_cornice_right',
   'mitre_joint',

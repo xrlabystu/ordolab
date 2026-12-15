@@ -25,6 +25,7 @@ export interface Vec3 {
 
 export type SemanticElementType =
   | 'horizontal_cornice'
+  | 'window_sill'
   | 'raking_cornice_left'
   | 'raking_cornice_right'
   | 'mitre_joint'
@@ -243,6 +244,8 @@ export interface OpeningParams extends TessellationOptions {
   offsetOutwardMm?: number;
   offsetZMm?: number;
   sandrikElementIds?: string[];
+  sillElementIds?: string[];
+  sillOverhangMm?: number;
 }
 
 export interface SweepMitreOptions extends TessellationOptions {
@@ -341,6 +344,8 @@ export function buildSemanticTags(
     tags.push('infill', 'gable');
   } else if (semanticType === 'window_frame') {
     tags.push('casing', 'opening', 'architectural_trim');
+  } else if (semanticType === 'window_sill') {
+    tags.push('sill', 'opening', 'architectural_trim');
   } else if (semanticType === 'caps') {
     tags.push('cap', 'uv_island');
   }
@@ -7106,6 +7111,129 @@ function extractOpeningHorizontalTopRuns(
   return runs;
 }
 
+function extractOpeningHorizontalBottomRuns(
+  path: Vec3[],
+  closedPath: boolean
+): OpeningHorizontalRun[] {
+  if (path.length < 2) return [];
+  const n = path.length;
+  const segCount = closedPath ? n : n - 1;
+  let minPathY = Infinity;
+  let maxPathY = -Infinity;
+  for (const p of path) {
+    if (p.y < minPathY) minPathY = p.y;
+    if (p.y > maxPathY) maxPathY = p.y;
+  }
+  const hasVerticalSpan = maxPathY - minPathY > 1e-2;
+
+  const horizSegs: Array<{
+    segIdx: number;
+    xLeft: number;
+    xRight: number;
+    y: number;
+    z: number;
+    leftEndPt: Vec3;
+    rightEndPt: Vec3;
+  }> = [];
+
+  for (let k = 0; k < segCount; k++) {
+    const a = path[k];
+    const b = path[(k + 1) % n];
+    if (
+      Math.abs(b.y - a.y) < 1e-2 &&
+      Math.abs(b.z - a.z) < 1e-2 &&
+      Math.abs(b.x - a.x) > 1e-2
+    ) {
+      const midY = (a.y + b.y) * 0.5;
+      if (hasVerticalSpan && midY > minPathY + 1e-2) continue;
+      horizSegs.push({
+        segIdx: k,
+        xLeft: Math.min(a.x, b.x),
+        xRight: Math.max(a.x, b.x),
+        y: midY,
+        z: (a.z + b.z) * 0.5,
+        leftEndPt: a.x <= b.x ? a : b,
+        rightEndPt: a.x <= b.x ? b : a,
+      });
+    }
+  }
+
+  const hasNonHorizIncident = (pt: Vec3): boolean => {
+    for (let k = 0; k < segCount; k++) {
+      const a = path[k];
+      const b = path[(k + 1) % n];
+      const touchesA = v3Len(v3Sub(a, pt)) < 1e-2;
+      const touchesB = v3Len(v3Sub(b, pt)) < 1e-2;
+      if (!touchesA && !touchesB) continue;
+      if (Math.abs(b.y - a.y) >= 1e-2 || Math.abs(b.z - a.z) >= 1e-2) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (horizSegs.length > 0) {
+    let minHorizY = Infinity;
+    for (const s of horizSegs) {
+      if (s.y < minHorizY) minHorizY = s.y;
+    }
+    const bottomSegs = horizSegs
+      .filter((s) => Math.abs(s.y - minHorizY) < 1e-2)
+      .sort((a, b) => a.xLeft - b.xLeft);
+
+    const runs: OpeningHorizontalRun[] = [];
+    for (const seg of bottomSegs) {
+      const last = runs[runs.length - 1];
+      if (
+        last &&
+        Math.abs(last.y - seg.y) < 1e-2 &&
+        Math.abs(last.z - seg.z) < 1e-2 &&
+        Math.abs(last.xRight - seg.xLeft) < 1e-2
+      ) {
+        last.xRight = seg.xRight;
+        last.hasRightJamb = hasNonHorizIncident(seg.rightEndPt);
+      } else {
+        runs.push({
+          xLeft: seg.xLeft,
+          xRight: seg.xRight,
+          y: seg.y,
+          z: seg.z,
+          hasLeftJamb: hasNonHorizIncident(seg.leftEndPt),
+          hasRightJamb: hasNonHorizIncident(seg.rightEndPt),
+        });
+      }
+    }
+    return runs;
+  }
+
+  // Open U/arched paths terminate at two matching bottom jamb endpoints: span the sill between them
+  if (!closedPath) {
+    const pStart = path[0];
+    const pEnd = path[n - 1];
+    if (
+      pStart.y <= minPathY + 1e-2 &&
+      pEnd.y <= minPathY + 1e-2 &&
+      Math.abs(pStart.z - pEnd.z) < 1e-2 &&
+      Math.abs(pEnd.x - pStart.x) > 1e-2
+    ) {
+      const leftEnd = pStart.x <= pEnd.x ? pStart : pEnd;
+      const rightEnd = pStart.x <= pEnd.x ? pEnd : pStart;
+      return [
+        {
+          xLeft: leftEnd.x,
+          xRight: rightEnd.x,
+          y: (pStart.y + pEnd.y) * 0.5,
+          z: (pStart.z + pEnd.z) * 0.5,
+          hasLeftJamb: hasNonHorizIncident(leftEnd),
+          hasRightJamb: hasNonHorizIncident(rightEnd),
+        },
+      ];
+    }
+  }
+
+  return [];
+}
+
 function buildSandrikHorizontalReturnMesh(
   sub: Profile2D,
   run: OpeningHorizontalRun,
@@ -7113,6 +7241,7 @@ function buildSandrikHorizontalReturnMesh(
     xMin: number;
     yMin: number;
     uShift: number;
+    uSign?: 1 | -1;
     zShift: number;
     zWall: number;
     cosT: number;
@@ -7122,12 +7251,15 @@ function buildSandrikHorizontalReturnMesh(
     downgraded: boolean;
     warnings: string[];
     params: OpeningParams;
+    semanticType?: SemanticElementType;
+    capLabelPrefix?: string;
   }
 ): TessellationResult | null {
   const {
     xMin,
     yMin,
     uShift,
+    uSign = 1,
     zShift,
     zWall,
     cosT,
@@ -7137,6 +7269,8 @@ function buildSandrikHorizontalReturnMesh(
     downgraded,
     warnings,
     params,
+    semanticType = 'horizontal_cornice',
+    capLabelPrefix = 'Торцевая грань сандрика',
   } = transform;
 
   const allSegs = [...sub.segments, ...sub.closingSegments];
@@ -7170,7 +7304,7 @@ function buildSandrikHorizontalReturnMesh(
       if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-5) continue;
       const pxRel = a.x - xMin;
       const pyRel = a.y;
-      const y3d = run.y + uShift + sinT * pxRel + cosT * pyRel;
+      const y3d = run.y + uSign * (uShift + sinT * pxRel + cosT * pyRel);
       const zFront = run.z + zShift + cosT * pxRel - sinT * pyRel;
       const dz = Math.max(0, zFront - zWall);
       rawVerts.push({
@@ -7280,17 +7414,17 @@ function buildSandrikHorizontalReturnMesh(
       const vb0 = mesh.addVertex(B[i], leftNorm, { u: uA, v: ri.dz * uvScale });
       const vb1 = mesh.addVertex(B[j], leftNorm, { u: uB, v: rj.dz * uvScale });
       const va1 = mesh.addVertex(A[j], leftNorm, { u: uB, v: 0 });
-      mesh.addQuad(va0, vb0, vb1, va1, ri.elementId, ri.elementName, 'horizontal_cornice');
+      mesh.addQuad(va0, vb0, vb1, va1, ri.elementId, ri.elementName, semanticType);
     } else if (!hasDi && hasDj) {
       const va0 = mesh.addVertex(A[i], leftNorm, { u: uA, v: 0 });
       const vb1 = mesh.addVertex(B[j], leftNorm, { u: uB, v: rj.dz * uvScale });
       const va1 = mesh.addVertex(A[j], leftNorm, { u: uB, v: 0 });
-      mesh.addTriangle(va0, vb1, va1, ri.elementId, ri.elementName, 1e-6, 'horizontal_cornice');
+      mesh.addTriangle(va0, vb1, va1, ri.elementId, ri.elementName, 1e-6, semanticType);
     } else if (hasDi && !hasDj) {
       const va0 = mesh.addVertex(A[i], leftNorm, { u: uA, v: 0 });
       const vb0 = mesh.addVertex(B[i], leftNorm, { u: uA, v: ri.dz * uvScale });
       const va1 = mesh.addVertex(A[j], leftNorm, { u: uB, v: 0 });
-      mesh.addTriangle(va0, vb0, va1, ri.elementId, ri.elementName, 1e-6, 'horizontal_cornice');
+      mesh.addTriangle(va0, vb0, va1, ri.elementId, ri.elementName, 1e-6, semanticType);
     }
 
     // Span 2: Center horizontal front beam (B -> C)
@@ -7312,7 +7446,7 @@ function buildSandrikHorizontalReturnMesh(
       u: uB,
       v: vBase + (B[j].x - run.xLeft) * uvScale,
     });
-    mesh.addQuad(vc00, vc10, vc11, vc01, ri.elementId, ri.elementName, 'horizontal_cornice');
+    mesh.addQuad(vc00, vc10, vc11, vc01, ri.elementId, ri.elementName, semanticType);
 
     // Span 3: Right 90° horizontal return wing (C -> D), outward normal rotated -90° around Y
     const rightNorm = v3(nZ, nY, 0);
@@ -7328,7 +7462,7 @@ function buildSandrikHorizontalReturnMesh(
         v: vRightBase + rj.dz * uvScale,
       });
       const vr01 = mesh.addVertex(C[j], rightNorm, { u: uB, v: vRightBase });
-      mesh.addQuad(vr00, vr10, vr11, vr01, ri.elementId, ri.elementName, 'horizontal_cornice');
+      mesh.addQuad(vr00, vr10, vr11, vr01, ri.elementId, ri.elementName, semanticType);
     } else if (!hasDi && hasDj) {
       const vr00 = mesh.addVertex(C[i], rightNorm, { u: uA, v: vRightBase });
       const vr11 = mesh.addVertex(D[j], rightNorm, {
@@ -7336,7 +7470,7 @@ function buildSandrikHorizontalReturnMesh(
         v: vRightBase + rj.dz * uvScale,
       });
       const vr01 = mesh.addVertex(C[j], rightNorm, { u: uB, v: vRightBase });
-      mesh.addTriangle(vr00, vr11, vr01, ri.elementId, ri.elementName, 1e-6, 'horizontal_cornice');
+      mesh.addTriangle(vr00, vr11, vr01, ri.elementId, ri.elementName, 1e-6, semanticType);
     } else if (hasDi && !hasDj) {
       const vr00 = mesh.addVertex(C[i], rightNorm, { u: uA, v: vRightBase });
       const vr10 = mesh.addVertex(D[i], rightNorm, {
@@ -7347,7 +7481,7 @@ function buildSandrikHorizontalReturnMesh(
         u: uB,
         v: vRightBase + rj.dz * uvScale,
       });
-      mesh.addTriangle(vr00, vr10, vr11, ri.elementId, ri.elementName, 1e-6, 'horizontal_cornice');
+      mesh.addTriangle(vr00, vr10, vr11, ri.elementId, ri.elementName, 1e-6, semanticType);
     }
 
     // Crisp feature edges along horizontal return & miter corners
@@ -7389,7 +7523,7 @@ function buildSandrikHorizontalReturnMesh(
       leftCapVerts[i1],
       leftCapVerts[i2],
       '__cap__',
-      'Торцевая грань сандрика (лев.)',
+      `${capLabelPrefix} (лев.)`,
       1e-6,
       'caps'
     );
@@ -7398,7 +7532,7 @@ function buildSandrikHorizontalReturnMesh(
       rightCapVerts[i2],
       rightCapVerts[i1],
       '__cap__',
-      'Торцевая грань сандрика (прав.)',
+      `${capLabelPrefix} (прав.)`,
       1e-6,
       'caps'
     );
@@ -7449,11 +7583,16 @@ export function buildOpeningMesh(
   const scaledProfile = transformProfile2DForOpening(profile, params);
 
   const sandrikSet = new Set(params.sandrikElementIds ?? []);
-  const hasAnySandrik =
-    sandrikSet.size > 0 &&
-    scaledProfile.segments.some((s) => sandrikSet.has(s.elementId));
+  const sillSet = new Set(
+    (params.sillElementIds ?? []).filter((id) => !sandrikSet.has(id))
+  );
+  const hasAnySpecial =
+    (sandrikSet.size > 0 &&
+      scaledProfile.segments.some((s) => sandrikSet.has(s.elementId))) ||
+    (sillSet.size > 0 &&
+      scaledProfile.segments.some((s) => sillSet.has(s.elementId)));
 
-  if (!hasAnySandrik) {
+  if (!hasAnySpecial) {
     const frames = buildOpeningSweepFrames(
       scaledProfile,
       path,
@@ -7479,48 +7618,55 @@ export function buildOpeningMesh(
     });
   }
 
+  type OpeningRole = 'normal' | 'sandrik' | 'sill';
   const pxPerMm = params.pxPerMm ?? 4;
   const segCount = scaledProfile.segments.length;
-  const isSandrikFlags = scaledProfile.segments.map((s) =>
+  const roles: OpeningRole[] = scaledProfile.segments.map((s) =>
     sandrikSet.has(s.elementId)
+      ? 'sandrik'
+      : sillSet.has(s.elementId)
+        ? 'sill'
+        : 'normal'
   );
-  // Bridge zero-height horizontal connector segments between identical neighbors
+  // Bridge zero-height horizontal connector segments between identical neighbor roles
   for (let i = 0; i < segCount; i++) {
     const s = scaledProfile.segments[i];
     if (
+      roles[i] === 'normal' &&
       !sandrikSet.has(s.elementId) &&
+      !sillSet.has(s.elementId) &&
       s.kind === 'line' &&
       Math.abs(s.end.y - s.start.y) < 1e-4
     ) {
-      let prevFlag: boolean | null = null;
+      let prevRole: OpeningRole | null = null;
       for (let j = i - 1; j >= 0; j--) {
         if (Math.abs(scaledProfile.segments[j].end.y - scaledProfile.segments[j].start.y) >= 1e-4) {
-          prevFlag = isSandrikFlags[j];
+          prevRole = roles[j];
           break;
         }
       }
-      let nextFlag: boolean | null = null;
+      let nextRole: OpeningRole | null = null;
       for (let j = i + 1; j < segCount; j++) {
         if (Math.abs(scaledProfile.segments[j].end.y - scaledProfile.segments[j].start.y) >= 1e-4) {
-          nextFlag = isSandrikFlags[j];
+          nextRole = roles[j];
           break;
         }
       }
-      if (prevFlag !== null && prevFlag === nextFlag) {
-        isSandrikFlags[i] = prevFlag;
+      if (prevRole !== null && prevRole === nextRole) {
+        roles[i] = prevRole;
       }
     }
   }
 
-  const blocks: Array<{ isSandrik: boolean; segments: ProfileSegment2D[] }> = [];
+  const blocks: Array<{ role: OpeningRole; segments: ProfileSegment2D[] }> = [];
   for (let i = 0; i < segCount; i++) {
-    const flag = isSandrikFlags[i];
+    const role = roles[i];
     const seg = scaledProfile.segments[i];
     const prev = blocks[blocks.length - 1];
-    if (prev && prev.isSandrik === flag) {
+    if (prev && prev.role === role) {
       prev.segments.push(seg);
     } else {
-      blocks.push({ isSandrik: flag, segments: [seg] });
+      blocks.push({ role, segments: [seg] });
     }
   }
 
@@ -7575,6 +7721,7 @@ export function buildOpeningMesh(
 
   const nonSandrikSubs: Profile2D[] = [];
   const sandrikSubs: Profile2D[] = [];
+  const sillSubs: Profile2D[] = [];
   let maxOutwardNon = -Infinity;
   let hasNonSandrik = false;
 
@@ -7593,8 +7740,10 @@ export function buildOpeningMesh(
       xMin,
       true
     );
-    if (block.isSandrik) {
+    if (block.role === 'sandrik') {
       sandrikSubs.push(sub);
+    } else if (block.role === 'sill') {
+      sillSubs.push(sub);
     } else {
       hasNonSandrik = true;
       nonSandrikSubs.push(sub);
@@ -7633,59 +7782,74 @@ export function buildOpeningMesh(
     );
   }
 
-  const horizRuns = extractOpeningHorizontalTopRuns(path, closedPath);
-  if (sandrikSubs.length > 0 && horizRuns.length === 0) {
+  const buildAdjustedHorizontalRun = (
+    rawRun: OpeningHorizontalRun,
+    overhangMm: number
+  ): OpeningHorizontalRun => {
+    let xLeft = rawRun.xLeft;
+    let xRight = rawRun.xRight;
+    if (hasNonSandrik && Number.isFinite(maxOutwardNon)) {
+      const candLeft = rawRun.hasLeftJamb ? xLeft - maxOutwardNon : xLeft;
+      const candRight = rawRun.hasRightJamb ? xRight + maxOutwardNon : xRight;
+      if (candRight - candLeft > 1) {
+        xLeft = candLeft;
+        xRight = candRight;
+      }
+    } else {
+      const outMm = params.offsetOutwardMm ?? 0;
+      const candLeft = rawRun.hasLeftJamb ? xLeft - outMm : xLeft;
+      const candRight = rawRun.hasRightJamb ? xRight + outMm : xRight;
+      if (candRight - candLeft > 1) {
+        xLeft = candLeft;
+        xRight = candRight;
+      }
+    }
+
+    // Shift both edges inward toward symmetry axis (along X / red axis) by 2D anchor offset
+    const rawAnchorShift = Math.max(0, scaledProfile.anchorOffsetXMm ?? 0);
+    const maxSafeShift = Math.max(0, (xRight - xLeft) * 0.5 - 1);
+    const anchorShift = Math.min(rawAnchorShift, maxSafeShift);
+    xLeft += anchorShift;
+    xRight -= anchorShift;
+
+    // Expand symmetrically outward for sill side overhang
+    const safeOverhang = Math.max(0, overhangMm);
+    xLeft -= safeOverhang;
+    xRight += safeOverhang;
+
+    return { ...rawRun, xLeft, xRight };
+  };
+
+  const computeRunWallZ = (subs: Profile2D[], adjRun: OpeningHorizontalRun): number => {
+    let minRunZFront = Infinity;
+    for (const sub of subs) {
+      const sSampled = buildSampledProfile(sub, pxPerMm, lod, false);
+      for (const v of sSampled.vertices) {
+        const zf = adjRun.z + zShift + cosT * (v.x - xMin) - sinT * v.y;
+        if (zf < minRunZFront) minRunZFront = zf;
+      }
+    }
+    return minRunZFront >= adjRun.z - 1e-4
+      ? adjRun.z
+      : Math.min(adjRun.z, minRunZFront);
+  };
+
+  const horizTopRuns = extractOpeningHorizontalTopRuns(path, closedPath);
+  if (sandrikSubs.length > 0 && horizTopRuns.length === 0) {
     warnings.push(
       'Сандрик пропущен: в текущем пути нет горизонтального участка.'
     );
   } else if (sandrikSubs.length > 0) {
-    for (const rawRun of horizRuns) {
-      let xLeft = rawRun.xLeft;
-      let xRight = rawRun.xRight;
-      if (hasNonSandrik && Number.isFinite(maxOutwardNon)) {
-        const candLeft = rawRun.hasLeftJamb ? xLeft - maxOutwardNon : xLeft;
-        const candRight = rawRun.hasRightJamb ? xRight + maxOutwardNon : xRight;
-        if (candRight - candLeft > 1) {
-          xLeft = candLeft;
-          xRight = candRight;
-        }
-      } else {
-        const outMm = params.offsetOutwardMm ?? 0;
-        const candLeft = rawRun.hasLeftJamb ? xLeft - outMm : xLeft;
-        const candRight = rawRun.hasRightJamb ? xRight + outMm : xRight;
-        if (candRight - candLeft > 1) {
-          xLeft = candLeft;
-          xRight = candRight;
-        }
-      }
-
-      // Shift both edges inward toward symmetry axis (along X / red axis) by 2D anchor offset
-      const rawAnchorShift = Math.max(0, scaledProfile.anchorOffsetXMm ?? 0);
-      const maxSafeShift = Math.max(0, (xRight - xLeft) * 0.5 - 1);
-      const anchorShift = Math.min(rawAnchorShift, maxSafeShift);
-      xLeft += anchorShift;
-      xRight -= anchorShift;
-
-      const adjRun: OpeningHorizontalRun = { ...rawRun, xLeft, xRight };
-
-      let minRunZFront = Infinity;
-      for (const sub of sandrikSubs) {
-        const sSampled = buildSampledProfile(sub, pxPerMm, lod, false);
-        for (const v of sSampled.vertices) {
-          const zf = adjRun.z + zShift + cosT * (v.x - xMin) - sinT * v.y;
-          if (zf < minRunZFront) minRunZFront = zf;
-        }
-      }
-      const zWall =
-        minRunZFront >= adjRun.z - 1e-4
-          ? adjRun.z
-          : Math.min(adjRun.z, minRunZFront);
+    for (const rawRun of horizTopRuns) {
+      const adjRun = buildAdjustedHorizontalRun(rawRun, 0);
+      const zWall = computeRunWallZ(sandrikSubs, adjRun);
 
       for (const sub of sandrikSubs) {
         const sandrikPart = buildSandrikHorizontalReturnMesh(sub, adjRun, {
           xMin,
           yMin,
           uShift,
+          uSign: 1,
           zShift,
           zWall,
           cosT,
@@ -7695,9 +7859,63 @@ export function buildOpeningMesh(
           downgraded,
           warnings,
           params,
+          semanticType: 'horizontal_cornice',
+          capLabelPrefix: 'Торцевая грань сандрика',
         });
         if (sandrikPart && sandrikPart.meta.triangleCount > 0) {
           parts.push(sandrikPart);
+        }
+      }
+    }
+  }
+
+  const horizBottomRuns = extractOpeningHorizontalBottomRuns(path, closedPath);
+  if (sillSubs.length > 0 && horizBottomRuns.length === 0) {
+    warnings.push(
+      'Подоконник пропущен: в текущем пути нет нижнего горизонтального участка.'
+    );
+  } else if (sillSubs.length > 0) {
+    const sillOverhang = Math.max(0, params.sillOverhangMm ?? 0);
+    // Preserve upright vertical order of profile elements (higher in 2D stays higher in 3D)
+    // while mapping [minSillU, maxSillU] into the bottom band [run.y - maxSillU, run.y - minSillU].
+    let minSillU = Infinity;
+    let maxSillU = -Infinity;
+    for (const sub of sillSubs) {
+      const sSampled = buildSampledProfile(sub, pxPerMm, lod, false);
+      for (const v of sSampled.vertices) {
+        const uVal = uShift + sinT * (v.x - xMin) + cosT * v.y;
+        if (uVal < minSillU) minSillU = uVal;
+        if (uVal > maxSillU) maxSillU = uVal;
+      }
+    }
+    const sillUShift = Number.isFinite(minSillU)
+      ? uShift - (minSillU + maxSillU)
+      : uShift;
+
+    for (const rawRun of horizBottomRuns) {
+      const adjRun = buildAdjustedHorizontalRun(rawRun, sillOverhang);
+      const zWall = computeRunWallZ(sillSubs, adjRun);
+
+      for (const sub of sillSubs) {
+        const sillPart = buildSandrikHorizontalReturnMesh(sub, adjRun, {
+          xMin,
+          yMin,
+          uShift: sillUShift,
+          uSign: 1,
+          zShift,
+          zWall,
+          cosT,
+          sinT,
+          pxPerMm,
+          lod,
+          downgraded,
+          warnings,
+          params,
+          semanticType: 'window_sill',
+          capLabelPrefix: 'Торцевая грань подоконника',
+        });
+        if (sillPart && sillPart.meta.triangleCount > 0) {
+          parts.push(sillPart);
         }
       }
     }

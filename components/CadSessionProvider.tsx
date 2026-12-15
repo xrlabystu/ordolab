@@ -130,6 +130,8 @@ export interface ThreeDSessionState {
     offsetOutwardMm: number;
     offsetZMm: number;
     sandrikElementIds: string[];
+    sillElementIds: string[];
+    sillOverhangMm: number;
   };
   lightingMode: LightingMode;
   lightPreset: LightPreset;
@@ -244,6 +246,8 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
     offsetOutwardMm: 0,
     offsetZMm: 0,
     sandrikElementIds: [],
+    sillElementIds: [],
+    sillOverhangMm: 50,
   },
   lightingMode: 'realistic',
   lightPreset: 'daylight',

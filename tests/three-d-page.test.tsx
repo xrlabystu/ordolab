@@ -1133,6 +1133,53 @@ describe('/3d ThreeDViewer smoke test', () => {
     fireEvent.click(view.getByRole('button', { name: 'Сбросить сандрик' }));
     assert.equal(sandrikPropBtn.getAttribute('aria-pressed'), 'false');
     assert.equal(normalPropBtn.getAttribute('aria-pressed'), 'true');
+
+    // Подоконник ("Window Sill") creation button + multi-element batch assignment + edge overhang
+    const sillCreatorBtn = view
+      .getAllByRole('button', { name: 'Подоконник' })
+      .find((btn) => btn.hasAttribute('aria-expanded'));
+    assert.ok(sillCreatorBtn, 'Expected Подоконник creator button');
+    fireEvent.click(sillCreatorBtn);
+
+    const sillPicker = view.getByRole('group', {
+      name: 'Выбор элементов для Подоконника',
+    });
+    const sillCheckboxes = Array.from(
+      sillPicker.querySelectorAll('input[type="checkbox"]')
+    ) as HTMLInputElement[];
+    assert.ok(sillCheckboxes.length >= 3, 'Expected multiple profile checkboxes for Подоконник');
+
+    // Clear preselected and check the last two profile elements at once
+    const clearDraftBtn = view.queryByRole('button', { name: 'Снять' });
+    if (clearDraftBtn) fireEvent.click(clearDraftBtn);
+    fireEvent.click(sillCheckboxes[sillCheckboxes.length - 2]);
+    fireEvent.click(sillCheckboxes[sillCheckboxes.length - 1]);
+
+    const applySillBtn = view.getByRole('button', {
+      name: /Присвоить «Подоконник» \(2\)/,
+    });
+    fireEvent.click(applySillBtn);
+
+    const sillGroupAfter = view.getByRole('group', {
+      name: 'Элементы со свойством Подоконник',
+    });
+    const pressedSillButtons = Array.from(
+      sillGroupAfter.querySelectorAll('button[aria-pressed="true"]')
+    );
+    assert.equal(pressedSillButtons.length, 2);
+
+    const overhangInput = view.getByLabelText(
+      'Вынос подоконника по краям (мм)'
+    ) as HTMLInputElement;
+    assert.equal(overhangInput.value, '50');
+    fireEvent.change(overhangInput, { target: { value: '110' } });
+    assert.equal(overhangInput.value, '110');
+
+    fireEvent.click(view.getByRole('button', { name: 'Сбросить подоконник' }));
+    assert.equal(
+      sillGroupAfter.querySelectorAll('button[aria-pressed="true"]').length,
+      0
+    );
   });
 });
 

@@ -38,18 +38,40 @@ function buildCasingProfile(startXParts = 8) {
   );
 }
 
-function getSemanticBoundsX(mesh: TessellationResult, semanticType: 'horizontal_cornice' | 'window_frame') {
+function getSemanticBoundsX(
+  mesh: TessellationResult,
+  semanticType: 'horizontal_cornice' | 'window_frame' | 'window_sill'
+) {
   let minX = Infinity;
   let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
   for (const r of (mesh.meta.semanticRanges ?? []).filter((s) => s.semanticType === semanticType)) {
     for (let i = r.startIndex; i < r.startIndex + r.count; i++) {
       const vi = mesh.indices[i];
       const x = mesh.positions[vi * 3];
+      const y = mesh.positions[vi * 3 + 1];
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
     }
   }
-  return { minX, maxX };
+  return { minX, maxX, minY, maxY };
+}
+
+function getElementBoundsY(mesh: TessellationResult, elementId: string) {
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const r of (mesh.meta.elementRanges ?? []).filter((e) => e.elementId === elementId)) {
+    for (let i = r.startIndex; i < r.startIndex + r.count; i++) {
+      const vi = mesh.indices[i];
+      const y = mesh.positions[vi * 3 + 1];
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  return { minY, maxY };
 }
 
 function assertWatertight(mesh: TessellationResult, label: string) {
@@ -639,5 +661,156 @@ describe('3D Opening operator ("Проем")', () => {
       lodLevel: 'mid',
     });
     assertWatertight(narrowMesh, 'sandrik_narrow_clamped');
+  });
+
+  it('builds Подоконник (window_sill) on bottom horizontal run with 90-degree returns, edge overhang, and anchor shift', async () => {
+    const profile = buildCasingProfile(8);
+
+    // 1. Default U-vertical path builds Подоконник along bottom between jamb bases with overhang=0 vs overhang=75
+    const sill0 = buildOpeningMesh(profile, {
+      pathKind: 'u_vertical',
+      widthMm: 800,
+      heightMm: 2100,
+      sillElementIds: ['o3', 'o4'],
+      sillOverhangMm: 0,
+      lodLevel: 'mid',
+    });
+    assertWatertight(sill0, 'sill_u_vertical_0');
+    const sill0Bounds = getSemanticBoundsX(sill0, 'window_sill');
+    const jamb0Bounds = getSemanticBoundsX(sill0, 'window_frame');
+    assert.ok(sill0Bounds.maxY <= 1e-2, `Sill should stay at bottom y<=0, got maxY=${sill0Bounds.maxY}`);
+    assert.ok(sill0Bounds.minY < -10, `Sill should extend outward in -Y, got minY=${sill0Bounds.minY}`);
+    // Preserve upright vertical order: o3 (higher in 2D drawing) must sit strictly higher in 3D Y than o4 (lower in 2D)
+    const o3SillY = getElementBoundsY(sill0, 'o3');
+    const o4SillY = getElementBoundsY(sill0, 'o4');
+    assert.ok(
+      o3SillY.minY >= o4SillY.maxY - 1e-2 && o3SillY.maxY > o4SillY.maxY,
+      `Expected o3 [${o3SillY.minY}, ${o3SillY.maxY}] to be above o4 [${o4SillY.minY}, ${o4SillY.maxY}]`
+    );
+    assert.ok(
+      Math.abs(sill0Bounds.minX + sill0Bounds.maxX) < 1e-3,
+      `Expected symmetric sill around X=0, got [${sill0Bounds.minX}, ${sill0Bounds.maxX}]`
+    );
+
+    const sill75 = buildOpeningMesh(profile, {
+      pathKind: 'u_vertical',
+      widthMm: 800,
+      heightMm: 2100,
+      sillElementIds: ['o3', 'o4'],
+      sillOverhangMm: 75,
+      lodLevel: 'mid',
+    });
+    assertWatertight(sill75, 'sill_u_vertical_75');
+    const sill75Bounds = getSemanticBoundsX(sill75, 'window_sill');
+    assert.ok(
+      Math.abs(sill75Bounds.minX - (sill0Bounds.minX - 75)) < 1e-2 &&
+        Math.abs(sill75Bounds.maxX - (sill0Bounds.maxX + 75)) < 1e-2,
+      `Expected 75mm side overhang on both edges: [${sill75Bounds.minX}, ${sill75Bounds.maxX}] vs [${sill0Bounds.minX - 75}, ${sill0Bounds.maxX + 75}]`
+    );
+
+    const sill75OffsetZ = buildOpeningMesh(profile, {
+      pathKind: 'u_vertical',
+      widthMm: 800,
+      heightMm: 2100,
+      sillElementIds: ['o3', 'o4'],
+      sillOverhangMm: 75,
+      offsetZMm: 30,
+      lodLevel: 'mid',
+    });
+    assertWatertight(sill75OffsetZ, 'sill_u_vertical_75_offsetZ');
+    // 90° return wings still terminate flush at wall plane Z=0 even when offsetZMm=30
+    assert.ok(
+      Math.abs(sill75OffsetZ.meta.boundingBox.min.z) < 1e-3,
+      `Expected sill return flush at Z=0, got ${sill75OffsetZ.meta.boundingBox.min.z}`
+    );
+    assert.ok(jamb0Bounds.maxY >= 2100);
+
+    // 2. Simultaneous top Sandrik + middle jambs + bottom Подоконник on closed_rect
+    const combinedClosed = buildOpeningMesh(profile, {
+      pathKind: 'closed_rect',
+      widthMm: 900,
+      heightMm: 1500,
+      sandrikElementIds: ['o1'],
+      sillElementIds: ['o4'],
+      sillOverhangMm: 60,
+      lodLevel: 'mid',
+    });
+    assertWatertight(combinedClosed, 'sandrik_and_sill_closed_rect');
+    const cTop = getSemanticBoundsX(combinedClosed, 'horizontal_cornice');
+    const cBottom = getSemanticBoundsX(combinedClosed, 'window_sill');
+    assert.ok(cTop.minY >= 1500 - 1, `Sandrik should stay on top, minY=${cTop.minY}`);
+    assert.ok(cBottom.maxY <= 1e-2, `Sill should stay on bottom, maxY=${cBottom.maxY}`);
+
+    // 3. Default Tuscan pedestal preset: top Sandrik + shaft jambs + bottom Подоконник with 80mm overhang
+    const tuscanProfile = compileElementsToProfile2D(
+      DEFAULT_PARTS_DATASET,
+      PRESET_TUSCAN_PEDESTAL.elements,
+      {
+        name: PRESET_TUSCAN_PEDESTAL.name,
+        partMm: 10,
+        moduleParts: 12,
+        startXParts: PRESET_TUSCAN_PEDESTAL.startXParts,
+        close: PRESET_TUSCAN_PEDESTAL.close,
+      }
+    );
+    const tuscanCombined = buildOpeningMesh(tuscanProfile, {
+      pathKind: 'u_vertical',
+      widthMm: 1000,
+      heightMm: 2200,
+      sandrikElementIds: ['el-1', 'el-2', 'el-3'],
+      sillElementIds: ['el-6', 'el-7', 'el-8', 'el-9'],
+      sillOverhangMm: 80,
+      lodLevel: 'mid',
+    });
+    assertWatertight(tuscanCombined, 'tuscan_sandrik_jamb_sill');
+    const tSill = getSemanticBoundsX(tuscanCombined, 'window_sill');
+    const tJamb = getSemanticBoundsX(tuscanCombined, 'window_frame');
+    assert.ok(
+      Math.abs(tSill.minX - (tJamb.minX - 80)) < 1 &&
+        Math.abs(tSill.maxX - (tJamb.maxX + 80)) < 1,
+      `Expected Tuscan sill [${tSill.minX}, ${tSill.maxX}] to overhang jambs [${tJamb.minX}, ${tJamb.maxX}] by 80mm`
+    );
+    const el6Y = getElementBoundsY(tuscanCombined, 'el-6');
+    const el9Y = getElementBoundsY(tuscanCombined, 'el-9');
+    assert.ok(
+      el6Y.minY >= el9Y.maxY - 1e-2 && el6Y.maxY > el9Y.maxY,
+      `Expected el-6 [${el6Y.minY}, ${el6Y.maxY}] to stay above el-9 [${el9Y.minY}, ${el9Y.maxY}]`
+    );
+
+    // 4. Arched path with bottom Подоконник stays watertight
+    const archedSill = buildOpeningMesh(profile, {
+      pathKind: 'arched',
+      widthMm: 1000,
+      heightMm: 2000,
+      archRiseMm: 500,
+      sillElementIds: ['o4'],
+      sillOverhangMm: 50,
+      lodLevel: 'mid',
+    });
+    assertWatertight(archedSill, 'arched_with_sill');
+
+    // 5. GLB export with Sandrik + Подоконник
+    const glb = await exportGLB(
+      {
+        operator: 'opening',
+        profile: tuscanProfile,
+        params: {
+          pathKind: 'u_vertical',
+          widthMm: 1000,
+          heightMm: 2200,
+          sandrikElementIds: ['el-1', 'el-2', 'el-3'],
+          sillElementIds: ['el-6', 'el-7', 'el-8', 'el-9'],
+          sillOverhangMm: 80,
+        },
+      },
+      {
+        exportQuality: 'standard',
+        chordErrorMm: 1,
+        includeAO: false,
+        includeLods: false,
+      }
+    );
+    const val = validateGlbBinary(glb.bytes);
+    assert.equal(val.valid, true, val.errors.join('; '));
   });
 });

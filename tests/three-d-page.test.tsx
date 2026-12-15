@@ -22,6 +22,7 @@ let dom: JSDOM | null = null;
 let cleanup!: typeof import('@testing-library/react').cleanup;
 let fireEvent!: typeof import('@testing-library/react').fireEvent;
 let render!: typeof import('@testing-library/react').render;
+let within!: typeof import('@testing-library/react').within;
 
 describe('/3d ThreeDViewer smoke test', () => {
   beforeEach(async () => {
@@ -55,7 +56,7 @@ describe('/3d ThreeDViewer smoke test', () => {
       });
     }
     if (!render) {
-      ({ cleanup, fireEvent, render } = await import('@testing-library/react'));
+      ({ cleanup, fireEvent, render, within } = await import('@testing-library/react'));
     }
   });
 
@@ -275,8 +276,12 @@ describe('/3d ThreeDViewer smoke test', () => {
       )
     );
 
-    // Switch to Sweep ("Протяжка") and select custom path ("Мышью")
+    // Switch to Sweep ("Протяжка"), toggle Путь=точки привязки, and select custom path ("Мышью")
     fireEvent.click(view.getByRole('button', { name: 'Протяжка' }));
+    const sweepAnchorBtn = view.getByRole('button', { name: 'Путь=точки привязки' });
+    assert.equal(sweepAnchorBtn.getAttribute('aria-pressed'), 'false');
+    fireEvent.click(sweepAnchorBtn);
+    assert.equal(sweepAnchorBtn.getAttribute('aria-pressed'), 'true');
     fireEvent.click(view.getByRole('button', { name: 'Мышью' }));
 
     // Verify 2D-like canvas controls (tools, zoom/fit/fullscreen, grid settings)
@@ -1093,6 +1098,21 @@ describe('/3d ThreeDViewer smoke test', () => {
     fireEvent.change(offsetZ, { target: { value: '15' } });
     assert.equal(offsetZ.value, '15');
 
+    // "Путь=точки привязки" pins the path line to the 2D profile anchor point and resets offsets to 0
+    const alignPathBtn = view.getByRole('button', { name: 'Путь=точки привязки' });
+    assert.equal(alignPathBtn.getAttribute('aria-pressed'), 'false');
+    fireEvent.click(alignPathBtn);
+    assert.equal(alignPathBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(outerAnchorBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(offsetOutward.value, '0');
+    assert.equal(offsetZ.value, '0');
+    assert.ok(view.getByText('Линия пути совмещена с точкой привязки 2D-профиля.'));
+
+    // Switching back to Внеш. unpins Путь=точки привязки
+    fireEvent.click(outerAnchorBtn);
+    assert.equal(alignPathBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(outerAnchorBtn.getAttribute('aria-pressed'), 'true');
+
     const depthInput = view.getByLabelText('Вынос профиля (мм)') as HTMLInputElement;
     const widthSectionInput = view.getByLabelText('Ширина планки (мм)') as HTMLInputElement;
     const initialDepth = Number(depthInput.value);
@@ -1106,8 +1126,44 @@ describe('/3d ThreeDViewer smoke test', () => {
       `Expected proportional scaling (${widthSectionInput.value} vs ${expectedSectionW})`
     );
 
-    // Sandrik ("Сандрик") property: select profile element and toggle Sandrik
+    // Sandrik ("Сандрик") batch multi-select creation + single-element inspector toggle
     assert.ok(view.getByRole('group', { name: 'Элементы со свойством Сандрик' }));
+    const sandrikCreatorBtn = view
+      .getAllByRole('button', { name: 'Сандрик' })
+      .find((btn) => btn.hasAttribute('aria-expanded'));
+    assert.ok(sandrikCreatorBtn, 'Expected Сандрик creator button');
+    fireEvent.click(sandrikCreatorBtn);
+
+    const sandrikPicker = view.getByRole('group', {
+      name: 'Выбор элементов для Сандрика',
+    });
+    const sandrikCheckboxes = Array.from(
+      sandrikPicker.querySelectorAll('input[type="checkbox"]')
+    ) as HTMLInputElement[];
+    assert.ok(sandrikCheckboxes.length >= 3, 'Expected multiple profile checkboxes for Сандрик');
+
+    const clearSandrikDraftBtn = view.queryByRole('button', { name: 'Снять' });
+    if (clearSandrikDraftBtn) fireEvent.click(clearSandrikDraftBtn);
+    fireEvent.click(sandrikCheckboxes[0]);
+    fireEvent.click(sandrikCheckboxes[1]);
+    fireEvent.click(
+      view.getByRole('button', { name: /Присвоить «Сандрик» \(2\)/ })
+    );
+
+    const sandrikGroupAfter = view.getByRole('group', {
+      name: 'Элементы со свойством Сандрик',
+    });
+    assert.equal(
+      sandrikGroupAfter.querySelectorAll('button[aria-pressed="true"]').length,
+      2
+    );
+
+    fireEvent.click(view.getByRole('button', { name: 'Сбросить сандрик' }));
+    assert.equal(
+      sandrikGroupAfter.querySelectorAll('button[aria-pressed="true"]').length,
+      0
+    );
+
     const elementsList = view.getByRole('list', {
       name: 'Список элементов исходного профиля',
     });
@@ -1118,10 +1174,9 @@ describe('/3d ThreeDViewer smoke test', () => {
     const openingPropGroup = view.getByRole('group', {
       name: 'Свойство выбранного элемента в проёме',
     });
-    assert.ok(openingPropGroup);
-
-    const normalPropBtn = view.getByRole('button', { name: 'Обычный' });
-    const sandrikPropBtn = view.getByRole('button', { name: 'Сандрик' });
+    const propQueries = within(openingPropGroup);
+    const normalPropBtn = propQueries.getByRole('button', { name: 'Обычный' });
+    const sandrikPropBtn = propQueries.getByRole('button', { name: 'Сандрик' });
     assert.equal(normalPropBtn.getAttribute('aria-pressed'), 'true');
     assert.equal(sandrikPropBtn.getAttribute('aria-pressed'), 'false');
 

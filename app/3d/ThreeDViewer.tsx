@@ -604,6 +604,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   const [termTooltipElementId, setTermTooltipElementId] = useState<string | null>(
     null
   );
+  const [isSandrikPickerOpen, setIsSandrikPickerOpen] = useState(false);
+  const [sandrikDraftIds, setSandrikDraftIds] = useState<string[]>([]);
   const [isSillPickerOpen, setIsSillPickerOpen] = useState(false);
   const [sillDraftIds, setSillDraftIds] = useState<string[]>([]);
 
@@ -860,6 +862,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 points: threeDState.sweep.customPoints,
               },
               orient: threeDState.sweep.orient,
+              alignPathToAnchor: Boolean(threeDState.sweep.alignPathToAnchor),
             },
           };
           break;
@@ -975,6 +978,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               rotationDeg: threeDState.opening.rotationDeg,
               mirrorProfile: threeDState.opening.mirrorProfile,
               anchorMode: threeDState.opening.anchorMode,
+              alignPathToAnchor: Boolean(threeDState.opening.alignPathToAnchor),
               offsetOutwardMm: threeDState.opening.offsetOutwardMm,
               offsetZMm: threeDState.opening.offsetZMm,
               sandrikElementIds: threeDState.opening.sandrikElementIds,
@@ -2068,6 +2072,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               rotationDeg: threeDState.opening.rotationDeg,
               mirrorProfile: threeDState.opening.mirrorProfile,
               anchorMode: threeDState.opening.anchorMode,
+              alignPathToAnchor: Boolean(threeDState.opening.alignPathToAnchor),
               offsetOutwardMm: threeDState.opening.offsetOutwardMm,
               offsetZMm: threeDState.opening.offsetZMm,
               sandrikElementIds: threeDState.opening.sandrikElementIds,
@@ -2104,12 +2109,23 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       );
       const frames = buildSweepFrames(pathPts, threeDState.sweep.orient);
       const f0 = frames[0];
-      mapPt2DTo3D = (px, py) =>
-        new THREE.Vector3(
-          f0.origin.x + f0.right.x * px + f0.up.x * py - f0.tangent.x * 0.35,
-          f0.origin.y + f0.right.y * px + f0.up.y * py - f0.tangent.y * 0.35,
-          f0.origin.z + f0.right.z * px + f0.up.z * py - f0.tangent.z * 0.35
+      const swAnchorX =
+        threeDState.sweep.alignPathToAnchor && activeProfile.anchorPointMm
+          ? activeProfile.anchorPointMm.x
+          : 0;
+      const swAnchorY =
+        threeDState.sweep.alignPathToAnchor && activeProfile.anchorPointMm
+          ? activeProfile.anchorPointMm.y - yOffset
+          : 0;
+      mapPt2DTo3D = (px, py) => {
+        const lx = px - swAnchorX;
+        const ly = py - swAnchorY;
+        return new THREE.Vector3(
+          f0.origin.x + f0.right.x * lx + f0.up.x * ly - f0.tangent.x * 0.35,
+          f0.origin.y + f0.right.y * lx + f0.up.y * ly - f0.tangent.y * 0.35,
+          f0.origin.z + f0.right.z * lx + f0.up.z * ly - f0.tangent.z * 0.35
         );
+      };
     } else if (threeDState.operator === 'loft') {
       if (threeDState.loft.axis === 'y') {
         mapPt2DTo3D = (px, py) => new THREE.Vector3(px, 0.35, py);
@@ -2126,12 +2142,15 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         new THREE.Vector3(-halfW - dxMitre * py, py, px - xOff);
     } else if (openingOverlay?.startFrame) {
       const f0 = openingOverlay.startFrame;
-      mapPt2DTo3D = (px, py) =>
-        new THREE.Vector3(
-          f0.origin.x + f0.right.x * px + f0.up.x * py - f0.tangent.x * 0.35,
-          f0.origin.y + f0.right.y * px + f0.up.y * py - f0.tangent.y * 0.35,
-          f0.origin.z + f0.right.z * px + f0.up.z * py - f0.tangent.z * 0.35
+      const opXOff = overlayProfile.bounds.minX;
+      mapPt2DTo3D = (px, py) => {
+        const lx = px - opXOff;
+        return new THREE.Vector3(
+          f0.origin.x + f0.right.x * lx + f0.up.x * py - f0.tangent.x * 0.35,
+          f0.origin.y + f0.right.y * lx + f0.up.y * py - f0.tangent.y * 0.35,
+          f0.origin.z + f0.right.z * lx + f0.up.z * py - f0.tangent.z * 0.35
         );
+      };
     } else {
       // Revolve & Hybrid: source meridian cross-section lies at Z = 0
       mapPt2DTo3D = (px, py) => new THREE.Vector3(px, py, 0);
@@ -2341,6 +2360,34 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         };
         overlayGroup.add(dot);
       }
+    }
+
+    // Highlight 2D profile anchor point in Opening / Sweep modes
+    if (
+      (threeDState.operator === 'opening' || threeDState.operator === 'sweep') &&
+      overlayProfile.anchorPointMm
+    ) {
+      const anchorDotGeo = new THREE.SphereGeometry(nodeRadius * 1.55, 12, 12);
+      const isPinnedToPath =
+        threeDState.operator === 'opening'
+          ? Boolean(threeDState.opening.alignPathToAnchor)
+          : Boolean(threeDState.sweep.alignPathToAnchor);
+      const anchorDotMat = new THREE.MeshBasicMaterial({
+        color: isPinnedToPath ? '#10b981' : '#f43f5e',
+        depthTest: false,
+        depthWrite: false,
+        transparent: true,
+        opacity: 0.95,
+      });
+      const anchorDot = new THREE.Mesh(anchorDotGeo, anchorDotMat);
+      anchorDot.position.copy(
+        mapPt2DTo3D(
+          overlayProfile.anchorPointMm.x,
+          overlayProfile.anchorPointMm.y - yOffset
+        )
+      );
+      anchorDot.renderOrder = 22;
+      overlayGroup.add(anchorDot);
     }
   }, [
     activeProfile,
@@ -2824,6 +2871,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               points: threeDState.sweep.customPoints,
             },
             orient: threeDState.sweep.orient,
+            alignPathToAnchor: Boolean(threeDState.sweep.alignPathToAnchor),
           },
         };
       case 'revolve':
@@ -2927,6 +2975,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             rotationDeg: threeDState.opening.rotationDeg,
             mirrorProfile: threeDState.opening.mirrorProfile,
             anchorMode: threeDState.opening.anchorMode,
+            alignPathToAnchor: Boolean(threeDState.opening.alignPathToAnchor),
             offsetOutwardMm: threeDState.opening.offsetOutwardMm,
             offsetZMm: threeDState.opening.offsetZMm,
             sandrikElementIds: threeDState.opening.sandrikElementIds,
@@ -3442,6 +3491,27 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     ))}
                   </div>
                 </div>
+
+                <button
+                  type="button"
+                  aria-pressed={Boolean(threeDState.sweep.alignPathToAnchor)}
+                  onClick={() =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      sweep: {
+                        ...prev.sweep,
+                        alignPathToAnchor: !prev.sweep.alignPathToAnchor,
+                      },
+                    }))
+                  }
+                  className={`w-full py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                    threeDState.sweep.alignPathToAnchor
+                      ? 'bg-emerald-600 text-white border-emerald-600 font-semibold'
+                      : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  Путь=точки привязки
+                </button>
 
                 {threeDState.sweep.pathKind === 'line' && (
                   <label className="block space-y-1 text-xs">
@@ -5346,6 +5416,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                             rotationDeg: 0,
                             mirrorProfile: false,
                             anchorMode: 'inner',
+                            alignPathToAnchor: false,
                             offsetOutwardMm: 0,
                             offsetZMm: 0,
                           },
@@ -5358,7 +5429,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   </div>
 
                   {/* Anchor mode */}
-                  <div className="space-y-1 text-xs">
+                  <div className="space-y-1.5 text-xs">
                     <span className="text-[11px] text-slate-600 dark:text-neutral-400">
                       Точка привязки
                     </span>
@@ -5377,14 +5448,22 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                         <button
                           key={mode}
                           type="button"
-                          aria-pressed={threeDState.opening.anchorMode === mode}
+                          aria-pressed={
+                            !threeDState.opening.alignPathToAnchor &&
+                            threeDState.opening.anchorMode === mode
+                          }
                           onClick={() =>
                             setThreeDState((prev) => ({
                               ...prev,
-                              opening: { ...prev.opening, anchorMode: mode },
+                              opening: {
+                                ...prev.opening,
+                                anchorMode: mode,
+                                alignPathToAnchor: false,
+                              },
                             }))
                           }
                           className={`py-1 px-1.5 rounded border text-[11px] cursor-pointer ${
+                            !threeDState.opening.alignPathToAnchor &&
                             threeDState.opening.anchorMode === mode
                               ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
                               : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
@@ -5394,6 +5473,38 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                         </button>
                       ))}
                     </div>
+
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(threeDState.opening.alignPathToAnchor)}
+                      onClick={() =>
+                        setThreeDState((prev) => {
+                          const nextActive = !prev.opening.alignPathToAnchor;
+                          return {
+                            ...prev,
+                            opening: {
+                              ...prev.opening,
+                              alignPathToAnchor: nextActive,
+                              ...(nextActive
+                                ? { offsetOutwardMm: 0, offsetZMm: 0 }
+                                : {}),
+                            },
+                          };
+                        })
+                      }
+                      className={`w-full py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                        threeDState.opening.alignPathToAnchor
+                          ? 'bg-emerald-600 text-white border-emerald-600 font-semibold'
+                          : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                      }`}
+                    >
+                      Путь=точки привязки
+                    </button>
+                    {threeDState.opening.alignPathToAnchor && (
+                      <p className="text-[10px] text-emerald-700 dark:text-emerald-300 leading-snug">
+                        Линия пути совмещена с точкой привязки 2D-профиля.
+                      </p>
+                    )}
                   </div>
 
                   {/* Outward & Z offsets */}
@@ -5703,8 +5814,37 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
                 {/* Sandrik (top horizontal cornice with 90-degree horizontal returns to wall plane) */}
                 <div className="space-y-2 p-2.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold">Сандрик</span>
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <button
+                      type="button"
+                      aria-expanded={isSandrikPickerOpen}
+                      onClick={() => {
+                        setIsSandrikPickerOpen((wasOpen) => {
+                          if (!wasOpen) {
+                            const currentSandrik = threeDState.opening.sandrikElementIds;
+                            setSandrikDraftIds(
+                              currentSandrik.length > 0
+                                ? [...currentSandrik]
+                                : selectedElementId &&
+                                    profileElementsInfo.some(
+                                      (el) => el.elementId === selectedElementId
+                                    )
+                                  ? [selectedElementId]
+                                  : []
+                            );
+                          }
+                          return !wasOpen;
+                        });
+                      }}
+                      className={`px-2 py-1 rounded font-semibold cursor-pointer ${
+                        isSandrikPickerOpen ||
+                        threeDState.opening.sandrikElementIds.length > 0
+                          ? 'bg-orange-600 hover:bg-orange-700 text-white'
+                          : 'bg-slate-900 hover:bg-slate-800 text-white dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200'
+                      }`}
+                    >
+                      Сандрик
+                    </button>
                     {threeDState.opening.sandrikElementIds.length > 0 && (
                       <button
                         type="button"
@@ -5723,6 +5863,114 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   <p className="text-[10px] text-slate-500 dark:text-neutral-400 leading-snug">
                     Отмеченные элементы формируют объём только по горизонтальному верху и поворачивают по краям на 90° к плоскости пути.
                   </p>
+
+                  {isSandrikPickerOpen && profileElementsInfo.length > 0 && (
+                    <div className="p-2 rounded border border-orange-500/40 bg-orange-50/50 dark:bg-orange-950/25 space-y-2">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-semibold text-orange-800 dark:text-orange-200">
+                          Выберите элементы ({sandrikDraftIds.length})
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const topCount = Math.max(
+                                1,
+                                Math.ceil(profileElementsInfo.length / 2)
+                              );
+                              setSandrikDraftIds(
+                                profileElementsInfo
+                                  .slice(0, topCount)
+                                  .map((el) => el.elementId)
+                              );
+                            }}
+                            className="text-orange-700 dark:text-orange-300 hover:underline cursor-pointer"
+                          >
+                            Верхние
+                          </button>
+                          {sandrikDraftIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSandrikDraftIds([])}
+                              className="text-slate-500 hover:underline cursor-pointer"
+                            >
+                              Снять
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div
+                        role="group"
+                        aria-label="Выбор элементов для Сандрика"
+                        className="space-y-1 max-h-36 overflow-y-auto pr-0.5"
+                      >
+                        {profileElementsInfo.map((el, idx) => {
+                          const checked = sandrikDraftIds.includes(el.elementId);
+                          const elLabel =
+                            (dataset[el.elementName]?.label &&
+                            dataset[el.elementName].label !== el.elementName
+                              ? dataset[el.elementName].label
+                              : el.elementName) || el.elementName;
+                          return (
+                            <label
+                              key={el.elementId}
+                              className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-white/80 dark:bg-neutral-900/80 border border-slate-200 dark:border-neutral-800 text-[10px] cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                aria-label={`Выбрать для сандрика ${idx + 1}. ${elLabel}`}
+                                onChange={(e) => {
+                                  const isChecked = e.target.checked;
+                                  setSandrikDraftIds((prev) =>
+                                    isChecked
+                                      ? prev.includes(el.elementId)
+                                        ? prev
+                                        : [...prev, el.elementId]
+                                      : prev.filter((id) => id !== el.elementId)
+                                  );
+                                }}
+                                className="accent-orange-600"
+                              />
+                              <span className="truncate">
+                                {idx + 1}. {elLabel}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center justify-end gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setIsSandrikPickerOpen(false)}
+                          className="px-2 py-1 rounded border border-slate-200 dark:border-neutral-800 text-[10px] text-slate-600 dark:text-neutral-300 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                        >
+                          Отмена
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextSandrikIds = [...sandrikDraftIds];
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              opening: {
+                                ...prev.opening,
+                                sandrikElementIds: nextSandrikIds,
+                                sillElementIds: (prev.opening.sillElementIds ?? []).filter(
+                                  (id) => !nextSandrikIds.includes(id)
+                                ),
+                              },
+                            }));
+                            setIsSandrikPickerOpen(false);
+                          }}
+                          className="px-2 py-1 rounded bg-orange-600 hover:bg-orange-700 text-white text-[10px] font-semibold cursor-pointer"
+                        >
+                          Присвоить «Сандрик» ({sandrikDraftIds.length})
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {profileElementsInfo.length > 0 && (() => {
                     const baseAnchorMm = activeProfile.anchorOffsetXMm ?? 0;
                     const srcW = activeProfile.bounds.widthMm;
@@ -5735,34 +5983,35 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       srcW > 1e-3 ? baseAnchorMm * (targetDepth / srcW) : baseAnchorMm;
                     return (
                       <>
-                        <div
-                          role="group"
-                          aria-label="Элементы со свойством Сандрик"
-                          className="flex flex-wrap gap-1"
-                        >
-                          {profileElementsInfo.map((el, idx) => {
-                            const isSandrik =
-                              threeDState.opening.sandrikElementIds.includes(
-                                el.elementId
-                              );
-                            const elLabel =
-                              (dataset[el.elementName]?.label &&
-                              dataset[el.elementName].label !== el.elementName
-                                ? dataset[el.elementName].label
-                                : el.elementName) || el.elementName;
-                            return (
-                              <button
-                                key={el.elementId}
-                                type="button"
-                                aria-pressed={isSandrik}
-                                aria-label={`Сандрик для ${idx + 1}. ${elLabel}`}
-                                onClick={() => {
-                                  setSelectedElementId(el.elementId);
-                                  setThreeDState((prev) => {
-                                    const exists =
-                                      prev.opening.sandrikElementIds.includes(
-                                        el.elementId
-                                      );
+                        {!isSandrikPickerOpen && (
+                          <div
+                            role="group"
+                            aria-label="Элементы со свойством Сандрик"
+                            className="flex flex-wrap gap-1"
+                          >
+                            {profileElementsInfo.map((el, idx) => {
+                              const isSandrik =
+                                threeDState.opening.sandrikElementIds.includes(
+                                  el.elementId
+                                );
+                              const elLabel =
+                                (dataset[el.elementName]?.label &&
+                                dataset[el.elementName].label !== el.elementName
+                                  ? dataset[el.elementName].label
+                                  : el.elementName) || el.elementName;
+                              return (
+                                <button
+                                  key={el.elementId}
+                                  type="button"
+                                  aria-pressed={isSandrik}
+                                  aria-label={`Сандрик для ${idx + 1}. ${elLabel}`}
+                                  onClick={() => {
+                                    setSelectedElementId(el.elementId);
+                                    setThreeDState((prev) => {
+                                      const exists =
+                                        prev.opening.sandrikElementIds.includes(
+                                          el.elementId
+                                        );
                                       return {
                                         ...prev,
                                         opening: {
@@ -5782,19 +6031,20 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                                               ),
                                         },
                                       };
-                                  });
-                                }}
-                                className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
-                                  isSandrik
-                                    ? 'bg-orange-600 text-white border-orange-600 font-semibold'
-                                    : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
-                                }`}
-                              >
-                                {idx + 1}. {elLabel}
-                              </button>
-                            );
-                          })}
-                        </div>
+                                    });
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+                                    isSandrik
+                                      ? 'bg-orange-600 text-white border-orange-600 font-semibold'
+                                      : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                                  }`}
+                                >
+                                  {idx + 1}. {elLabel}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                         {threeDState.opening.sandrikElementIds.length > 0 &&
                           sandrikAnchorShiftMm > 1e-2 && (
                             <p className="text-[10px] text-amber-700 dark:text-amber-300 leading-snug">

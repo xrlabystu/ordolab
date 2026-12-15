@@ -80,6 +80,7 @@ export interface Profile2D {
   hasApproxSplines: boolean;
   validation: ProfileValidationResult;
   anchorOffsetXMm?: number;
+  anchorPointMm?: Point2D;
   isRaking?: boolean;
   rakeAngle?: number;
   mitrePlane?: Line2D;
@@ -949,6 +950,7 @@ export function compiledResultToProfile2D(
     hasApproxSplines: segments.some((s) => s.isApprox),
     validation,
     anchorOffsetXMm: Math.max(0, compiled.anchorPoint.x - minX),
+    anchorPointMm: { x: compiled.anchorPoint.x, y: compiled.anchorPoint.y },
   };
 }
 

@@ -73,6 +73,7 @@ export interface ThreeDSessionState {
     radiusMm: number;
     angleDeg: number;
     orient: 'tangent' | 'fixed';
+    alignPathToAnchor: boolean;
     customPoints: Array<{ x: number; y: number; z: number }>;
   };
   revolve: {
@@ -127,6 +128,7 @@ export interface ThreeDSessionState {
     rotationDeg: number;
     mirrorProfile: boolean;
     anchorMode: OpeningAnchorMode;
+    alignPathToAnchor: boolean;
     offsetOutwardMm: number;
     offsetZMm: number;
     sandrikElementIds: string[];
@@ -175,6 +177,7 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
     radiusMm: 220,
     angleDeg: 90,
     orient: 'tangent',
+    alignPathToAnchor: false,
     customPoints: [
       { x: 0, y: 0, z: 0 },
       { x: 0, y: 0, z: 120 },
@@ -243,6 +246,7 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
     rotationDeg: 0,
     mirrorProfile: false,
     anchorMode: 'inner',
+    alignPathToAnchor: false,
     offsetOutwardMm: 0,
     offsetZMm: 0,
     sandrikElementIds: [],

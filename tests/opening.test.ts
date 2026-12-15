@@ -11,6 +11,7 @@ import {
   buildOpeningPathPoints,
   countBoundaryEdgesByPosition,
   getOpeningOverlayData,
+  sweepProfile,
   type OpeningParams,
   type TessellationResult,
 } from '../lib/three-d/tessellate';
@@ -812,5 +813,134 @@ describe('3D Opening operator ("Проем")', () => {
     );
     const val = validateGlbBinary(glb.bytes);
     assert.equal(val.valid, true, val.errors.join('; '));
+  });
+
+  it('aligns opening and sweep path lines strictly to the 2D profile anchor point when alignPathToAnchor is enabled', () => {
+    const anchoredProfile = compileElementsToProfile2D(
+      DEFAULT_PARTS_DATASET,
+      [
+        { id: 'o1', name: 'polochka', args: { length: ['part', '*', 1] } },
+        { id: 'o2', name: 'gusek', args: { width: ['part', '*', 2], height: ['part', '*', 2] } },
+        { id: 'o3', name: 'val', args: { height: ['part', '*', 1] } },
+        { id: 'o4', name: 'polochka', args: { length: ['part', '*', 2] } },
+      ],
+      {
+        partMm: 10,
+        moduleParts: 12,
+        startXParts: 8,
+        close: true,
+        anchor: { elementId: 'o2', edge: 'end' },
+        name: 'Профиль с произвольной точкой привязки',
+      }
+    );
+    assert.ok(anchoredProfile.anchorPointMm);
+
+    const hasVertexNear = (mesh: TessellationResult, target: { x: number; y: number; z: number }) => {
+      for (let i = 0; i < mesh.positions.length; i += 3) {
+        const d = Math.hypot(
+          mesh.positions[i] - target.x,
+          mesh.positions[i + 1] - target.y,
+          mesh.positions[i + 2] - target.z
+        );
+        if (d < 1e-2) return true;
+      }
+      return false;
+    };
+
+    for (const cfg of [
+      {
+        label: 'u_vertical_default',
+        pathKind: 'u_vertical' as const,
+        rotationDeg: 0,
+        mirrorProfile: false,
+        profileDepthMm: null,
+        profileWidthMm: null,
+      },
+      {
+        label: 'closed_rect_rot35_mirrored_scaled',
+        pathKind: 'closed_rect' as const,
+        rotationDeg: 35,
+        mirrorProfile: true,
+        profileDepthMm: 60,
+        profileWidthMm: 140,
+      },
+    ]) {
+      const openingParams: OpeningParams = {
+        pathKind: cfg.pathKind,
+        widthMm: 800,
+        heightMm: 1800,
+        rotationDeg: cfg.rotationDeg,
+        mirrorProfile: cfg.mirrorProfile,
+        profileDepthMm: cfg.profileDepthMm,
+        profileWidthMm: cfg.profileWidthMm,
+        alignPathToAnchor: true,
+        offsetOutwardMm: 0,
+        offsetZMm: 0,
+        lodLevel: 'mid',
+      };
+
+      const overlay = getOpeningOverlayData(anchoredProfile, openingParams, 'mid');
+      assert.ok(overlay.startFrame);
+      assert.ok(overlay.scaledProfile.anchorPointMm);
+      const lx =
+        overlay.scaledProfile.anchorPointMm.x -
+        overlay.scaledProfile.bounds.minX;
+      const ly =
+        overlay.scaledProfile.anchorPointMm.y -
+        overlay.scaledProfile.bounds.minY;
+      const sf = overlay.startFrame;
+      const mappedAnchor = {
+        x: sf.origin.x + sf.right.x * lx + sf.up.x * ly,
+        y: sf.origin.y + sf.right.y * lx + sf.up.y * ly,
+        z: sf.origin.z + sf.right.z * lx + sf.up.z * ly,
+      };
+      assert.ok(
+        Math.hypot(
+          mappedAnchor.x - overlay.path[0].x,
+          mappedAnchor.y - overlay.path[0].y,
+          mappedAnchor.z - overlay.path[0].z
+        ) < 1e-3,
+        `${cfg.label}: mapped anchor ${JSON.stringify(mappedAnchor)} must coincide with path[0] ${JSON.stringify(overlay.path[0])}`
+      );
+
+      const mesh = buildOpeningMesh(anchoredProfile, openingParams);
+      assertWatertight(mesh, `align_anchor_${cfg.label}`);
+      for (const pathCorner of overlay.path) {
+        assert.ok(
+          hasVertexNear(mesh, pathCorner),
+          `${cfg.label}: expected mesh vertex coinciding with path corner ${JSON.stringify(pathCorner)}`
+        );
+      }
+    }
+
+    // Also watertight when Sandrik & Подоконник are active together with alignPathToAnchor
+    const combinedAligned = buildOpeningMesh(anchoredProfile, {
+      pathKind: 'u_vertical',
+      widthMm: 800,
+      heightMm: 1800,
+      alignPathToAnchor: true,
+      sandrikElementIds: ['o1', 'o2'],
+      sillElementIds: ['o4'],
+      sillOverhangMm: 60,
+      lodLevel: 'mid',
+    });
+    assertWatertight(combinedAligned, 'align_anchor_sandrik_sill');
+
+    // Sweep operator with alignPathToAnchor places 2D anchor point right on sweep path line (0,0,0) -> (0,0,300)
+    const sweepAligned = sweepProfile(anchoredProfile, {
+      path: { kind: 'line', length_mm: 300 },
+      orient: 'tangent',
+      alignPathToAnchor: true,
+      lodLevel: 'mid',
+    });
+    assertWatertight(sweepAligned, 'sweep_align_anchor');
+    assert.ok(
+      hasVertexNear(sweepAligned, { x: 0, y: 0, z: 0 }),
+      'Expected sweep start cap vertex at path origin (0,0,0) matching 2D anchor point'
+    );
+    assert.ok(
+      hasVertexNear(sweepAligned, { x: 0, y: 0, z: 300 }),
+      'Expected sweep end cap vertex at path end (0,0,300) matching 2D anchor point'
+    );
   });
 });

@@ -121,6 +121,7 @@ export interface SweepPathSpec {
 export interface SweepParams extends TessellationOptions {
   path: SweepPathSpec;
   orient?: 'tangent' | 'fixed';
+  alignPathToAnchor?: boolean;
 }
 
 export interface RevolveParams extends TessellationOptions {
@@ -241,6 +242,7 @@ export interface OpeningParams extends TessellationOptions {
   rotationDeg?: number;
   mirrorProfile?: boolean;
   anchorMode?: OpeningAnchorMode;
+  alignPathToAnchor?: boolean;
   offsetOutwardMm?: number;
   offsetZMm?: number;
   sandrikElementIds?: string[];
@@ -2291,11 +2293,24 @@ export function sweepProfile(
   const loopArea = isClosed ? signedArea2D(sampled.closedLoop) : -1;
   const normalSign = loopArea >= 0 ? 1 : -1;
 
-  const mapPoint = (frame: SweepFrame, px: number, py: number): Vec3 => ({
-    x: frame.origin.x + frame.right.x * px + frame.up.x * py,
-    y: frame.origin.y + frame.right.y * px + frame.up.y * py,
-    z: frame.origin.z + frame.right.z * px + frame.up.z * py,
-  });
+  const anchorXShift =
+    params.alignPathToAnchor && profile.anchorPointMm
+      ? profile.anchorPointMm.x
+      : 0;
+  const anchorYShift =
+    params.alignPathToAnchor && profile.anchorPointMm
+      ? profile.anchorPointMm.y - yOffset
+      : 0;
+
+  const mapPoint = (frame: SweepFrame, px: number, py: number): Vec3 => {
+    const lx = px - anchorXShift;
+    const ly = py - anchorYShift;
+    return {
+      x: frame.origin.x + frame.right.x * lx + frame.up.x * ly,
+      y: frame.origin.y + frame.right.y * lx + frame.up.y * ly,
+      z: frame.origin.z + frame.right.z * lx + frame.up.z * ly,
+    };
+  };
 
   const mapUnitNormal = (
     rightVec: Vec3,
@@ -2424,7 +2439,7 @@ export function sweepProfile(
   }
 
   if (isClosed) {
-    const tri = triangulatePolygon2D(sampled.closedLoop);
+    const tri = triangulatePolygonStrict2D(sampled.closedLoop);
     if (tri.triangles.length >= 3) {
       const fStart = frames[0];
       const fEnd = frames[frames.length - 1];
@@ -6803,31 +6818,60 @@ export function transformProfile2DForOpening(
     ...(profile.anchorOffsetXMm !== undefined
       ? { anchorOffsetXMm: Math.max(0, profile.anchorOffsetXMm * sx) }
       : {}),
+    ...(profile.anchorPointMm
+      ? { anchorPointMm: tPt(profile.anchorPointMm) }
+      : {}),
   };
 }
 
-export function buildOpeningSweepFrames(
+export function computeOpeningFrameShifts(
   scaledProfile: Profile2D,
-  path: Vec3[],
-  closedPath: boolean,
-  sharpCorners: Vec3[],
   params: Pick<
     OpeningParams,
-    'rotationDeg' | 'anchorMode' | 'offsetOutwardMm' | 'offsetZMm'
+    | 'rotationDeg'
+    | 'anchorMode'
+    | 'alignPathToAnchor'
+    | 'offsetOutwardMm'
+    | 'offsetZMm'
   >,
+  pxPerMm: number,
   lod: LodConfig
-): NonNullable<SweepMitreOptions['customFrames']> {
-  if (path.length < 2) return [];
-
+): {
+  cosT: number;
+  sinT: number;
+  xMin: number;
+  yMin: number;
+  zShift: number;
+  uShift: number;
+} {
   const rotRad = ((params.rotationDeg ?? 0) * Math.PI) / 180;
   const cosT = Math.cos(rotRad);
   const sinT = Math.sin(rotRad);
+  const xMin = scaledProfile.bounds.minX;
+  const yMin = scaledProfile.bounds.minY;
+
+  if (params.alignPathToAnchor) {
+    const anchorPt = scaledProfile.anchorPointMm ?? {
+      x: xMin + (scaledProfile.anchorOffsetXMm ?? 0),
+      y: scaledProfile.bounds.maxY,
+    };
+    const pxAnchor = anchorPt.x - xMin;
+    const pyAnchor = anchorPt.y - yMin;
+    const dzAnchor = cosT * pxAnchor - sinT * pyAnchor;
+    const duAnchor = sinT * pxAnchor + cosT * pyAnchor;
+    return {
+      cosT,
+      sinT,
+      xMin,
+      yMin,
+      zShift: -dzAnchor + (params.offsetZMm ?? 0),
+      uShift: -duAnchor + (params.offsetOutwardMm ?? 0),
+    };
+  }
 
   // Evaluate exact rotated bounds of the scaled profile so anchorMode and wall flush Z=0 stay accurate
-  const sampled = buildSampledProfile(scaledProfile, 4, lod, false);
-  const xMin = scaledProfile.bounds.minX;
+  const sampled = buildSampledProfile(scaledProfile, pxPerMm, lod, false);
   let minDz = Infinity;
-  let maxDz = -Infinity;
   let minDu = Infinity;
   let maxDu = -Infinity;
 
@@ -6837,13 +6881,11 @@ export function buildOpeningSweepFrames(
     const dz = cosT * px - sinT * py;
     const du = sinT * px + cosT * py;
     if (dz < minDz) minDz = dz;
-    if (dz > maxDz) maxDz = dz;
     if (du < minDu) minDu = du;
     if (du > maxDu) maxDu = du;
   }
   if (!Number.isFinite(minDz)) {
     minDz = 0;
-    maxDz = scaledProfile.bounds.widthMm;
     minDu = 0;
     maxDu = scaledProfile.bounds.heightMm;
   }
@@ -6857,6 +6899,33 @@ export function buildOpeningSweepFrames(
         ? -maxDu
         : -(minDu + maxDu) * 0.5;
   const uShift = anchorBaseU + (params.offsetOutwardMm ?? 0);
+
+  return { cosT, sinT, xMin, yMin, zShift, uShift };
+}
+
+export function buildOpeningSweepFrames(
+  scaledProfile: Profile2D,
+  path: Vec3[],
+  closedPath: boolean,
+  sharpCorners: Vec3[],
+  params: Pick<
+    OpeningParams,
+    | 'rotationDeg'
+    | 'anchorMode'
+    | 'alignPathToAnchor'
+    | 'offsetOutwardMm'
+    | 'offsetZMm'
+  >,
+  lod: LodConfig
+): NonNullable<SweepMitreOptions['customFrames']> {
+  if (path.length < 2) return [];
+
+  const { cosT, sinT, zShift, uShift } = computeOpeningFrameShifts(
+    scaledProfile,
+    params,
+    4,
+    lod
+  );
 
   const isPlanarXY = path.every((p) => Math.abs(p.z - path[0].z) < 1e-3);
 
@@ -7671,40 +7740,12 @@ export function buildOpeningMesh(
   }
 
   // Transform metrics matching buildOpeningSweepFrames on full scaledProfile
-  const rotRad = ((params.rotationDeg ?? 0) * Math.PI) / 180;
-  const cosT = Math.cos(rotRad);
-  const sinT = Math.sin(rotRad);
-  const fullSampled = buildSampledProfile(scaledProfile, pxPerMm, lod, false);
-  const xMin = scaledProfile.bounds.minX;
-  const yMin = scaledProfile.bounds.minY;
-
-  let minDz = Infinity;
-  let minDu = Infinity;
-  let maxDu = -Infinity;
-  for (const v of fullSampled.vertices) {
-    const px = v.x - xMin;
-    const py = v.y;
-    const dz = cosT * px - sinT * py;
-    const du = sinT * px + cosT * py;
-    if (dz < minDz) minDz = dz;
-    if (du < minDu) minDu = du;
-    if (du > maxDu) maxDu = du;
-  }
-  if (!Number.isFinite(minDz)) {
-    minDz = 0;
-    minDu = 0;
-    maxDu = scaledProfile.bounds.heightMm;
-  }
-
-  const zShift = -minDz + (params.offsetZMm ?? 0);
-  const anchorMode: OpeningAnchorMode = params.anchorMode ?? 'inner';
-  const anchorBaseU =
-    anchorMode === 'inner'
-      ? -minDu
-      : anchorMode === 'outer'
-        ? -maxDu
-        : -(minDu + maxDu) * 0.5;
-  const uShift = anchorBaseU + (params.offsetOutwardMm ?? 0);
+  const { cosT, sinT, xMin, yMin, zShift, uShift } = computeOpeningFrameShifts(
+    scaledProfile,
+    params,
+    pxPerMm,
+    lod
+  );
 
   const frames = buildOpeningSweepFrames(
     scaledProfile,

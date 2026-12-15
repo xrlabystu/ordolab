@@ -5703,63 +5703,88 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   <p className="text-[10px] text-slate-500 dark:text-neutral-400 leading-snug">
                     Отмеченные элементы формируют объём только по горизонтальному верху и поворачивают по краям на 90° к плоскости пути.
                   </p>
-                  {profileElementsInfo.length > 0 && (
-                    <div
-                      role="group"
-                      aria-label="Элементы со свойством Сандрик"
-                      className="flex flex-wrap gap-1"
-                    >
-                      {profileElementsInfo.map((el, idx) => {
-                        const isSandrik =
-                          threeDState.opening.sandrikElementIds.includes(
-                            el.elementId
-                          );
-                        const elLabel =
-                          (dataset[el.elementName]?.label &&
-                          dataset[el.elementName].label !== el.elementName
-                            ? dataset[el.elementName].label
-                            : el.elementName) || el.elementName;
-                        return (
-                          <button
-                            key={el.elementId}
-                            type="button"
-                            aria-pressed={isSandrik}
-                            aria-label={`Сандрик для ${idx + 1}. ${elLabel}`}
-                            onClick={() => {
-                              setSelectedElementId(el.elementId);
-                              setThreeDState((prev) => {
-                                const exists =
-                                  prev.opening.sandrikElementIds.includes(
-                                    el.elementId
-                                  );
-                                return {
-                                  ...prev,
-                                  opening: {
-                                    ...prev.opening,
-                                    sandrikElementIds: exists
-                                      ? prev.opening.sandrikElementIds.filter(
-                                          (id) => id !== el.elementId
-                                        )
-                                      : [
-                                          ...prev.opening.sandrikElementIds,
-                                          el.elementId,
-                                        ],
-                                  },
-                                };
-                              });
-                            }}
-                            className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
-                              isSandrik
-                                ? 'bg-orange-600 text-white border-orange-600 font-semibold'
-                                : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
-                            }`}
-                          >
-                            {idx + 1}. {elLabel}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                  {profileElementsInfo.length > 0 && (() => {
+                    const baseAnchorMm = activeProfile.anchorOffsetXMm ?? 0;
+                    const srcW = activeProfile.bounds.widthMm;
+                    const targetDepth =
+                      threeDState.opening.profileDepthMm &&
+                      threeDState.opening.profileDepthMm > 0.1
+                        ? threeDState.opening.profileDepthMm
+                        : srcW;
+                    const sandrikAnchorShiftMm =
+                      srcW > 1e-3 ? baseAnchorMm * (targetDepth / srcW) : baseAnchorMm;
+                    return (
+                      <>
+                        <div
+                          role="group"
+                          aria-label="Элементы со свойством Сандрик"
+                          className="flex flex-wrap gap-1"
+                        >
+                          {profileElementsInfo.map((el, idx) => {
+                            const isSandrik =
+                              threeDState.opening.sandrikElementIds.includes(
+                                el.elementId
+                              );
+                            const elLabel =
+                              (dataset[el.elementName]?.label &&
+                              dataset[el.elementName].label !== el.elementName
+                                ? dataset[el.elementName].label
+                                : el.elementName) || el.elementName;
+                            return (
+                              <button
+                                key={el.elementId}
+                                type="button"
+                                aria-pressed={isSandrik}
+                                aria-label={`Сандрик для ${idx + 1}. ${elLabel}`}
+                                onClick={() => {
+                                  setSelectedElementId(el.elementId);
+                                  setThreeDState((prev) => {
+                                    const exists =
+                                      prev.opening.sandrikElementIds.includes(
+                                        el.elementId
+                                      );
+                                    return {
+                                      ...prev,
+                                      opening: {
+                                        ...prev.opening,
+                                        sandrikElementIds: exists
+                                          ? prev.opening.sandrikElementIds.filter(
+                                              (id) => id !== el.elementId
+                                            )
+                                          : [
+                                              ...prev.opening.sandrikElementIds,
+                                              el.elementId,
+                                            ],
+                                      },
+                                    };
+                                  });
+                                }}
+                                className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+                                  isSandrik
+                                    ? 'bg-orange-600 text-white border-orange-600 font-semibold'
+                                    : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                                }`}
+                              >
+                                {idx + 1}. {elLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {threeDState.opening.sandrikElementIds.length > 0 &&
+                          sandrikAnchorShiftMm > 1e-2 && (
+                            <p className="text-[10px] text-amber-700 dark:text-amber-300 leading-snug">
+                              Смещение краёв к оси симметрии: −
+                              {formatMmInUnit(
+                                sandrikAnchorShiftMm,
+                                threeDState.displayUnit,
+                                activeProfile.partMm,
+                                activeProfile.moduleParts
+                              )}
+                            </p>
+                          )}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             )}

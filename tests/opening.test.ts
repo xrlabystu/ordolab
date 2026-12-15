@@ -17,7 +17,9 @@ import {
 import { exportGLB, exportSTL, validateGlbBinary } from '../lib/three-d/exporters';
 import type { TessellateJobPayload } from '../lib/three-d/worker-client';
 
-function buildCasingProfile() {
+import { PRESET_TUSCAN_PEDESTAL } from '../components/CadSessionProvider';
+
+function buildCasingProfile(startXParts = 8) {
   return compileElementsToProfile2D(
     DEFAULT_PARTS_DATASET,
     [
@@ -29,11 +31,25 @@ function buildCasingProfile() {
     {
       partMm: 10,
       moduleParts: 12,
-      startXParts: 8,
+      startXParts,
       close: true,
       name: 'Наличник классический',
     }
   );
+}
+
+function getSemanticBoundsX(mesh: TessellationResult, semanticType: 'horizontal_cornice' | 'window_frame') {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const r of (mesh.meta.semanticRanges ?? []).filter((s) => s.semanticType === semanticType)) {
+    for (let i = r.startIndex; i < r.startIndex + r.count; i++) {
+      const vi = mesh.indices[i];
+      const x = mesh.positions[vi * 3];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+    }
+  }
+  return { minX, maxX };
 }
 
 function assertWatertight(mesh: TessellationResult, label: string) {
@@ -516,5 +532,112 @@ describe('3D Opening operator ("Проем")', () => {
     );
     const val = validateGlbBinary(glbSandrik.bytes);
     assert.equal(val.valid, true, val.errors.join('; '));
+  });
+
+  it('shifts both Sandrik edges toward the symmetry axis (red X axis) by the 2D anchor point offset', () => {
+    const p4 = buildCasingProfile(4);
+    const p8 = buildCasingProfile(8);
+    const p15 = buildCasingProfile(15);
+
+    assert.equal(p4.anchorOffsetXMm, 40);
+    assert.equal(p8.anchorOffsetXMm, 80);
+    assert.equal(p15.anchorOffsetXMm, 150);
+
+    // Mixed mode (o1+o2 Sandrik, o3+o4 jambs): outer Sandrik edges align with jamb outer X despite different startXParts
+    for (const [label, prof] of [
+      ['startX=4', p4],
+      ['startX=8', p8],
+      ['startX=15', p15],
+    ] as const) {
+      const mesh = buildOpeningMesh(prof, {
+        pathKind: 'u_vertical',
+        widthMm: 800,
+        heightMm: 2100,
+        sandrikElementIds: ['o1', 'o2'],
+        lodLevel: 'mid',
+      });
+      assertWatertight(mesh, `sandrik_anchor_mixed_${label}`);
+      const cornice = getSemanticBoundsX(mesh, 'horizontal_cornice');
+      assert.ok(
+        Math.abs(cornice.minX + cornice.maxX) < 1e-3,
+        `${label}: expected symmetric cornice around X=0, got [${cornice.minX}, ${cornice.maxX}]`
+      );
+      assert.ok(
+        Math.abs(cornice.minX - -430) < 1e-2 && Math.abs(cornice.maxX - 430) < 1e-2,
+        `${label}: expected cornice X in [-430, 430], got [${cornice.minX}, ${cornice.maxX}]`
+      );
+    }
+
+    // All-Sandrik on u_vertical and closed_rect: both edges shift inward by anchorOffsetXMm
+    for (const pathKind of ['u_vertical', 'closed_rect'] as const) {
+      const allSandrik8 = buildOpeningMesh(p8, {
+        pathKind,
+        widthMm: 800,
+        heightMm: 2100,
+        sandrikElementIds: ['o1', 'o2', 'o3', 'o4'],
+        lodLevel: 'mid',
+      });
+      assertWatertight(allSandrik8, `sandrik_all_anchor_${pathKind}`);
+      const c8 = getSemanticBoundsX(allSandrik8, 'horizontal_cornice');
+      assert.ok(
+        Math.abs(c8.minX - -400) < 1e-2 && Math.abs(c8.maxX - 400) < 1e-2,
+        `${pathKind} all-Sandrik: expected [-400, 400] after anchor inward shift, got [${c8.minX}, ${c8.maxX}]`
+      );
+    }
+
+    // Proportional scaling via profileDepthMm scales anchorOffsetXMm cleanly (sx = 40 / 80 = 0.5 -> 40mm shift)
+    const scaledDepthMesh = buildOpeningMesh(p8, {
+      pathKind: 'u_vertical',
+      widthMm: 800,
+      heightMm: 2100,
+      profileDepthMm: 40,
+      sandrikElementIds: ['o1', 'o2'],
+      lodLevel: 'mid',
+    });
+    assertWatertight(scaledDepthMesh, 'sandrik_scaled_depth_40');
+    const cScaled = getSemanticBoundsX(scaledDepthMesh, 'horizontal_cornice');
+    assert.ok(
+      Math.abs(cScaled.minX - -430) < 1e-2 && Math.abs(cScaled.maxX - 430) < 1e-2,
+      `scaled depth 40: expected [-430, 430], got [${cScaled.minX}, ${cScaled.maxX}]`
+    );
+
+    // Default Tuscan pedestal preset (startXParts = 20.5 -> 205mm anchor offset)
+    const tuscanProfile = compileElementsToProfile2D(
+      DEFAULT_PARTS_DATASET,
+      PRESET_TUSCAN_PEDESTAL.elements,
+      {
+        name: PRESET_TUSCAN_PEDESTAL.name,
+        partMm: 10,
+        moduleParts: 12,
+        startXParts: PRESET_TUSCAN_PEDESTAL.startXParts,
+        close: PRESET_TUSCAN_PEDESTAL.close,
+      }
+    );
+    assert.equal(tuscanProfile.anchorOffsetXMm, 205);
+    const tuscanMesh = buildOpeningMesh(tuscanProfile, {
+      pathKind: 'u_vertical',
+      widthMm: 1000,
+      heightMm: 2200,
+      sandrikElementIds: ['el-1', 'el-2', 'el-3'],
+      lodLevel: 'mid',
+    });
+    assertWatertight(tuscanMesh, 'sandrik_tuscan_preset');
+    const tuscanCornice = getSemanticBoundsX(tuscanMesh, 'horizontal_cornice');
+    const tuscanJamb = getSemanticBoundsX(tuscanMesh, 'window_frame');
+    assert.ok(
+      Math.abs(tuscanCornice.minX - tuscanJamb.minX) < 1 &&
+        Math.abs(tuscanCornice.maxX - tuscanJamb.maxX) < 1,
+      `Tuscan Sandrik edges [${tuscanCornice.minX}, ${tuscanCornice.maxX}] should align with jambs [${tuscanJamb.minX}, ${tuscanJamb.maxX}]`
+    );
+
+    // Narrow opening clamps anchor shift safely without inverting triangles
+    const narrowMesh = buildOpeningMesh(tuscanProfile, {
+      pathKind: 'u_vertical',
+      widthMm: 120,
+      heightMm: 500,
+      sandrikElementIds: ['el-1', 'el-2', 'el-3'],
+      lodLevel: 'mid',
+    });
+    assertWatertight(narrowMesh, 'sandrik_narrow_clamped');
   });
 });

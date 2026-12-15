@@ -6795,6 +6795,9 @@ export function transformProfile2DForOpening(
       widthMm: Math.max(0, maxX - minX),
       heightMm: Math.max(0, maxY - minY),
     },
+    ...(profile.anchorOffsetXMm !== undefined
+      ? { anchorOffsetXMm: Math.max(0, profile.anchorOffsetXMm * sx) }
+      : {}),
   };
 }
 
@@ -7646,7 +7649,23 @@ export function buildOpeningMesh(
           xLeft = candLeft;
           xRight = candRight;
         }
+      } else {
+        const outMm = params.offsetOutwardMm ?? 0;
+        const candLeft = rawRun.hasLeftJamb ? xLeft - outMm : xLeft;
+        const candRight = rawRun.hasRightJamb ? xRight + outMm : xRight;
+        if (candRight - candLeft > 1) {
+          xLeft = candLeft;
+          xRight = candRight;
+        }
       }
+
+      // Shift both edges inward toward symmetry axis (along X / red axis) by 2D anchor offset
+      const rawAnchorShift = Math.max(0, scaledProfile.anchorOffsetXMm ?? 0);
+      const maxSafeShift = Math.max(0, (xRight - xLeft) * 0.5 - 1);
+      const anchorShift = Math.min(rawAnchorShift, maxSafeShift);
+      xLeft += anchorShift;
+      xRight -= anchorShift;
+
       const adjRun: OpeningHorizontalRun = { ...rawRun, xLeft, xRight };
 
       let minRunZFront = Infinity;

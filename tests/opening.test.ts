@@ -813,6 +813,53 @@ describe('3D Opening operator ("Проем")', () => {
     );
     const val = validateGlbBinary(glb.bytes);
     assert.equal(val.valid, true, val.errors.join('; '));
+
+    // 6. Vertical offset sillOffsetYMm shifts ALL sill elements uniformly along Y (both up & down)
+    const tuscanSillBase = buildOpeningMesh(tuscanProfile, {
+      pathKind: 'u_vertical',
+      widthMm: 1000,
+      heightMm: 2200,
+      sillElementIds: ['el-6', 'el-7', 'el-8', 'el-9'],
+      sillOverhangMm: 80,
+      sillOffsetYMm: 0,
+      lodLevel: 'mid',
+    });
+    const tuscanSillUp = buildOpeningMesh(tuscanProfile, {
+      pathKind: 'u_vertical',
+      widthMm: 1000,
+      heightMm: 2200,
+      sillElementIds: ['el-6', 'el-7', 'el-8', 'el-9'],
+      sillOverhangMm: 80,
+      sillOffsetYMm: 35,
+      lodLevel: 'mid',
+    });
+    const tuscanSillDown = buildOpeningMesh(tuscanProfile, {
+      pathKind: 'u_vertical',
+      widthMm: 1000,
+      heightMm: 2200,
+      sillElementIds: ['el-6', 'el-7', 'el-8', 'el-9'],
+      sillOverhangMm: 80,
+      sillOffsetYMm: -45,
+      lodLevel: 'mid',
+    });
+    assertWatertight(tuscanSillUp, 'tuscan_sill_offset_y_up_35');
+    assertWatertight(tuscanSillDown, 'tuscan_sill_offset_y_down_45');
+
+    for (const elId of ['el-6', 'el-7', 'el-9'] as const) {
+      const baseB = getElementBoundsY(tuscanSillBase, elId);
+      const upB = getElementBoundsY(tuscanSillUp, elId);
+      const downB = getElementBoundsY(tuscanSillDown, elId);
+      assert.ok(
+        Math.abs(upB.minY - (baseB.minY + 35)) < 1e-2 &&
+          Math.abs(upB.maxY - (baseB.maxY + 35)) < 1e-2,
+        `Expected ${elId} shifted up by +35mm: got [${upB.minY}, ${upB.maxY}] vs [${baseB.minY + 35}, ${baseB.maxY + 35}]`
+      );
+      assert.ok(
+        Math.abs(downB.minY - (baseB.minY - 45)) < 1e-2 &&
+          Math.abs(downB.maxY - (baseB.maxY - 45)) < 1e-2,
+        `Expected ${elId} shifted down by -45mm: got [${downB.minY}, ${downB.maxY}] vs [${baseB.minY - 45}, ${baseB.maxY - 45}]`
+      );
+    }
   });
 
   it('aligns opening and sweep path lines strictly to the 2D profile anchor point when alignPathToAnchor is enabled', () => {
@@ -925,6 +972,50 @@ describe('3D Opening operator ("Проем")', () => {
       lodLevel: 'mid',
     });
     assertWatertight(combinedAligned, 'align_anchor_sandrik_sill');
+    const alignedSillBounds = getSemanticBoundsX(combinedAligned, 'window_sill');
+    assert.ok(
+      alignedSillBounds.maxY <= 1e-2,
+      `Expected aligned sill maxY <= 0 (not above bottom path), got ${alignedSillBounds.maxY}`
+    );
+
+    // Default Tuscan pedestal with alignPathToAnchor: top anchor must NOT push sill above bottom path (y=0)
+    const tuscanAnchoredProfile = compileElementsToProfile2D(
+      DEFAULT_PARTS_DATASET,
+      PRESET_TUSCAN_PEDESTAL.elements,
+      {
+        name: PRESET_TUSCAN_PEDESTAL.name,
+        partMm: 10,
+        moduleParts: 12,
+        startXParts: PRESET_TUSCAN_PEDESTAL.startXParts,
+        close: PRESET_TUSCAN_PEDESTAL.close,
+        anchor: { elementId: 'el-1', edge: 'start' },
+      }
+    );
+    const tuscanAlignedSill = buildOpeningMesh(tuscanAnchoredProfile, {
+      pathKind: 'u_vertical',
+      widthMm: 1000,
+      heightMm: 2200,
+      alignPathToAnchor: true,
+      sandrikElementIds: ['el-1', 'el-2', 'el-3'],
+      sillElementIds: ['el-6', 'el-7', 'el-8', 'el-9'],
+      sillOverhangMm: 80,
+      lodLevel: 'mid',
+    });
+    assertWatertight(tuscanAlignedSill, 'tuscan_align_anchor_sill');
+    const tuscanAlignedSillBounds = getSemanticBoundsX(
+      tuscanAlignedSill,
+      'window_sill'
+    );
+    assert.ok(
+      tuscanAlignedSillBounds.maxY <= 1e-2,
+      `Expected Tuscan aligned sill maxY <= 0, got ${tuscanAlignedSillBounds.maxY}`
+    );
+    const tuscanEl6 = getElementBoundsY(tuscanAlignedSill, 'el-6');
+    const tuscanEl9 = getElementBoundsY(tuscanAlignedSill, 'el-9');
+    assert.ok(
+      tuscanEl6.minY >= tuscanEl9.maxY - 1e-2 && tuscanEl6.maxY > tuscanEl9.maxY,
+      `Expected upright order el-6 [${tuscanEl6.minY}, ${tuscanEl6.maxY}] above el-9 [${tuscanEl9.minY}, ${tuscanEl9.maxY}]`
+    );
 
     // Sweep operator with alignPathToAnchor places 2D anchor point right on sweep path line (0,0,0) -> (0,0,300)
     const sweepAligned = sweepProfile(anchoredProfile, {
@@ -941,6 +1032,62 @@ describe('3D Opening operator ("Проем")', () => {
     assert.ok(
       hasVertexNear(sweepAligned, { x: 0, y: 0, z: 300 }),
       'Expected sweep end cap vertex at path end (0,0,300) matching 2D anchor point'
+    );
+  });
+
+  it('omits excessive interior curve outline stripes on curved Сандрик and Подоконник', () => {
+    // High-LOD curved profile (gusek + val) with straight jamb (polochka)
+    const curvedProfile = compileElementsToProfile2D(
+      DEFAULT_PARTS_DATASET,
+      [
+        { id: 'c1', name: 'gusek', args: { width: ['part', '*', 3], height: ['part', '*', 3] } },
+        { id: 'c2', name: 'polochka', args: { length: ['part', '*', 2] } },
+        { id: 'c3', name: 'val', args: { height: ['part', '*', 1.5] } },
+      ],
+      {
+        partMm: 10,
+        moduleParts: 12,
+        startXParts: 6,
+        close: true,
+        name: 'Криволинейный профиль',
+      }
+    );
+    const mesh = buildOpeningMesh(curvedProfile, {
+      pathKind: 'u_vertical',
+      widthMm: 900,
+      heightMm: 2000,
+      sandrikElementIds: ['c1'],
+      sillElementIds: ['c3'],
+      sillOverhangMm: 60,
+      lodLevel: 'near',
+    });
+    assertWatertight(mesh, 'curved_sandrik_sill_clean_outlines');
+
+    // Count distinct Y coordinates that have long horizontal front-beam outline edges (dX > 300mm)
+    // A gusek + closing has 3 crease Y levels (top, bottom, back); a val + closing has 2 crease Y levels.
+    // Interior tessellation slices (10+ samples per curve) must NOT emit horizontal B->C stripes.
+    const edgePos = mesh.edgePositions;
+    assert.ok(edgePos && edgePos.length > 0);
+    const horizFrontYs = new Set<number>();
+    for (let i = 0; i + 5 < edgePos.length; i += 6) {
+      const x1 = edgePos[i];
+      const y1 = edgePos[i + 1];
+      const z1 = edgePos[i + 2];
+      const x2 = edgePos[i + 3];
+      const y2 = edgePos[i + 4];
+      const z2 = edgePos[i + 5];
+      if (
+        Math.abs(y1 - y2) < 1e-2 &&
+        Math.abs(z1 - z2) < 1e-2 &&
+        Math.abs(x2 - x1) > 300
+      ) {
+        horizFrontYs.add(Math.round(y1 * 10) / 10);
+      }
+    }
+    // c1 top/bottom (~2060, ~2030) + c2 top/bottom if any + c3 top/bottom (~0, ~-30) -> at most 6 distinct horizontal front edges total
+    assert.ok(
+      horizFrontYs.size <= 6,
+      `Expected only main crease horizontal edges on curved Sandrik & Sill, got ${horizFrontYs.size}: ${JSON.stringify([...horizFrontYs])}`
     );
   });
 });

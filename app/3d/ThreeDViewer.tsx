@@ -984,6 +984,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               sandrikElementIds: threeDState.opening.sandrikElementIds,
               sillElementIds: threeDState.opening.sillElementIds ?? [],
               sillOverhangMm: threeDState.opening.sillOverhangMm ?? 50,
+              sillOffsetYMm: threeDState.opening.sillOffsetYMm ?? 0,
             },
           };
           break;
@@ -2078,6 +2079,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               sandrikElementIds: threeDState.opening.sandrikElementIds,
               sillElementIds: threeDState.opening.sillElementIds ?? [],
               sillOverhangMm: threeDState.opening.sillOverhangMm ?? 50,
+              sillOffsetYMm: threeDState.opening.sillOffsetYMm ?? 0,
             },
             effectiveLod
           )
@@ -2981,6 +2983,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             sandrikElementIds: threeDState.opening.sandrikElementIds,
             sillElementIds: threeDState.opening.sillElementIds ?? [],
             sillOverhangMm: threeDState.opening.sillOverhangMm ?? 50,
+            sillOffsetYMm: threeDState.opening.sillOffsetYMm ?? 0,
           },
         };
     }
@@ -6230,6 +6233,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       srcW > 1e-3 ? baseAnchorMm * (targetDepth / srcW) : baseAnchorMm;
                     const sillIds = threeDState.opening.sillElementIds ?? [];
                     const effOverhang = threeDState.opening.sillOverhangMm ?? 50;
+                    const effSillOffsetY = threeDState.opening.sillOffsetYMm ?? 0;
                     return (
                       <>
                         {!isSillPickerOpen && profileElementsInfo.length > 0 && (
@@ -6322,6 +6326,70 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                                 opening: {
                                   ...prev.opening,
                                   sillOverhangMm: Math.max(0, Math.min(500, v)),
+                                },
+                              }));
+                            }}
+                            className="w-full accent-teal-600"
+                          />
+                        </div>
+                        <div className="space-y-1 text-xs pt-1 border-t border-slate-200 dark:border-neutral-800">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>Смещение по вертикали (мм)</span>
+                            <div className="flex items-center gap-1">
+                              {effSillOffsetY !== 0 && (
+                                <button
+                                  type="button"
+                                  aria-label="Сбросить смещение подоконника по вертикали"
+                                  onClick={() =>
+                                    setThreeDState((prev) => ({
+                                      ...prev,
+                                      opening: {
+                                        ...prev.opening,
+                                        sillOffsetYMm: 0,
+                                      },
+                                    }))
+                                  }
+                                  className="px-1 py-0.5 rounded border border-slate-200 dark:border-neutral-800 text-[10px] text-slate-500 hover:text-slate-900 dark:hover:text-neutral-200 cursor-pointer"
+                                >
+                                  0
+                                </button>
+                              )}
+                              <input
+                                type="number"
+                                min={-500}
+                                max={500}
+                                step={1}
+                                aria-label="Смещение подоконника по вертикали (мм)"
+                                value={effSillOffsetY}
+                                onChange={(e) => {
+                                  const v = Number(e.target.value);
+                                  if (!Number.isFinite(v)) return;
+                                  setThreeDState((prev) => ({
+                                    ...prev,
+                                    opening: {
+                                      ...prev.opening,
+                                      sillOffsetYMm: Math.max(-500, Math.min(500, v)),
+                                    },
+                                  }));
+                                }}
+                                className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
+                              />
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min={Math.min(-250, Math.round(effSillOffsetY))}
+                            max={Math.max(250, Math.round(effSillOffsetY))}
+                            step={1}
+                            aria-label="Ползунок смещения подоконника по вертикали"
+                            value={effSillOffsetY}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              setThreeDState((prev) => ({
+                                ...prev,
+                                opening: {
+                                  ...prev.opening,
+                                  sillOffsetYMm: Math.max(-500, Math.min(500, v)),
                                 },
                               }));
                             }}

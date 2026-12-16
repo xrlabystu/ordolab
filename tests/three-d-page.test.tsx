@@ -1230,6 +1230,17 @@ describe('/3d ThreeDViewer smoke test', () => {
     fireEvent.change(overhangInput, { target: { value: '110' } });
     assert.equal(overhangInput.value, '110');
 
+    const sillOffsetYInput = view.getByLabelText(
+      'Смещение подоконника по вертикали (мм)'
+    ) as HTMLInputElement;
+    assert.equal(sillOffsetYInput.value, '0');
+    fireEvent.change(sillOffsetYInput, { target: { value: '-25' } });
+    assert.equal(sillOffsetYInput.value, '-25');
+    fireEvent.click(
+      view.getByRole('button', { name: 'Сбросить смещение подоконника по вертикали' })
+    );
+    assert.equal(sillOffsetYInput.value, '0');
+
     fireEvent.click(view.getByRole('button', { name: 'Сбросить подоконник' }));
     assert.equal(
       sillGroupAfter.querySelectorAll('button[aria-pressed="true"]').length,

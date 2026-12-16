@@ -248,6 +248,7 @@ export interface OpeningParams extends TessellationOptions {
   sandrikElementIds?: string[];
   sillElementIds?: string[];
   sillOverhangMm?: number;
+  sillOffsetYMm?: number;
 }
 
 export interface SweepMitreOptions extends TessellationOptions {
@@ -7352,6 +7353,7 @@ function buildSandrikHorizontalReturnMesh(
     elementName: string;
     uStart: number;
     uEnd: number;
+    isCrease: boolean;
   }
 
   const rawVerts: Array<{
@@ -7360,17 +7362,22 @@ function buildSandrikHorizontalReturnMesh(
     elementId: string;
     elementName: string;
     uMm: number;
+    isCrease: boolean;
   }> = [];
 
+  const creaseTable = buildSegmentCreaseTable(allSegs, yMin, pxPerMm, lod, true);
   let cumUMm = 0;
-  for (const seg of allSegs) {
-    const sampled = sampleSegmentAdaptive(seg, yMin, pxPerMm, lod);
-    const pts = sampled.points;
-    const uLocal = sampled.uLocalMm;
+  let carryCrease = false;
+  for (const entry of creaseTable) {
+    const { seg, pts, uMm, isCrease } = entry;
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];
       const b = pts[i + 1];
-      if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-5) continue;
+      const stepCrease = Boolean(isCrease[i]);
+      if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-5) {
+        carryCrease = carryCrease || stepCrease;
+        continue;
+      }
       const pxRel = a.x - xMin;
       const pyRel = a.y;
       const y3d = run.y + uSign * (uShift + sinT * pxRel + cosT * pyRel);
@@ -7381,10 +7388,18 @@ function buildSandrikHorizontalReturnMesh(
         y3d,
         elementId: seg.elementId,
         elementName: seg.elementName,
-        uMm: cumUMm + (uLocal[i] ?? 0),
+        uMm: uMm[i] ?? cumUMm,
+        isCrease: carryCrease || stepCrease,
       });
+      carryCrease = false;
     }
-    cumUMm += sampled.totalArcLenMm;
+    if (pts.length > 0) {
+      carryCrease = carryCrease || Boolean(isCrease[pts.length - 1]);
+      cumUMm = uMm[uMm.length - 1] ?? cumUMm;
+    }
+  }
+  if (carryCrease && rawVerts.length > 0) {
+    rawVerts[0].isCrease = true;
   }
 
   if (rawVerts.length < 3) return null;
@@ -7394,7 +7409,9 @@ function buildSandrikHorizontalReturnMesh(
   for (const rv of rawVerts) {
     const prev = cleanVerts[cleanVerts.length - 1];
     if (!prev || Math.hypot(rv.dz - prev.dz, rv.y3d - prev.y3d) > 1e-5) {
-      cleanVerts.push(rv);
+      cleanVerts.push({ ...rv });
+    } else {
+      prev.isCrease = prev.isCrease || rv.isCrease;
     }
   }
   if (
@@ -7404,7 +7421,8 @@ function buildSandrikHorizontalReturnMesh(
       cleanVerts[0].y3d - cleanVerts[cleanVerts.length - 1].y3d
     ) < 1e-5
   ) {
-    cleanVerts.pop();
+    const popped = cleanVerts.pop()!;
+    cleanVerts[0].isCrease = cleanVerts[0].isCrease || popped.isCrease;
   }
   if (cleanVerts.length < 3) return null;
 
@@ -7424,6 +7442,7 @@ function buildSandrikHorizontalReturnMesh(
         elementName: v.elementName,
         uStart: v.uMm,
         uEnd: i + 1 < m ? next.uMm : cumUMm,
+        isCrease: v.isCrease,
       };
     });
   } else {
@@ -7440,6 +7459,7 @@ function buildSandrikHorizontalReturnMesh(
         elementName: edgeOwner.elementName,
         uStart: edgeOwner.uMm,
         uEnd: v.uMm,
+        isCrease: v.isCrease,
       });
     }
   }
@@ -7553,18 +7573,20 @@ function buildSandrikHorizontalReturnMesh(
       mesh.addTriangle(vr00, vr10, vr11, ri.elementId, ri.elementName, 1e-6, semanticType);
     }
 
-    // Crisp feature edges along horizontal return & miter corners
+    // Crisp feature edges along miter/cap contours & crease rails only (never along interior curve tessellations)
     mesh.addEdge(B[i], B[j]);
     mesh.addEdge(C[i], C[j]);
     if (hasDi || hasDj) {
       mesh.addEdge(A[i], A[j]);
       mesh.addEdge(D[i], D[j]);
     }
-    if (hasDi) {
-      mesh.addEdge(A[i], B[i]);
-      mesh.addEdge(C[i], D[i]);
+    if (ri.isCrease) {
+      if (hasDi) {
+        mesh.addEdge(A[i], B[i]);
+        mesh.addEdge(C[i], D[i]);
+      }
+      mesh.addEdge(B[i], C[i]);
     }
-    mesh.addEdge(B[i], C[i]);
   }
 
   // Wall-plane back caps at Z = zWall closing left & right 90° return wings cleanly
@@ -7917,21 +7939,27 @@ export function buildOpeningMesh(
     );
   } else if (sillSubs.length > 0) {
     const sillOverhang = Math.max(0, params.sillOverhangMm ?? 0);
+    const sillOffsetY = Number.isFinite(params.sillOffsetYMm)
+      ? (params.sillOffsetYMm as number)
+      : 0;
     // Preserve upright vertical order of profile elements (higher in 2D stays higher in 3D)
-    // while mapping [minSillU, maxSillU] into the bottom band [run.y - maxSillU, run.y - minSillU].
-    let minSillU = Infinity;
-    let maxSillU = -Infinity;
+    // and ensure the base Подоконник volume sits at or below the bottom path line (maxY <= run.y),
+    // shifted vertically across all sill elements by sillOffsetY (mm).
+    let minRotU = Infinity;
+    let maxRotU = -Infinity;
     for (const sub of sillSubs) {
       const sSampled = buildSampledProfile(sub, pxPerMm, lod, false);
       for (const v of sSampled.vertices) {
-        const uVal = uShift + sinT * (v.x - xMin) + cosT * v.y;
-        if (uVal < minSillU) minSillU = uVal;
-        if (uVal > maxSillU) maxSillU = uVal;
+        const rotU = sinT * (v.x - xMin) + cosT * v.y;
+        if (rotU < minRotU) minRotU = rotU;
+        if (rotU > maxRotU) maxRotU = rotU;
       }
     }
-    const sillUShift = Number.isFinite(minSillU)
-      ? uShift - (minSillU + maxSillU)
-      : uShift;
+    const minSillU = Number.isFinite(minRotU) ? uShift + minRotU : uShift;
+    const sillTopOffset = -Math.max(0, minSillU) + sillOffsetY;
+    const sillUShift = Number.isFinite(maxRotU)
+      ? sillTopOffset - maxRotU
+      : uShift + sillOffsetY;
 
     for (const rawRun of horizBottomRuns) {
       const adjRun = buildAdjustedHorizontalRun(rawRun, sillOverhang);

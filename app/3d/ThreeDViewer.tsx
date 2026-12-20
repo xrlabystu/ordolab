@@ -56,6 +56,7 @@ import {
   type LightPreset,
   type LightingMode,
   type PedimentElementPlacement,
+  type SweepPathItemState,
   type ThreeDCameraPose,
   type ThreeDOperator,
 } from '@/components/CadSessionProvider';
@@ -93,6 +94,7 @@ import {
   isHorizontalEdge3D,
   sampleSegmentPoints2D,
   type HybridElementMode,
+  type MultiSweepPathItem,
   type OpeningAnchorMode,
   type OpeningPathKind,
   type TessellationMeta,
@@ -110,6 +112,10 @@ import {
   exportSTL,
   type ExportContextMetadata,
 } from '@/lib/three-d/exporters';
+import {
+  extractCompositionPaths,
+  extractCompositionTrajectoryPoints,
+} from '@/lib/composition';
 import SweepSketchPad from './SweepSketchPad';
 
 const THEME_EVENT = 'ordolab-ui-theme-change';
@@ -431,7 +437,135 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     history,
     threeDState,
     setThreeDState,
+    savedCompositions,
+    activeComposition,
   } = useCadSession();
+
+  const [selectedCompositionImportId, setSelectedCompositionImportId] =
+    useState<string>('__active__');
+  const [importCompNormalizeAnchor, setImportCompNormalizeAnchor] =
+    useState<boolean>(true);
+  const [importCompNotice, setImportCompNotice] = useState<string | null>(null);
+
+  const availableCompositions = useMemo(
+    () => [
+      {
+        comp: activeComposition,
+        optionId: '__active__',
+        label: `Текущая: ${activeComposition.name}`,
+      },
+      ...savedCompositions.map((c) => ({
+        comp: c,
+        optionId: c.id,
+        label: c.tag ? `${c.name} (${c.tag})` : c.name,
+      })),
+    ],
+    [activeComposition, savedCompositions]
+  );
+
+  const handleImportCompositionTrajectory = useCallback(
+    (target: 'sweep' | 'hybrid' | 'opening') => {
+      const picked =
+        availableCompositions.find(
+          (item) => item.optionId === selectedCompositionImportId
+        )?.comp ?? activeComposition;
+
+      if (target === 'sweep') {
+        const extractedPaths = extractCompositionPaths(picked.primitives, {
+          normalizeToAnchor: importCompNormalizeAnchor,
+          curveSamples: 20,
+        });
+        const flatExtracted = extractCompositionTrajectoryPoints(
+          picked.primitives,
+          {
+            normalizeToAnchor: importCompNormalizeAnchor,
+            curveSamples: 20,
+          }
+        );
+        if (extractedPaths.paths.length === 0) {
+          setImportCompNotice(
+            extractedPaths.warnings[0] ||
+              'В выбранной композиции нет линии или кривой для путей.'
+          );
+          return;
+        }
+        const newPaths: SweepPathItemState[] = extractedPaths.paths.map((p) => ({
+          id: p.id,
+          name: p.name,
+          kind: p.kind,
+          color: p.color,
+          points: p.points,
+          closed: p.closed,
+          profileKey: null,
+          offsetXMm: 0,
+          offsetYMm: 0,
+          angleDeg: 0,
+          visible: true,
+        }));
+        setThreeDState((prev) => ({
+          ...prev,
+          sweep: {
+            ...prev.sweep,
+            pathKind: 'composition',
+            customPoints:
+              flatExtracted.points.length >= 2
+                ? flatExtracted.points
+                : prev.sweep.customPoints,
+            compositionName: picked.name,
+            compositionPaths: newPaths,
+            selectedPathId: newPaths[0]?.id ?? null,
+            primaryPathHidden: false,
+          },
+        }));
+        setImportCompNotice(
+          `Импортировано: ${extractedPaths.totalPointsCount} точек (${newPaths.length} отд. путей, ${extractedPaths.totalLengthMm} мм)`
+        );
+        return;
+      }
+
+      const extracted = extractCompositionTrajectoryPoints(picked.primitives, {
+        normalizeToAnchor: importCompNormalizeAnchor,
+        curveSamples: 20,
+      });
+      if (extracted.points.length < 2) {
+        setImportCompNotice(
+          extracted.warnings[0] ||
+            'В выбранной композиции нет линии или кривой для траектории.'
+        );
+        return;
+      }
+      setThreeDState((prev) => {
+        if (target === 'hybrid') {
+          return {
+            ...prev,
+            hybrid: {
+              ...prev.hybrid,
+              sweepPathKind: 'custom',
+              sweepCustomPoints: extracted.points,
+            },
+          };
+        }
+        return {
+          ...prev,
+          opening: {
+            ...prev.opening,
+            pathKind: 'custom',
+            customPoints: extracted.points,
+          },
+        };
+      });
+      setImportCompNotice(
+        `Импортировано: ${extracted.points.length} точек (${extracted.totalLengthMm} мм)`
+      );
+    },
+    [
+      activeComposition,
+      availableCompositions,
+      importCompNormalizeAnchor,
+      selectedCompositionImportId,
+      setThreeDState,
+    ]
+  );
 
   const uiTheme = useSyncExternalStore(
     subscribeUiTheme,
@@ -569,6 +703,120 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       .sort((a, b) => b.level - a.level || a.label.localeCompare(b.label, 'ru'));
   }, [dataset]);
 
+  const compositionPaths = useMemo(
+    () => threeDState.sweep.compositionPaths ?? [],
+    [threeDState.sweep.compositionPaths]
+  );
+
+  const selectedSweepPath: SweepPathItemState | null = useMemo(() => {
+    if (threeDState.sweep.pathKind !== 'composition') return null;
+    if (threeDState.sweep.selectedPathId) {
+      const found = compositionPaths.find(
+        (p) => p.id === threeDState.sweep.selectedPathId
+      );
+      if (found) return found;
+    }
+    return compositionPaths[0] ?? null;
+  }, [
+    compositionPaths,
+    threeDState.sweep.pathKind,
+    threeDState.sweep.selectedPathId,
+  ]);
+
+  const resolveSweepPathProfile = useCallback(
+    (profileKey: string | null): Profile2D => {
+      if (!profileKey || profileKey === '__session__' || !dataset[profileKey]) {
+        return activeProfile;
+      }
+      const compiled = compileLibraryNodeToProfile2D(dataset, profileKey, {
+        partMm: present.partMm,
+        moduleParts: present.moduleParts,
+        startXParts: present.startXParts,
+        close: present.closeContour,
+      });
+      return compiled ?? activeProfile;
+    },
+    [
+      activeProfile,
+      dataset,
+      present.closeContour,
+      present.moduleParts,
+      present.partMm,
+      present.startXParts,
+    ]
+  );
+
+  const multiSweepItems: MultiSweepPathItem[] = useMemo(() => {
+    if (threeDState.sweep.pathKind !== 'composition') return [];
+    return compositionPaths
+      .filter((p) => p.visible && p.points.length >= 2)
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        profile: resolveSweepPathProfile(p.profileKey),
+        points: p.points,
+        closed: p.closed,
+        orient: threeDState.sweep.orient,
+        alignPathToAnchor: Boolean(threeDState.sweep.alignPathToAnchor),
+        offsetXMm: p.offsetXMm ?? 0,
+        offsetYMm: p.offsetYMm ?? 0,
+        angleDeg: p.angleDeg ?? 0,
+      }));
+  }, [
+    compositionPaths,
+    resolveSweepPathProfile,
+    threeDState.sweep.alignPathToAnchor,
+    threeDState.sweep.orient,
+    threeDState.sweep.pathKind,
+  ]);
+
+  const handleUpdateSweepPath = useCallback(
+    (pathId: string, patch: Partial<SweepPathItemState>) => {
+      setThreeDState((prev) => ({
+        ...prev,
+        sweep: {
+          ...prev.sweep,
+          compositionPaths: (prev.sweep.compositionPaths ?? []).map((p) =>
+            p.id === pathId ? { ...p, ...patch } : p
+          ),
+        },
+      }));
+    },
+    [setThreeDState]
+  );
+
+  const handleDeleteSweepPath = useCallback(
+    (pathId: string) => {
+      setThreeDState((prev) => {
+        if (pathId === '__primary__' || prev.sweep.pathKind !== 'composition') {
+          return {
+            ...prev,
+            sweep: {
+              ...prev.sweep,
+              primaryPathHidden: true,
+              selectedPathId: null,
+            },
+          };
+        }
+        const nextPaths = (prev.sweep.compositionPaths ?? []).filter(
+          (p) => p.id !== pathId
+        );
+        return {
+          ...prev,
+          sweep: {
+            ...prev.sweep,
+            compositionPaths: nextPaths,
+            selectedPathId:
+              prev.sweep.selectedPathId === pathId
+                ? nextPaths[0]?.id ?? null
+                : prev.sweep.selectedPathId,
+          },
+        };
+      });
+    },
+    [setThreeDState]
+  );
+
   const profileElementsInfo = useMemo(
     () => extractProfileElementsInfo(activeProfile),
     [activeProfile]
@@ -593,7 +841,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       return rawSelectedElementId;
     }
     if (
-      rawSelectedElementId.startsWith('__') &&
+      (rawSelectedElementId.startsWith('__') ||
+        rawSelectedElementId.startsWith('path::')) &&
       tessResult?.meta.elementRanges.some((r) => r.elementId === rawSelectedElementId)
     ) {
       return rawSelectedElementId;
@@ -849,22 +1098,44 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
           };
           break;
         case 'sweep':
-          payload = {
-            operator: 'sweep',
-            profile: activeProfile,
-            params: {
-              ...commonOpts,
-              path: {
-                kind: threeDState.sweep.pathKind,
-                length_mm: threeDState.sweep.lengthMm,
-                radius_mm: threeDState.sweep.radiusMm,
-                angleDeg: threeDState.sweep.angleDeg,
-                points: threeDState.sweep.customPoints,
+          if (threeDState.sweep.pathKind === 'composition') {
+            if (multiSweepItems.length === 0) {
+              setTessResult(null);
+              setIsTessellating(false);
+              return;
+            }
+            payload = {
+              operator: 'multi_sweep',
+              items: multiSweepItems,
+              params: {
+                ...commonOpts,
+                orient: threeDState.sweep.orient,
+                alignPathToAnchor: Boolean(threeDState.sweep.alignPathToAnchor),
               },
-              orient: threeDState.sweep.orient,
-              alignPathToAnchor: Boolean(threeDState.sweep.alignPathToAnchor),
-            },
-          };
+            };
+          } else {
+            if (threeDState.sweep.primaryPathHidden) {
+              setTessResult(null);
+              setIsTessellating(false);
+              return;
+            }
+            payload = {
+              operator: 'sweep',
+              profile: activeProfile,
+              params: {
+                ...commonOpts,
+                path: {
+                  kind: threeDState.sweep.pathKind,
+                  length_mm: threeDState.sweep.lengthMm,
+                  radius_mm: threeDState.sweep.radiusMm,
+                  angleDeg: threeDState.sweep.angleDeg,
+                  points: threeDState.sweep.customPoints,
+                },
+                orient: threeDState.sweep.orient,
+                alignPathToAnchor: Boolean(threeDState.sweep.alignPathToAnchor),
+              },
+            };
+          }
           break;
         case 'revolve':
           payload = {
@@ -1011,6 +1282,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   }, [
     activeProfile,
     loftProfilesList,
+    multiSweepItems,
     effectiveLod,
     pxPerMm,
     threeDState.operator,
@@ -2051,8 +2323,14 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     };
     disposeChildren();
 
-    overlayGroup.visible = threeDState.showSourceProfile;
-    if (!threeDState.showSourceProfile || activeProfile.segments.length === 0) {
+    const isSweepMultiMode =
+      threeDState.operator === 'sweep' &&
+      threeDState.sweep.pathKind === 'composition';
+    overlayGroup.visible = threeDState.showSourceProfile || isSweepMultiMode;
+    if (!overlayGroup.visible) {
+      return;
+    }
+    if (!isSweepMultiMode && activeProfile.segments.length === 0) {
       return;
     }
 
@@ -2084,10 +2362,19 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             effectiveLod
           )
         : null;
-    const overlayProfile = openingOverlay?.scaledProfile ?? activeProfile;
+    const sweepCompositionProfile =
+      threeDState.operator === 'sweep' &&
+      threeDState.sweep.pathKind === 'composition' &&
+      selectedSweepPath
+        ? resolveSweepPathProfile(selectedSweepPath.profileKey)
+        : null;
+    const overlayProfile =
+      openingOverlay?.scaledProfile ?? sweepCompositionProfile ?? activeProfile;
     const overlayElementsInfo = openingOverlay
       ? extractProfileElementsInfo(overlayProfile)
-      : profileElementsInfo;
+      : sweepCompositionProfile
+        ? extractProfileElementsInfo(sweepCompositionProfile)
+        : profileElementsInfo;
     const yOffset = overlayProfile.bounds.minY;
 
     // Determine exact 3D placement matching active operator's profile cross-section
@@ -2099,35 +2386,81 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       const zMax = dir === 'positive' ? depth : dir === 'negative' ? 0 : depth * 0.5;
       mapPt2DTo3D = (px, py) => new THREE.Vector3(px, py, zMax + 0.35);
     } else if (threeDState.operator === 'sweep') {
-      const pathPts = buildSweepPathPoints(
-        {
-          kind: threeDState.sweep.pathKind,
-          length_mm: threeDState.sweep.lengthMm,
-          radius_mm: threeDState.sweep.radiusMm,
-          angleDeg: threeDState.sweep.angleDeg,
-          points: threeDState.sweep.customPoints,
-        },
-        lodCfg
-      );
-      const frames = buildSweepFrames(pathPts, threeDState.sweep.orient);
-      const f0 = frames[0];
-      const swAnchorX =
-        threeDState.sweep.alignPathToAnchor && activeProfile.anchorPointMm
-          ? activeProfile.anchorPointMm.x
-          : 0;
-      const swAnchorY =
-        threeDState.sweep.alignPathToAnchor && activeProfile.anchorPointMm
-          ? activeProfile.anchorPointMm.y - yOffset
-          : 0;
-      mapPt2DTo3D = (px, py) => {
-        const lx = px - swAnchorX;
-        const ly = py - swAnchorY;
-        return new THREE.Vector3(
-          f0.origin.x + f0.right.x * lx + f0.up.x * ly - f0.tangent.x * 0.35,
-          f0.origin.y + f0.right.y * lx + f0.up.y * ly - f0.tangent.y * 0.35,
-          f0.origin.z + f0.right.z * lx + f0.up.z * ly - f0.tangent.z * 0.35
+      if (threeDState.sweep.pathKind === 'composition') {
+        const activePathItem = selectedSweepPath;
+        const activePathProf = activePathItem
+          ? resolveSweepPathProfile(activePathItem.profileKey)
+          : activeProfile;
+        if (activePathItem && activePathItem.points.length >= 2) {
+          const pathPts = buildSweepPathPoints(
+            {
+              kind: 'custom',
+              points: activePathItem.points,
+              closed: activePathItem.closed,
+            },
+            lodCfg
+          );
+          const frames = buildSweepFrames(pathPts, threeDState.sweep.orient);
+          const f0 = frames[0];
+          const pathYOff = activePathProf.bounds.minY;
+          const swAnchorX =
+            threeDState.sweep.alignPathToAnchor && activePathProf.anchorPointMm
+              ? activePathProf.anchorPointMm.x
+              : 0;
+          const swAnchorY =
+            threeDState.sweep.alignPathToAnchor && activePathProf.anchorPointMm
+              ? activePathProf.anchorPointMm.y - pathYOff
+              : 0;
+          const rad = ((activePathItem.angleDeg ?? 0) * Math.PI) / 180;
+          const cosA = Math.cos(rad);
+          const sinA = Math.sin(rad);
+          const offX = activePathItem.offsetXMm ?? 0;
+          const offY = activePathItem.offsetYMm ?? 0;
+          mapPt2DTo3D = (px, py) => {
+            const rawX = px - swAnchorX;
+            const rawY = py - swAnchorY;
+            const lx = rawX * cosA - rawY * sinA + offX;
+            const ly = rawX * sinA + rawY * cosA + offY;
+            return new THREE.Vector3(
+              f0.origin.x + f0.right.x * lx + f0.up.x * ly - f0.tangent.x * 0.35,
+              f0.origin.y + f0.right.y * lx + f0.up.y * ly - f0.tangent.y * 0.35,
+              f0.origin.z + f0.right.z * lx + f0.up.z * ly - f0.tangent.z * 0.35
+            );
+          };
+        } else {
+          mapPt2DTo3D = (px, py) => new THREE.Vector3(px, py, 0);
+        }
+      } else {
+        const pathPts = buildSweepPathPoints(
+          {
+            kind: threeDState.sweep.pathKind,
+            length_mm: threeDState.sweep.lengthMm,
+            radius_mm: threeDState.sweep.radiusMm,
+            angleDeg: threeDState.sweep.angleDeg,
+            points: threeDState.sweep.customPoints,
+          },
+          lodCfg
         );
-      };
+        const frames = buildSweepFrames(pathPts, threeDState.sweep.orient);
+        const f0 = frames[0];
+        const swAnchorX =
+          threeDState.sweep.alignPathToAnchor && activeProfile.anchorPointMm
+            ? activeProfile.anchorPointMm.x
+            : 0;
+        const swAnchorY =
+          threeDState.sweep.alignPathToAnchor && activeProfile.anchorPointMm
+            ? activeProfile.anchorPointMm.y - yOffset
+            : 0;
+        mapPt2DTo3D = (px, py) => {
+          const lx = px - swAnchorX;
+          const ly = py - swAnchorY;
+          return new THREE.Vector3(
+            f0.origin.x + f0.right.x * lx + f0.up.x * ly - f0.tangent.x * 0.35,
+            f0.origin.y + f0.right.y * lx + f0.up.y * ly - f0.tangent.y * 0.35,
+            f0.origin.z + f0.right.z * lx + f0.up.z * ly - f0.tangent.z * 0.35
+          );
+        };
+      }
     } else if (threeDState.operator === 'loft') {
       if (threeDState.loft.axis === 'y') {
         mapPt2DTo3D = (px, py) => new THREE.Vector3(px, 0.35, py);
@@ -2158,8 +2491,40 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       mapPt2DTo3D = (px, py) => new THREE.Vector3(px, py, 0);
     }
 
-    // Draw horizontal XZ sweep trajectory guide in Sweep & Hybrid modes
-    if (threeDState.operator === 'sweep' || threeDState.operator === 'hybrid') {
+    // Draw interactive sweep trajectory guides
+    if (
+      threeDState.operator === 'sweep' &&
+      threeDState.sweep.pathKind === 'composition'
+    ) {
+      for (const pathItem of compositionPaths) {
+        if (!pathItem.visible || pathItem.points.length < 2) continue;
+        const pts = pathItem.points.map(
+          (p) => new THREE.Vector3(p.x, p.y + 0.4, p.z)
+        );
+        if (pathItem.closed && pts.length >= 3) {
+          pts.push(pts[0].clone());
+        }
+        const isPathSel = selectedSweepPath?.id === pathItem.id;
+        const pathGeo = new THREE.BufferGeometry().setFromPoints(pts);
+        const pathMat = new THREE.LineBasicMaterial({
+          color: isPathSel ? '#f59e0b' : pathItem.color || '#10b981',
+          depthTest: false,
+          depthWrite: false,
+          transparent: true,
+          opacity: isPathSel ? 1 : 0.8,
+        });
+        const pathLine = new THREE.Line(pathGeo, pathMat);
+        pathLine.renderOrder = isPathSel ? 18 : 14;
+        pathLine.userData = { sweepPathId: pathItem.id };
+        overlayGroup.add(pathLine);
+      }
+      if (!threeDState.showSourceProfile) {
+        return;
+      }
+    } else if (
+      (threeDState.operator === 'sweep' && !threeDState.sweep.primaryPathHidden) ||
+      threeDState.operator === 'hybrid'
+    ) {
       const pathPts = buildSweepPathPoints(
         threeDState.operator === 'hybrid'
           ? {
@@ -2172,7 +2537,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               horizontal: threeDState.hybrid.sweepPathKind !== 'custom',
             }
           : {
-              kind: threeDState.sweep.pathKind,
+              kind: threeDState.sweep.pathKind === 'composition' ? 'custom' : threeDState.sweep.pathKind,
               length_mm: threeDState.sweep.lengthMm,
               radius_mm: threeDState.sweep.radiusMm,
               angleDeg: threeDState.sweep.angleDeg,
@@ -2181,19 +2546,28 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         lodCfg
       );
       if (pathPts.length >= 2) {
+        const isPrimarySelected =
+          threeDState.operator === 'sweep' &&
+          threeDState.sweep.selectedPathId === '__primary__';
         const pathGeo = new THREE.BufferGeometry().setFromPoints(
           pathPts.map((p) => new THREE.Vector3(p.x, p.y + 0.4, p.z))
         );
         const pathMat = new THREE.LineBasicMaterial({
-          color: '#10b981',
+          color: isPrimarySelected ? '#f59e0b' : '#10b981',
           depthTest: false,
           depthWrite: false,
           transparent: true,
-          opacity: 0.65,
+          opacity: isPrimarySelected ? 1 : 0.72,
         });
         const pathLine = new THREE.Line(pathGeo, pathMat);
-        pathLine.renderOrder = 14;
+        pathLine.renderOrder = isPrimarySelected ? 18 : 14;
+        if (threeDState.operator === 'sweep') {
+          pathLine.userData = { sweepPathId: '__primary__' };
+        }
         overlayGroup.add(pathLine);
+      }
+      if (threeDState.operator === 'sweep' && !threeDState.showSourceProfile) {
+        return;
       }
     }
 
@@ -2393,7 +2767,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     }
   }, [
     activeProfile,
+    compositionPaths,
     profileElementsInfo,
+    resolveSweepPathProfile,
+    selectedSweepPath,
     threeDState.showSourceProfile,
     threeDState.operator,
     threeDState.extrude,
@@ -2648,6 +3025,40 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     return null;
   };
 
+  const raycastSweepPathAtEvent = (
+    clientX: number,
+    clientY: number
+  ): string | null => {
+    if (threeDState.operator !== 'sweep') return null;
+    const canvas = canvasRef.current;
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    const overlayGroup = profileOverlayGroupRef.current;
+    if (!canvas || !camera || !overlayGroup || overlayGroup.children.length === 0) {
+      return null;
+    }
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    const raycaster = new THREE.Raycaster();
+    const camDist = controls
+      ? camera.position.distanceTo(controls.target)
+      : camera.position.length();
+    raycaster.params.Line.threshold = Math.max(8, Math.min(36, camDist * 0.035));
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(overlayGroup.children, true);
+    for (const h of hits) {
+      const pid = h.object.userData?.sweepPathId;
+      if (typeof pid === 'string' && pid.length > 0) {
+        return pid;
+      }
+    }
+    return null;
+  };
+
   const pickEdgeAtClientPos = (
     clientX: number,
     clientY: number,
@@ -2729,6 +3140,18 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       return;
     }
 
+    // Priority 0: interactive Sweep path lines in 3D
+    if (threeDState.operator === 'sweep') {
+      const pickedPathId = raycastSweepPathAtEvent(ev.clientX, ev.clientY);
+      if (pickedPathId) {
+        setThreeDState((prev) => ({
+          ...prev,
+          sweep: { ...prev.sweep, selectedPathId: pickedPathId },
+        }));
+        return;
+      }
+    }
+
     // Priority 1: interactive 2D source profile overlay segments/nodes
     const overlayElementId = raycastProfileOverlayAtEvent(ev.clientX, ev.clientY);
     if (overlayElementId) {
@@ -2746,6 +3169,20 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     const range = tessResult.meta.elementRanges.find(
       (r) => triOffset >= r.startIndex && triOffset < r.startIndex + r.count
     );
+    if (
+      threeDState.operator === 'sweep' &&
+      threeDState.sweep.pathKind === 'composition' &&
+      range?.elementId.startsWith('path::')
+    ) {
+      const secondSep = range.elementId.indexOf('::', 6);
+      if (secondSep > 6) {
+        const pathId = range.elementId.slice(6, secondSep);
+        setThreeDState((prev) => ({
+          ...prev,
+          sweep: { ...prev.sweep, selectedPathId: pathId },
+        }));
+      }
+    }
     setSelectedElementId(range?.elementId ?? null);
   };
 
@@ -2861,6 +3298,18 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
           },
         };
       case 'sweep':
+        if (threeDState.sweep.pathKind === 'composition') {
+          if (multiSweepItems.length === 0) return null;
+          return {
+            operator: 'multi_sweep',
+            items: multiSweepItems,
+            params: {
+              orient: threeDState.sweep.orient,
+              alignPathToAnchor: Boolean(threeDState.sweep.alignPathToAnchor),
+            },
+          };
+        }
+        if (threeDState.sweep.primaryPathHidden) return null;
         return {
           operator: 'sweep',
           profile: activeProfile,
@@ -2990,6 +3439,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   }, [
     activeProfile,
     loftProfilesList,
+    multiSweepItems,
     threeDState.operator,
     threeDState.extrude,
     threeDState.sweep,
@@ -3169,6 +3619,12 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
           >
             Построение примитива
+          </Link>
+          <Link
+            href="/composition"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            Композиция
           </Link>
           <Link
             href="/terms"
@@ -3435,12 +3891,13 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               <div className="space-y-3 pt-1">
                 <div className="space-y-1 text-xs">
                   <span>Траектория</span>
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="grid grid-cols-4 gap-1">
                     {(
                       [
                         ['line', 'Прямая'],
                         ['arc', 'Дуга'],
                         ['custom', 'Мышью'],
+                        ['composition', 'Пути'],
                       ] as const
                     ).map(([kind, lbl]) => (
                       <button
@@ -3449,10 +3906,14 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                         onClick={() =>
                           setThreeDState((prev) => ({
                             ...prev,
-                            sweep: { ...prev.sweep, pathKind: kind },
+                            sweep: {
+                              ...prev.sweep,
+                              pathKind: kind,
+                              primaryPathHidden: false,
+                            },
                           }))
                         }
-                        className={`py-1 px-2 rounded border text-[11px] cursor-pointer ${
+                        className={`py-1 px-1.5 rounded border text-[11px] cursor-pointer ${
                           threeDState.sweep.pathKind === kind
                             ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
                             : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800'
@@ -3600,6 +4061,371 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     }
                   />
                 )}
+
+                {/* Single-path quick delete / restore */}
+                {threeDState.sweep.pathKind !== 'composition' && (
+                  <div className="p-2 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[11px] text-slate-600 dark:text-neutral-400">
+                      {threeDState.sweep.primaryPathHidden
+                        ? 'Текущий путь удалён с поля'
+                        : threeDState.sweep.selectedPathId === '__primary__'
+                          ? 'Выделен текущий путь'
+                          : 'Текущий путь активен'}
+                    </span>
+                    {threeDState.sweep.primaryPathHidden ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: {
+                              ...prev.sweep,
+                              primaryPathHidden: false,
+                              selectedPathId: '__primary__',
+                            },
+                          }))
+                        }
+                        className="px-2 py-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px] cursor-pointer"
+                      >
+                        Восстановить путь
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSweepPath('__primary__')}
+                        className="px-2 py-1 rounded border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Удалить путь</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Independent paths imported from a composition */}
+                {threeDState.sweep.pathKind === 'composition' && (
+                  <div className="p-2 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-700 dark:text-neutral-200 truncate">
+                        Пути: {compositionPaths.length}
+                        {threeDState.sweep.compositionName
+                          ? ` (${threeDState.sweep.compositionName})`
+                          : ''}
+                      </span>
+                      {compositionPaths.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setThreeDState((prev) => ({
+                              ...prev,
+                              sweep: {
+                                ...prev.sweep,
+                                compositionPaths: [],
+                                selectedPathId: null,
+                              },
+                            }))
+                          }
+                          className="text-[11px] text-red-600 dark:text-red-400 hover:underline shrink-0 cursor-pointer"
+                        >
+                          Очистить все
+                        </button>
+                      )}
+                    </div>
+
+                    {compositionPaths.length === 0 ? (
+                      <p className="text-[11px] text-slate-500 dark:text-neutral-400">
+                        Путей нет. Импортируйте композицию ниже или переключитесь на «Прямая» / «Дуга».
+                      </p>
+                    ) : (
+                      <div className="space-y-1 max-h-44 overflow-y-auto pr-0.5">
+                        {compositionPaths.map((p) => {
+                          const isSel = selectedSweepPath?.id === p.id;
+                          const assignedLabel = p.profileKey
+                            ? dataset[p.profileKey]?.label || p.profileKey
+                            : 'Из чертежа';
+                          return (
+                            <div
+                              key={p.id}
+                              className={`flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] ${
+                                isSel
+                                  ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/30'
+                                  : 'border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setThreeDState((prev) => ({
+                                    ...prev,
+                                    sweep: {
+                                      ...prev.sweep,
+                                      selectedPathId: p.id,
+                                    },
+                                  }))
+                                }
+                                className="flex-1 min-w-0 text-left flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: p.color }}
+                                />
+                                <span className="truncate font-medium">
+                                  {p.name}
+                                </span>
+                                <span className="text-[10px] text-slate-500 dark:text-neutral-400 truncate">
+                                  · {assignedLabel}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Видимость пути ${p.name}`}
+                                onClick={() =>
+                                  handleUpdateSweepPath(p.id, {
+                                    visible: !p.visible,
+                                  })
+                                }
+                                className="p-0.5 text-slate-500 hover:text-slate-900 dark:hover:text-neutral-100 cursor-pointer"
+                              >
+                                {p.visible ? (
+                                  <Eye className="w-3 h-3" />
+                                ) : (
+                                  <EyeOff className="w-3 h-3 opacity-50" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Удалить путь ${p.name}`}
+                                onClick={() => handleDeleteSweepPath(p.id)}
+                                className="p-0.5 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Selected Path Profile Binding & Transform Inspector */}
+                    {selectedSweepPath && (
+                      <div className="pt-2 border-t border-slate-200 dark:border-neutral-800 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[11px] truncate">
+                            Настройка пути: {selectedSweepPath.name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDeleteSweepPath(selectedSweepPath.id)
+                            }
+                            className="px-1.5 py-0.5 rounded border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 text-[10px] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                            <span>Удалить</span>
+                          </button>
+                        </div>
+
+                        <label className="block space-y-1">
+                          <span className="text-[11px] text-slate-600 dark:text-neutral-400">
+                            Профиль / примитив для пути
+                          </span>
+                          <select
+                            aria-label="Профиль для выделенного пути"
+                            value={selectedSweepPath.profileKey ?? '__session__'}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              handleUpdateSweepPath(selectedSweepPath.id, {
+                                profileKey: val === '__session__' ? null : val,
+                              });
+                            }}
+                            className="w-full px-2 py-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px]"
+                          >
+                            <option value="__session__">
+                              Профиль из чертежа ({present.profileName || 'Текущий'})
+                            </option>
+                            <optgroup label="Узлы и ордера (L1–L2)">
+                              {libraryAssemblies.map((item) => (
+                                <option key={item.key} value={item.key}>
+                                  [L{item.level}] {item.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                            <optgroup label="Обломы и примитивы (L0)">
+                              {allLibraryProfiles
+                                .filter((item) => item.level === 0)
+                                .map((item) => (
+                                  <option key={item.key} value={item.key}>
+                                    [L0] {item.label}
+                                  </option>
+                                ))}
+                            </optgroup>
+                          </select>
+                        </label>
+
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] text-slate-500 dark:text-neutral-400">
+                              Смещ. X (мм)
+                            </span>
+                            <input
+                              type="number"
+                              aria-label="Смещение профиля X для пути"
+                              step={5}
+                              value={selectedSweepPath.offsetXMm ?? 0}
+                              onChange={(e) =>
+                                handleUpdateSweepPath(selectedSweepPath.id, {
+                                  offsetXMm: Number(e.target.value) || 0,
+                                })
+                              }
+                              className="w-full px-1.5 py-0.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 font-mono text-[11px]"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] text-slate-500 dark:text-neutral-400">
+                              Смещ. Y (мм)
+                            </span>
+                            <input
+                              type="number"
+                              aria-label="Смещение профиля Y для пути"
+                              step={5}
+                              value={selectedSweepPath.offsetYMm ?? 0}
+                              onChange={(e) =>
+                                handleUpdateSweepPath(selectedSweepPath.id, {
+                                  offsetYMm: Number(e.target.value) || 0,
+                                })
+                              }
+                              className="w-full px-1.5 py-0.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 font-mono text-[11px]"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] text-slate-500 dark:text-neutral-400">
+                              Угол (°)
+                            </span>
+                            <input
+                              type="number"
+                              aria-label="Угол поворота профиля для пути"
+                              min={-180}
+                              max={180}
+                              step={5}
+                              value={selectedSweepPath.angleDeg ?? 0}
+                              onChange={(e) =>
+                                handleUpdateSweepPath(selectedSweepPath.id, {
+                                  angleDeg: Number(e.target.value) || 0,
+                                })
+                              }
+                              className="w-full px-1.5 py-0.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 font-mono text-[11px]"
+                            />
+                          </label>
+                        </div>
+
+                        <label className="block space-y-0.5">
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            step={5}
+                            aria-label="Ползунок угла поворота профиля"
+                            value={selectedSweepPath.angleDeg ?? 0}
+                            onChange={(e) =>
+                              handleUpdateSweepPath(selectedSweepPath.id, {
+                                angleDeg: Number(e.target.value),
+                              })
+                            }
+                            className="w-full accent-amber-600"
+                          />
+                        </label>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateSweepPath(selectedSweepPath.id, {
+                                offsetXMm: 0,
+                                offsetYMm: 0,
+                                angleDeg: 0,
+                              })
+                            }
+                            className="px-2 py-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[10px] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            <span>Сброс (0, 0, 0°)</span>
+                          </button>
+                          {compositionPaths.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setThreeDState((prev) => ({
+                                  ...prev,
+                                  sweep: {
+                                    ...prev.sweep,
+                                    compositionPaths: (
+                                      prev.sweep.compositionPaths ?? []
+                                    ).map((p) => ({
+                                      ...p,
+                                      profileKey: selectedSweepPath.profileKey,
+                                    })),
+                                  },
+                                }))
+                              }
+                              className="px-2 py-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[10px] cursor-pointer"
+                            >
+                              Профиль всем путям
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="p-2 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-slate-700 dark:text-neutral-200">
+                      Импорт из композиции
+                    </span>
+                    <Link
+                      href="/composition"
+                      className="text-[11px] text-amber-700 dark:text-amber-400 hover:underline"
+                    >
+                      Открыть редактор
+                    </Link>
+                  </div>
+                  <select
+                    aria-label="Выбрать композицию для траектории протяжки"
+                    value={selectedCompositionImportId}
+                    onChange={(e) => setSelectedCompositionImportId(e.target.value)}
+                    className="w-full px-2 py-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px]"
+                  >
+                    {availableCompositions.map((item) => (
+                      <option key={item.optionId} value={item.optionId}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-neutral-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={importCompNormalizeAnchor}
+                      onChange={(e) =>
+                        setImportCompNormalizeAnchor(e.target.checked)
+                      }
+                      className="accent-amber-600"
+                    />
+                    <span>От точки привязки</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => handleImportCompositionTrajectory('sweep')}
+                    className="w-full py-1 px-2 rounded bg-amber-600 text-white hover:bg-amber-700 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Импортировать композицию в траекторию
+                  </button>
+                  {importCompNotice && (
+                    <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      {importCompNotice}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -4342,6 +5168,31 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       }
                     />
                   )}
+
+                  <div className="p-2 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 space-y-1.5 text-xs">
+                    <div className="font-medium text-slate-700 dark:text-neutral-200">
+                      Импорт из композиции
+                    </div>
+                    <select
+                      aria-label="Выбрать композицию для гибридной траектории"
+                      value={selectedCompositionImportId}
+                      onChange={(e) => setSelectedCompositionImportId(e.target.value)}
+                      className="w-full px-2 py-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px]"
+                    >
+                      {availableCompositions.map((item) => (
+                        <option key={item.optionId} value={item.optionId}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => handleImportCompositionTrajectory('hybrid')}
+                      className="w-full py-1 px-2 rounded bg-amber-600 text-white hover:bg-amber-700 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Импортировать композицию в траекторию
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -5355,6 +6206,27 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                         }))
                       }
                     />
+                    <div className="p-2 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 space-y-1.5 text-xs">
+                      <select
+                        aria-label="Выбрать композицию для траектории проема"
+                        value={selectedCompositionImportId}
+                        onChange={(e) => setSelectedCompositionImportId(e.target.value)}
+                        className="w-full px-2 py-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px]"
+                      >
+                        {availableCompositions.map((item) => (
+                          <option key={item.optionId} value={item.optionId}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => handleImportCompositionTrajectory('opening')}
+                        className="w-full py-1 px-2 rounded bg-amber-600 text-white hover:bg-amber-700 text-[11px] font-semibold cursor-pointer"
+                      >
+                        Импортировать композицию в путь проема
+                      </button>
+                    </div>
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <label className="flex items-center gap-1.5 cursor-pointer">
                         <input

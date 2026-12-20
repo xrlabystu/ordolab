@@ -1,6 +1,13 @@
 'use client';
 
-import React, { createContext, useContext, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { ConstructorElement } from '@/lib/cad-engine';
 import type { InsertPositionMode } from '@/lib/element-tree';
 import {
@@ -25,6 +32,13 @@ import type {
   PedimentSlopedDripSpec,
   PedimentTympanumSpec,
 } from '@/lib/three-d/tessellate';
+import {
+  DEFAULT_COMPOSITION_TEMPLATES,
+  parseCompositionJson,
+  serializeCompositionJson,
+  serializeCompositionsBundleJson,
+  type SavedComposition,
+} from '@/lib/composition';
 
 export type UnitMode = 'parts' | 'mm';
 export type ViewportTheme = 'light' | 'dark';
@@ -57,6 +71,21 @@ export interface ThreeDExportSettings {
   format: 'glb' | 'stl';
 }
 
+export interface SweepPathItemState {
+  id: string;
+  name: string;
+  kind: 'segment' | 'polyline' | 'curve' | 'circle';
+  color: string;
+  points: Array<{ x: number; y: number; z: number }>;
+  closed: boolean;
+  /** null = active drafting profile (from 2D drawing / top-level selector), otherwise a key in session dataset */
+  profileKey: string | null;
+  offsetXMm: number;
+  offsetYMm: number;
+  angleDeg: number;
+  visible: boolean;
+}
+
 export interface ThreeDSessionState {
   operator: ThreeDOperator;
   selectedAssemblyId: string | null;
@@ -68,13 +97,17 @@ export interface ThreeDSessionState {
     direction: 'positive' | 'negative' | 'both';
   };
   sweep: {
-    pathKind: 'line' | 'arc' | 'custom';
+    pathKind: 'line' | 'arc' | 'custom' | 'composition';
     lengthMm: number;
     radiusMm: number;
     angleDeg: number;
     orient: 'tangent' | 'fixed';
     alignPathToAnchor: boolean;
     customPoints: Array<{ x: number; y: number; z: number }>;
+    compositionName: string | null;
+    compositionPaths: SweepPathItemState[];
+    selectedPathId: string | null;
+    primaryPathHidden: boolean;
   };
   revolve: {
     angleDeg: number;
@@ -185,6 +218,10 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
       { x: 110, y: 0, z: 220 },
       { x: 240, y: 0, z: 220 },
     ],
+    compositionName: null,
+    compositionPaths: [],
+    selectedPathId: null,
+    primaryPathHidden: false,
   },
   revolve: {
     angleDeg: 360,
@@ -391,6 +428,10 @@ interface CadSessionContextValue {
   setPrimitiveReport: React.Dispatch<React.SetStateAction<AnalysisReport | null>>;
   threeDState: ThreeDSessionState;
   setThreeDState: React.Dispatch<React.SetStateAction<ThreeDSessionState>>;
+  savedCompositions: SavedComposition[];
+  setSavedCompositions: React.Dispatch<React.SetStateAction<SavedComposition[]>>;
+  activeComposition: SavedComposition;
+  setActiveComposition: React.Dispatch<React.SetStateAction<SavedComposition>>;
 }
 
 const CadSessionContext = createContext<CadSessionContextValue | null>(null);
@@ -457,6 +498,75 @@ export default function CadSessionProvider({
   const [threeDState, setThreeDState] = useState<ThreeDSessionState>(
     DEFAULT_THREE_D_STATE
   );
+  const [savedCompositions, setSavedCompositions] = useState<SavedComposition[]>(
+    () =>
+      DEFAULT_COMPOSITION_TEMPLATES.map((tpl) => ({
+        ...tpl,
+        primitives: tpl.primitives.map((p) => ({ ...p })),
+        groups: tpl.groups.map((g) => ({ ...g })),
+      }))
+  );
+  const [activeComposition, setActiveComposition] = useState<SavedComposition>(
+    () => ({
+      ...DEFAULT_COMPOSITION_TEMPLATES[0],
+      id: 'comp-workspace-active',
+      primitives: DEFAULT_COMPOSITION_TEMPLATES[0].primitives.map((p) => ({
+        ...p,
+      })),
+      groups: DEFAULT_COMPOSITION_TEMPLATES[0].groups.map((g) => ({ ...g })),
+    })
+  );
+  const compositionsHydratedRef = useRef(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const rawSaved = window.localStorage.getItem('ordolab-saved-compositions-v1');
+        if (rawSaved) {
+          const parsed = parseCompositionJson(rawSaved);
+          if (parsed.compositions.length > 0) {
+            setSavedCompositions(parsed.compositions);
+          }
+        }
+        const rawActive = window.localStorage.getItem('ordolab-active-composition-v1');
+        if (rawActive) {
+          const parsedActive = parseCompositionJson(rawActive);
+          if (parsedActive.compositions[0]) {
+            setActiveComposition(parsedActive.compositions[0]);
+          }
+        }
+      } catch {
+        // Ignore storage access failures in private/test environments
+      } finally {
+        compositionsHydratedRef.current = true;
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!compositionsHydratedRef.current) return;
+    try {
+      window.localStorage.setItem(
+        'ordolab-saved-compositions-v1',
+        serializeCompositionsBundleJson(savedCompositions)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [savedCompositions]);
+
+  useEffect(() => {
+    if (!compositionsHydratedRef.current) return;
+    try {
+      window.localStorage.setItem(
+        'ordolab-active-composition-v1',
+        serializeCompositionJson(activeComposition)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [activeComposition]);
 
   const value = useMemo<CadSessionContextValue>(
     () => ({
@@ -520,6 +630,10 @@ export default function CadSessionProvider({
       setPrimitiveReport,
       threeDState,
       setThreeDState,
+      savedCompositions,
+      setSavedCompositions,
+      activeComposition,
+      setActiveComposition,
     }),
     [
       dataset,
@@ -552,6 +666,8 @@ export default function CadSessionProvider({
       primitiveUnderlay,
       primitiveReport,
       threeDState,
+      savedCompositions,
+      activeComposition,
     ]
   );
 

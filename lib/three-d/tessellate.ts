@@ -116,10 +116,35 @@ export interface SweepPathSpec {
   points?: Vec3[];
   horizontal?: boolean;
   centered?: boolean;
+  closed?: boolean;
 }
 
 export interface SweepParams extends TessellationOptions {
   path: SweepPathSpec;
+  orient?: 'tangent' | 'fixed';
+  alignPathToAnchor?: boolean;
+  /** Local cross-section offset along frame right (X) axis in mm */
+  profileOffsetXMm?: number;
+  /** Local cross-section offset along frame up (Y) axis in mm */
+  profileOffsetYMm?: number;
+  /** Local cross-section rotation angle (degrees) in the (right, up) plane */
+  profileAngleDeg?: number;
+}
+
+export interface MultiSweepPathItem {
+  id: string;
+  name: string;
+  profile: Profile2D;
+  points: Vec3[];
+  closed?: boolean;
+  orient?: 'tangent' | 'fixed';
+  alignPathToAnchor?: boolean;
+  offsetXMm?: number;
+  offsetYMm?: number;
+  angleDeg?: number;
+}
+
+export interface MultiSweepParams extends TessellationOptions {
   orient?: 'tangent' | 'fixed';
   alignPathToAnchor?: boolean;
 }
@@ -2014,7 +2039,13 @@ export function buildSweepPathPoints(
         pts.push(p);
       }
     }
-    return pts.length >= 2 ? pts : [v3(0, 0, 0), v3(0, 0, 100)];
+    if (pts.length < 2) return [v3(0, 0, 0), v3(0, 0, 100)];
+    if (spec.closed && pts.length >= 3) {
+      if (v3Len(v3Sub(pts[0], pts[pts.length - 1])) > 0.05) {
+        pts.push({ ...pts[0] });
+      }
+    }
+    return pts;
   }
 
   if (spec.kind === 'arc') {
@@ -2302,10 +2333,26 @@ export function sweepProfile(
     params.alignPathToAnchor && profile.anchorPointMm
       ? profile.anchorPointMm.y - yOffset
       : 0;
+  const profOffX = Number.isFinite(params.profileOffsetXMm)
+    ? (params.profileOffsetXMm as number)
+    : 0;
+  const profOffY = Number.isFinite(params.profileOffsetYMm)
+    ? (params.profileOffsetYMm as number)
+    : 0;
+  const profRad =
+    ((Number.isFinite(params.profileAngleDeg)
+      ? (params.profileAngleDeg as number)
+      : 0) *
+      Math.PI) /
+    180;
+  const cosP = Math.cos(profRad);
+  const sinP = Math.sin(profRad);
 
   const mapPoint = (frame: SweepFrame, px: number, py: number): Vec3 => {
-    const lx = px - anchorXShift;
-    const ly = py - anchorYShift;
+    const rawX = px - anchorXShift;
+    const rawY = py - anchorYShift;
+    const lx = rawX * cosP - rawY * sinP + profOffX;
+    const ly = rawX * sinP + rawY * cosP + profOffY;
     return {
       x: frame.origin.x + frame.right.x * lx + frame.up.x * ly,
       y: frame.origin.y + frame.right.y * lx + frame.up.y * ly,
@@ -2318,12 +2365,15 @@ export function sweepProfile(
     upVec: Vec3,
     nx: number,
     ny: number
-  ): Vec3 =>
-    v3Norm({
-      x: rightVec.x * nx + upVec.x * ny,
-      y: rightVec.y * nx + upVec.y * ny,
-      z: rightVec.z * nx + upVec.z * ny,
+  ): Vec3 => {
+    const rnx = nx * cosP - ny * sinP;
+    const rny = nx * sinP + ny * cosP;
+    return v3Norm({
+      x: rightVec.x * rnx + upVec.x * rny,
+      y: rightVec.y * rnx + upVec.y * rny,
+      z: rightVec.z * rnx + upVec.z * rny,
     });
+  };
 
   const frameIsCrease = frames.map((_, fIdx) => {
     if (fIdx === 0 || fIdx === frames.length - 1) return true;
@@ -2439,7 +2489,12 @@ export function sweepProfile(
     }
   }
 
-  if (isClosed) {
+  const isPathClosed =
+    Boolean(params.path.closed) &&
+    pathPts.length >= 4 &&
+    v3Len(v3Sub(pathPts[0], pathPts[pathPts.length - 1])) < 0.1;
+
+  if (isClosed && !isPathClosed) {
     const tri = triangulatePolygonStrict2D(sampled.closedLoop);
     if (tri.triangles.length >= 3) {
       const fStart = frames[0];
@@ -2502,6 +2557,101 @@ export function sweepProfile(
     maxChordErrorMm: sampled.maxChordErrorMm,
     hasApproxSplines: profile.hasApproxSplines,
     warnings,
+  });
+}
+
+/**
+ * Sweeps multiple independent 3D paths, each with its own profile and local
+ * cross-section transform (offsetX, offsetY, rotation angle), merging them
+ * into a single renderable TessellationResult while preserving per-path
+ * element ranges (`path::<pathId>::<elementId>`) for interactive selection.
+ */
+export function multiSweepProfiles(
+  items: MultiSweepPathItem[],
+  params: MultiSweepParams = {}
+): TessellationResult {
+  const lodCfg =
+    params.exportParams && params.exportParams.mode === 'export'
+      ? exportParamsToLodConfig(params.exportParams)
+      : getLodConfig(params.lodLevel ?? 'mid', {
+          mobileMode: params.mobileMode,
+          economyMode: params.economyMode,
+          targetSegmentPxOverride: params.targetSegmentPxOverride,
+        });
+  const parts: TessellationResult[] = [];
+  const warnings: string[] = [];
+  let anyApprox = false;
+  let anyDowngraded = false;
+
+  for (const item of items) {
+    if (!item.points || item.points.length < 2) continue;
+    if (!item.profile.validation.isValid) {
+      warnings.push(
+        `Путь «${item.name}»: профиль «${item.profile.name}» содержит ошибки и пропущен.`
+      );
+      continue;
+    }
+    const swept = sweepProfile(item.profile, {
+      ...params,
+      path: {
+        kind: 'custom',
+        points: item.points,
+        closed: item.closed,
+      },
+      orient: item.orient ?? params.orient ?? 'tangent',
+      alignPathToAnchor: item.alignPathToAnchor ?? params.alignPathToAnchor ?? false,
+      profileOffsetXMm: item.offsetXMm ?? 0,
+      profileOffsetYMm: item.offsetYMm ?? 0,
+      profileAngleDeg: item.angleDeg ?? 0,
+    });
+    if (swept.indices.length === 0) continue;
+
+    anyApprox = anyApprox || swept.meta.hasApproxSplines;
+    anyDowngraded = anyDowngraded || swept.meta.lodDowngraded;
+    const taggedRanges = swept.meta.elementRanges.map((r) => ({
+      ...r,
+      elementId: `path::${item.id}::${r.elementId}`,
+      elementName: `${item.name} · ${r.elementName}`,
+    }));
+    parts.push({
+      ...swept,
+      meta: {
+        ...swept.meta,
+        elementRanges: taggedRanges,
+      },
+    });
+  }
+
+  if (parts.length === 0) {
+    return {
+      positions: new Float32Array(0),
+      normals: new Float32Array(0),
+      indices: new Uint32Array(0),
+      edgePositions: new Float32Array(0),
+      meta: {
+        operator: 'sweep',
+        lodLevel: lodCfg.level,
+        effectiveTargetSegmentPx: lodCfg.targetSegmentPx,
+        lodDowngraded: false,
+        vertexCount: 0,
+        triangleCount: 0,
+        boundingBox: { min: v3(0, 0, 0), max: v3(0, 0, 0) },
+        maxChordErrorMm: 0,
+        hasApproxSplines: false,
+        warnings: warnings.length > 0 ? warnings : ['Нет активных путей для протяжки.'],
+        elementRanges: [],
+      },
+    };
+  }
+
+  return mergeTessellationResults(parts, {
+    operator: 'sweep',
+    lodLevel: lodCfg.level,
+    effectiveTargetSegmentPx: lodCfg.targetSegmentPx,
+    lodDowngraded: anyDowngraded,
+    hasApproxSplines: anyApprox,
+    warnings,
+    exportParams: params.exportParams,
   });
 }
 

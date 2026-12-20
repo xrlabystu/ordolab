@@ -258,6 +258,12 @@ export default function TermsGlossary() {
             Построение примитива
           </Link>
           <Link
+            href="/composition"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            Композиция
+          </Link>
+          <Link
             href="/terms"
             className="text-slate-900 dark:text-neutral-50 font-semibold whitespace-nowrap shrink-0"
           >

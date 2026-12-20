@@ -4524,6 +4524,12 @@ export default function CadDesigner() {
             Построение примитива
           </Link>
           <Link
+            href="/composition"
+            className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+          >
+            Композиция
+          </Link>
+          <Link
             href="/terms"
             className="hover:text-slate-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
           >

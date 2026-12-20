@@ -10,6 +10,7 @@ import {
 import {
   extrudeProfile,
   loftProfiles,
+  multiSweepProfiles,
   revolveProfile,
   sweepProfile,
 } from '../lib/three-d/tessellate';
@@ -175,5 +176,116 @@ describe('3D tessellation & adaptive chord error', () => {
         assert.ok(Number.isFinite(res.normals[i]));
       }
     }
+  });
+
+  it('applies per-path profile offset/rotation in sweepProfile and merges independent paths in multiSweepProfiles', () => {
+    const profA = compileElementsToProfile2D(
+      DEFAULT_PARTS_DATASET,
+      [{ id: 'e1', name: 'polochka', args: { length: ['part', '*', 3] } }],
+      { partMm: 10, moduleParts: 12, startXParts: 2, close: true, name: 'Полочка' }
+    );
+    const profB = compileElementsToProfile2D(
+      DEFAULT_PARTS_DATASET,
+      [{ id: 'e2', name: 'val', args: { height: ['part', '*', 2] } }],
+      { partMm: 10, moduleParts: 12, startXParts: 2, close: true, name: 'Вал' }
+    );
+
+    const baseSweep = sweepProfile(profA, {
+      lodLevel: 'mid',
+      path: {
+        kind: 'custom',
+        points: [
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: 0, z: 200 },
+        ],
+      },
+    });
+    const offsetSweep = sweepProfile(profA, {
+      lodLevel: 'mid',
+      path: {
+        kind: 'custom',
+        points: [
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: 0, z: 200 },
+        ],
+      },
+      profileOffsetXMm: 50,
+      profileOffsetYMm: 30,
+      profileAngleDeg: 0,
+    });
+    const rotatedSweep = sweepProfile(profA, {
+      lodLevel: 'mid',
+      path: {
+        kind: 'custom',
+        points: [
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: 0, z: 200 },
+        ],
+      },
+      profileAngleDeg: 90,
+    });
+
+    assert.ok(
+      Math.abs(
+        offsetSweep.meta.boundingBox.min.y -
+          (baseSweep.meta.boundingBox.min.y + 30)
+      ) < 0.5
+    );
+    assert.ok(
+      Math.abs(
+        Math.abs(offsetSweep.meta.boundingBox.min.x) -
+          Math.abs(baseSweep.meta.boundingBox.min.x)
+      ) > 10 ||
+        Math.abs(
+          offsetSweep.meta.boundingBox.max.x -
+            baseSweep.meta.boundingBox.max.x
+        ) > 10
+    );
+    const baseHeight =
+      baseSweep.meta.boundingBox.max.y - baseSweep.meta.boundingBox.min.y;
+    const rotWidth =
+      rotatedSweep.meta.boundingBox.max.x - rotatedSweep.meta.boundingBox.min.x;
+    assert.ok(Math.abs(rotWidth - baseHeight) < 1.0);
+
+    const multi = multiSweepProfiles(
+      [
+        {
+          id: 'p1',
+          name: 'Путь 1',
+          profile: profA,
+          points: [
+            { x: 0, y: 0, z: 0 },
+            { x: 0, y: 0, z: 200 },
+          ],
+          closed: false,
+          offsetXMm: 0,
+          offsetYMm: 0,
+          angleDeg: 0,
+        },
+        {
+          id: 'p2',
+          name: 'Путь 2',
+          profile: profB,
+          points: [
+            { x: 300, y: 0, z: 0 },
+            { x: 300, y: 0, z: 200 },
+          ],
+          closed: false,
+          offsetXMm: 0,
+          offsetYMm: 40,
+          angleDeg: 0,
+        },
+      ],
+      { lodLevel: 'mid' }
+    );
+
+    assert.ok(multi.meta.triangleCount > baseSweep.meta.triangleCount);
+    assert.ok(
+      multi.meta.elementRanges.some((r) => r.elementId.startsWith('path::p1::'))
+    );
+    assert.ok(
+      multi.meta.elementRanges.some((r) => r.elementId.startsWith('path::p2::'))
+    );
+    assert.ok(multi.meta.boundingBox.max.x >= 280);
   });
 });

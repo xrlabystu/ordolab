@@ -1,5 +1,5 @@
-import ThreeDViewer from './ThreeDViewer';
+import ThreeDClientLoader from './ThreeDClientLoader';
 
 export default function ThreeDPage() {
-  return <ThreeDViewer />;
+  return <ThreeDClientLoader />;
 }

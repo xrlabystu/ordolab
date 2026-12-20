@@ -4,12 +4,15 @@ import {
   extrudeProfile,
   hybridRevolveSweepProfile,
   loftProfiles,
+  multiSweepProfiles,
   revolveProfile,
   squareProfile,
   sweepProfile,
   type ExtrudeParams,
   type HybridParams,
   type LoftParams,
+  type MultiSweepParams,
+  type MultiSweepPathItem,
   type OpeningParams,
   type PedimentParams,
   type RevolveParams,
@@ -68,6 +71,12 @@ export type WorkerTessellateRequest =
       operator: 'opening';
       profile: Profile2D;
       params: OpeningParams;
+    }
+  | {
+      requestId: number;
+      operator: 'multi_sweep';
+      items: MultiSweepPathItem[];
+      params: MultiSweepParams;
     };
 
 export interface WorkerTessellateSuccess {
@@ -114,5 +123,7 @@ export function executeTessellationRequest(
       return buildPedimentMesh(req.profile, req.params);
     case 'opening':
       return buildOpeningMesh(req.profile, req.params);
+    case 'multi_sweep':
+      return multiSweepProfiles(req.items, req.params);
   }
 }

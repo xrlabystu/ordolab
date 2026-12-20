@@ -26,6 +26,15 @@ const nextConfig: NextConfig = {
   ...(isGithubPages ? { trailingSlash: true } : {}),
   ...(basePath ? { basePath, assetPrefix: basePath } : {}),
   transpilePackages: ['motion'],
+  serverExternalPackages: ['three', 'three-gpu-pathtracer', 'three-mesh-bvh'],
+  onDemandEntries: {
+    maxInactiveAge: 20 * 1000,
+    pagesBufferLength: 2,
+  },
+  experimental: {
+    webpackMemoryOptimizations: true,
+    optimizePackageImports: ['lucide-react'],
+  },
   webpack: (config, {dev}) => {
     // Allow guarded optional forward-compat properties on namespace imports (e.g. THREE.GPUTimer in three-gpu-pathtracer)
     config.module = config.module || {};
@@ -43,6 +52,8 @@ const nextConfig: NextConfig = {
       config.watchOptions = {
         ignored: /.*/,
       };
+      // Avoid retaining large webpack filesystem/memory cache packs in the 4GB container tmpfs
+      config.cache = false;
     }
     return config;
   },

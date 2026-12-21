@@ -11,6 +11,10 @@ import {
   type LodLevel,
 } from './lod';
 import {
+  evaluateCompositionCurveSpecPoints,
+  type CompositionPathCurveSpec,
+} from '@/lib/composition';
+import {
   trimProfileSegmentsAgainstMitreLine,
   validateProfile,
   type Profile2D,
@@ -114,6 +118,7 @@ export interface SweepPathSpec {
   radius_mm?: number;
   angleDeg?: number;
   points?: Vec3[];
+  curveSpec?: CompositionPathCurveSpec;
   horizontal?: boolean;
   centered?: boolean;
   closed?: boolean;
@@ -136,6 +141,7 @@ export interface MultiSweepPathItem {
   name: string;
   profile: Profile2D;
   points: Vec3[];
+  curveSpec?: CompositionPathCurveSpec;
   closed?: boolean;
   orient?: 'tangent' | 'fixed';
   alignPathToAnchor?: boolean;
@@ -2030,6 +2036,36 @@ export function buildSweepPathPoints(
   exportParams?: ExportTessellationParams
 ): Vec3[] {
   const forceHorizontal = Boolean(spec.horizontal);
+  if (spec.curveSpec) {
+    const chordErrMm = exportParams
+      ? Math.max(0.02, exportParams.chordErrorMm ?? 0.08)
+      : lod.level === 'near'
+        ? 0.05
+        : lod.level === 'mid'
+          ? 0.1
+          : 0.25;
+    const minSegs = exportParams
+      ? 64
+      : Math.max(32, lod.sweepPathSegmentsPerArc * 3);
+    const sampled = evaluateCompositionCurveSpecPoints(spec.curveSpec, {
+      maxChordErrorMm: chordErrMm,
+      minSegments: minSegs,
+      maxSegments: exportParams ? 512 : 256,
+    });
+    const pts: Vec3[] = [];
+    for (const raw of sampled) {
+      const p: Vec3 = forceHorizontal ? { x: raw.x, y: 0, z: raw.z } : { ...raw };
+      const prev = pts[pts.length - 1];
+      if (!prev || v3Len(v3Sub(p, prev)) > 1e-4) {
+        pts.push(p);
+      }
+    }
+    if (spec.closed && pts.length >= 3 && v3Len(v3Sub(pts[0], pts[pts.length - 1])) > 0.05) {
+      pts.push({ ...pts[0] });
+    }
+    if (pts.length >= 2) return pts;
+  }
+
   if (spec.kind === 'custom' && spec.points && spec.points.length >= 2) {
     const pts: Vec3[] = [];
     for (const raw of spec.points) {
@@ -2377,7 +2413,7 @@ export function sweepProfile(
 
   const frameIsCrease = frames.map((_, fIdx) => {
     if (fIdx === 0 || fIdx === frames.length - 1) return true;
-    if (params.path.kind === 'arc') return false;
+    if (params.path.kind === 'arc' || Boolean(params.path.curveSpec)) return false;
     const tPrev = v3Norm(v3Sub(pathPts[fIdx], pathPts[fIdx - 1]));
     const tNext = v3Norm(v3Sub(pathPts[fIdx + 1], pathPts[fIdx]));
     return v3Dot(tPrev, tNext) < 0.978;
@@ -2596,6 +2632,7 @@ export function multiSweepProfiles(
       path: {
         kind: 'custom',
         points: item.points,
+        curveSpec: item.curveSpec,
         closed: item.closed,
       },
       orient: item.orient ?? params.orient ?? 'tangent',

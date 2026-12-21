@@ -15,6 +15,7 @@ import {
   EyeOff,
   FilePlus2,
   FlipHorizontal2,
+  FolderOpen,
   FolderPlus,
   Hand,
   Layers,
@@ -60,9 +61,12 @@ import {
 import {
   COMPOSITION_COLORS,
   COMPOSITION_PLANE_CONFIG,
+  DEFAULT_COMPOSITION_TEMPLATES,
   DEFAULT_PRIMITIVE_COLORS,
   PRIMITIVE_KIND_LABELS,
   bindPrimitivesToSymmetryPlanes,
+  buildCircleArcSvgPath,
+  buildCurveSvgPath,
   clampVec3,
   computeDimensionMeasurement,
   dist3D,
@@ -93,8 +97,118 @@ import {
 
 type ViewMode = CompositionPlane | '3D';
 type ToolMode = 'select' | 'pan' | CompositionPrimitiveKind;
+type LeftTab = 'tools' | 'library';
 type RightTab = 'contents' | 'library';
+type SaveDestination = 'session' | 'folder' | 'both';
 type SweepTarget = 'sweep' | 'hybrid' | 'opening';
+
+const DEFAULT_TEMPLATE_ID_SET = new Set(
+  DEFAULT_COMPOSITION_TEMPLATES.map((t) => t.id)
+);
+
+interface WritableStreamLike {
+  write: (data: string) => Promise<void>;
+  close: () => Promise<void>;
+}
+
+interface FileHandleLike {
+  createWritable: () => Promise<WritableStreamLike>;
+}
+
+interface DirectoryHandleLike {
+  name: string;
+  getFileHandle: (
+    name: string,
+    options?: { create?: boolean }
+  ) => Promise<FileHandleLike>;
+}
+
+interface PickerWindow extends Window {
+  showDirectoryPicker?: (options?: {
+    mode?: 'read' | 'readwrite';
+  }) => Promise<DirectoryHandleLike>;
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string;
+    types?: Array<{
+      description?: string;
+      accept: Record<string, string[]>;
+    }>;
+  }) => Promise<FileHandleLike>;
+}
+
+function sanitizeJsonFileName(rawName: string): string {
+  const cleaned = rawName
+    .trim()
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .slice(0, 100);
+  const base = cleaned || 'composition';
+  return base.toLowerCase().endsWith('.json') ? base : `${base}.json`;
+}
+
+function triggerJsonBlobDownload(jsonText: string, fileName: string): void {
+  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+async function saveJsonToPcFolder(
+  jsonText: string,
+  rawName: string
+): Promise<
+  | { status: 'saved_folder'; folderName: string; fileName: string }
+  | { status: 'saved_picker'; fileName: string }
+  | { status: 'downloaded'; fileName: string }
+  | { status: 'cancelled' }
+> {
+  const fileName = sanitizeJsonFileName(rawName);
+  const win = (typeof window !== 'undefined' ? window : null) as PickerWindow | null;
+
+  if (win && typeof win.showDirectoryPicker === 'function') {
+    try {
+      const dirHandle = await win.showDirectoryPicker({ mode: 'readwrite' });
+      const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(jsonText);
+      await writable.close();
+      return { status: 'saved_folder', folderName: dirHandle.name, fileName };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return { status: 'cancelled' };
+      }
+      // Fall through to save picker / blob download when blocked (e.g. iframe)
+    }
+  }
+
+  if (win && typeof win.showSaveFilePicker === 'function') {
+    try {
+      const fileHandle = await win.showSaveFilePicker({
+        suggestedName: fileName,
+        types: [
+          {
+            description: 'OrdoLab JSON',
+            accept: { 'application/json': ['.json'] },
+          },
+        ],
+      });
+      const writable = await fileHandle.createWritable();
+      await writable.write(jsonText);
+      await writable.close();
+      return { status: 'saved_picker', fileName };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return { status: 'cancelled' };
+      }
+    }
+  }
+
+  triggerJsonBlobDownload(jsonText, fileName);
+  return { status: 'downloaded', fileName };
+}
 
 const PROJECTION_MODES: ReadonlyArray<{ id: ViewMode; label: string }> = [
   { id: 'XY', label: 'XY (спереди)' },
@@ -503,7 +617,8 @@ export default function CompositionStudio() {
     snappedToVertex: boolean;
   } | null>(null);
 
-  // Right sidebar tabs & modals
+  // Sidebar tabs & modals
+  const [leftTab, setLeftTab] = useState<LeftTab>('tools');
   const [rightTab, setRightTab] = useState<RightTab>('contents');
   const [librarySearch, setLibrarySearch] = useState<string>('');
   const [mergeOffset, setMergeOffset] = useState<Vec3>({ x: 0, y: 0, z: 0 });
@@ -513,6 +628,7 @@ export default function CompositionStudio() {
 
   // Modals
   const [showSaveAsModal, setShowSaveAsModal] = useState(false);
+  const [saveDestination, setSaveDestination] = useState<SaveDestination>('session');
   const [saveAsName, setSaveAsName] = useState('');
   const [saveAsTag, setSaveAsTag] = useState('');
   const [saveAsColor, setSaveAsColor] = useState('#0ea5e9');
@@ -1628,8 +1744,28 @@ export default function CompositionStudio() {
     ]
   );
 
+  const handleSaveToPcFolder = useCallback(
+    async (comp: SavedComposition, jsonOverride?: string) => {
+      const jsonText = jsonOverride ?? serializeCompositionJson(comp);
+      const result = await saveJsonToPcFolder(jsonText, comp.name);
+      if (result.status === 'saved_folder') {
+        showNotice(
+          `Сохранено в папку «${result.folderName}»: ${result.fileName}`
+        );
+      } else if (result.status === 'saved_picker') {
+        showNotice(`Сохранено на ПК: ${result.fileName}`);
+      } else if (result.status === 'downloaded') {
+        showNotice(
+          `Скачано: ${result.fileName} (браузер не разрешил прямой доступ к папке).`
+        );
+      }
+      return result;
+    },
+    [showNotice]
+  );
+
   const handleConfirmSaveAs = useCallback(
-    (e: React.FormEvent) => {
+    async (e: React.FormEvent) => {
       e.preventDefault();
       const now = new Date().toISOString();
       const created: SavedComposition = {
@@ -1638,15 +1774,31 @@ export default function CompositionStudio() {
         createdAt: now,
         updatedAt: now,
       };
-      setSavedCompositions((prev) => [created, ...prev]);
-      setActiveComposition(created);
+      if (saveDestination === 'session' || saveDestination === 'both') {
+        setSavedCompositions((prev) => [created, ...prev]);
+        setActiveComposition(created);
+      }
+      if (saveDestination === 'folder' || saveDestination === 'both') {
+        const res = await handleSaveToPcFolder(created);
+        if (res.status === 'cancelled' && saveDestination === 'folder') {
+          return;
+        }
+      }
       setShowSaveAsModal(false);
-      showNotice(`Сохранена новая композиция «${created.name}».`);
+      if (saveDestination === 'session') {
+        showNotice(`Сохранена в библиотеку сессии: «${created.name}».`);
+      } else if (saveDestination === 'both') {
+        showNotice(
+          `Сохранена «${created.name}» в библиотеку сессии и на ПК.`
+        );
+      }
     },
     [
       activeComposition,
       buildCompWithMetaDraft,
+      handleSaveToPcFolder,
       saveAsName,
+      saveDestination,
       setActiveComposition,
       setSavedCompositions,
       showNotice,
@@ -1697,13 +1849,12 @@ export default function CompositionStudio() {
       if (target === 'sweep') {
         const pathResult = extractCompositionPaths(activeComposition.primitives, {
           normalizeToAnchor,
-          curveSamples: 20,
         });
         const flatResult = extractCompositionTrajectoryPoints(
           activeComposition.primitives,
           {
             normalizeToAnchor,
-            curveSamples: 20,
+            curveSamples: 64,
           }
         );
         if (pathResult.paths.length === 0) {
@@ -1727,8 +1878,11 @@ export default function CompositionStudio() {
               kind: p.kind,
               color: p.color,
               points: p.points,
+              curveSpec: p.curveSpec,
               closed: p.closed,
               profileKey: null,
+              profileAttached: true,
+              sweepEnabled: true,
               offsetXMm: 0,
               offsetYMm: 0,
               angleDeg: 0,
@@ -1987,6 +2141,24 @@ export default function CompositionStudio() {
     viewMode,
     worldToScreen2D,
   ]);
+
+  const filteredPresetLibrary = useMemo(() => {
+    const q = librarySearch.trim().toLowerCase();
+    const list = DEFAULT_COMPOSITION_TEMPLATES.map(
+      (tpl) => savedCompositions.find((c) => c.id === tpl.id) ?? tpl
+    );
+    if (!q) return list;
+    return list.filter((c) => c.name.toLowerCase().includes(q));
+  }, [librarySearch, savedCompositions]);
+
+  const filteredUserLibrary = useMemo(() => {
+    const q = librarySearch.trim().toLowerCase();
+    const list = savedCompositions.filter(
+      (c) => !DEFAULT_TEMPLATE_ID_SET.has(c.id)
+    );
+    if (!q) return list;
+    return list.filter((c) => c.name.toLowerCase().includes(q));
+  }, [librarySearch, savedCompositions]);
 
   const filteredLibrary = useMemo(() => {
     const q = librarySearch.trim().toLowerCase();
@@ -2285,12 +2457,23 @@ export default function CompositionStudio() {
             onClick={() => {
               populateMetaDraftFromComp(activeComposition);
               setSaveAsName(`${activeComposition.name} (копия)`);
+              setSaveDestination('session');
               setShowSaveAsModal(true);
             }}
             className="px-2.5 py-1.5 text-xs font-medium rounded border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <FolderPlus className="w-3.5 h-3.5" />
             <span>Сохранить как...</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void handleSaveToPcFolder(activeComposition);
+            }}
+            className="px-2.5 py-1.5 text-xs font-medium rounded border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            <span>В папку на ПК</span>
           </button>
           <button
             type="button"
@@ -2365,8 +2548,37 @@ export default function CompositionStudio() {
 
       {/* Main 3-Column Studio Workspace */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0">
-        {/* Left Sidebar: Primitives & Drafting Controls */}
-        <aside className="w-full lg:w-[290px] shrink-0 bg-white dark:bg-neutral-900 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-neutral-800 overflow-y-auto p-3 space-y-4">
+        {/* Left Sidebar: Drafting Tools & Composition Library */}
+        <aside className="w-full lg:w-[300px] shrink-0 bg-white dark:bg-neutral-900 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-neutral-800 flex flex-col min-h-0">
+          <div className="shrink-0 grid grid-cols-2 border-b border-slate-200 dark:border-neutral-800 text-xs font-medium">
+            <button
+              type="button"
+              aria-pressed={leftTab === 'tools'}
+              onClick={() => setLeftTab('tools')}
+              className={`py-2.5 px-2 text-center border-b-2 transition-colors cursor-pointer truncate ${
+                leftTab === 'tools'
+                  ? 'border-amber-600 text-slate-900 dark:text-neutral-50 font-semibold'
+                  : 'border-transparent text-slate-500 dark:text-neutral-400 hover:text-slate-800 dark:hover:text-neutral-200'
+              }`}
+            >
+              Инструменты
+            </button>
+            <button
+              type="button"
+              aria-pressed={leftTab === 'library'}
+              onClick={() => setLeftTab('library')}
+              className={`py-2.5 px-2 text-center border-b-2 transition-colors cursor-pointer truncate ${
+                leftTab === 'library'
+                  ? 'border-amber-600 text-slate-900 dark:text-neutral-50 font-semibold'
+                  : 'border-transparent text-slate-500 dark:text-neutral-400 hover:text-slate-800 dark:hover:text-neutral-200'
+              }`}
+            >
+              Библиотека композиций
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto p-3 space-y-4">
+          {leftTab === 'tools' ? (
+          <>
           <section className="space-y-2">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-neutral-400">
               Примитивы и инструменты
@@ -2757,6 +2969,194 @@ export default function CompositionStudio() {
               />
             </label>
           </section>
+          </>
+          ) : (
+          <section aria-label="Библиотека композиций" className="space-y-3 text-xs">
+            <input
+              type="text"
+              aria-label="Поиск в библиотеке композиций"
+              placeholder="Поиск по имени..."
+              value={librarySearch}
+              onChange={(e) => setLibrarySearch(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-950"
+            />
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={handleSaveCurrent}
+                className="px-2 py-1.5 rounded bg-amber-600 text-white hover:bg-amber-700 text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Save className="w-3 h-3 shrink-0" />
+                <span>В сессию</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleSaveToPcFolder(activeComposition);
+                }}
+                className="px-2 py-1.5 rounded border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <FolderOpen className="w-3 h-3 shrink-0" />
+                <span>В папку ПК</span>
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-neutral-400">
+                Предустановленные · {filteredPresetLibrary.length}
+              </div>
+              {filteredPresetLibrary.length === 0 ? (
+                <div className="text-[11px] text-slate-400 dark:text-neutral-500 py-1">
+                  Нет совпадений среди предустановленных.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredPresetLibrary.map((comp) => (
+                    <div
+                      key={`preset-${comp.id}`}
+                      className="p-2.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 space-y-1.5"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: comp.color }}
+                        />
+                        <span className="font-semibold truncate">{comp.name}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-neutral-400">
+                        {comp.section ? `${comp.section} · ` : ''}
+                        Примитивов: {comp.primitives.length}
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            commitComposition(cloneComposition(comp));
+                            setSelectedPrimitiveId(comp.primitives[0]?.id ?? null);
+                            showNotice(`Открыта композиция «${comp.name}».`);
+                          }}
+                          className="px-2 py-1 rounded bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 text-[11px] font-medium cursor-pointer"
+                        >
+                          Открыть
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMergeCompositionIntoActive(comp)}
+                          className="px-2 py-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 text-[11px] font-medium cursor-pointer"
+                        >
+                          Объединить
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleSaveToPcFolder(comp);
+                          }}
+                          title="Сохранить в папку на ПК"
+                          aria-label={`Сохранить на ПК ${comp.name}`}
+                          className="p-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer ml-auto"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 border-t border-slate-200 dark:border-neutral-800 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-neutral-400">
+                  Сохранённые и импорт · {filteredUserLibrary.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportError(null);
+                    setShowImportModal(true);
+                  }}
+                  className="text-[11px] text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                >
+                  + Импорт
+                </button>
+              </div>
+              {filteredUserLibrary.length === 0 ? (
+                <div className="text-[11px] text-slate-400 dark:text-neutral-500 py-1">
+                  {librarySearch.trim()
+                    ? 'Нет совпадений среди сохранённых.'
+                    : 'Пока нет сохранённых или импортированных композиций.'}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredUserLibrary.map((comp) => (
+                    <div
+                      key={`user-${comp.id}`}
+                      className="p-2.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 space-y-1.5"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: comp.color }}
+                        />
+                        <span className="font-semibold truncate">{comp.name}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-neutral-400">
+                        {comp.section ? `${comp.section} · ` : ''}
+                        {comp.tag ? `${comp.tag} · ` : ''}
+                        Примитивов: {comp.primitives.length}
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            commitComposition(cloneComposition(comp));
+                            setSelectedPrimitiveId(comp.primitives[0]?.id ?? null);
+                            showNotice(`Открыта композиция «${comp.name}».`);
+                          }}
+                          className="px-2 py-1 rounded bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 text-[11px] font-medium cursor-pointer"
+                        >
+                          Открыть
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMergeCompositionIntoActive(comp)}
+                          className="px-2 py-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 text-[11px] font-medium cursor-pointer"
+                        >
+                          Объединить
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleSaveToPcFolder(comp);
+                          }}
+                          title="Сохранить в папку на ПК"
+                          aria-label={`Сохранить на ПК ${comp.name}`}
+                          className="p-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSavedCompositions((prev) =>
+                              prev.filter((c) => c.id !== comp.id)
+                            )
+                          }
+                          aria-label={`Удалить из библиотеки ${comp.name}`}
+                          className="p-1 rounded border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer ml-auto"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+          )}
+          </div>
         </aside>
 
         {/* Center Viewport: Projection Switcher + Drafting Canvas / 3D View */}
@@ -3145,13 +3545,7 @@ export default function CompositionStudio() {
                       }
 
                       if (prim.kind === 'curve' && prim.p1 && prim.p2) {
-                        const samples = sampleCompositionCurvePoints(prim, 28);
-                        const dAttr = samples
-                          .map((pt, idx) => {
-                            const s = toScreen(pt);
-                            return `${idx === 0 ? 'M' : 'L'} ${s.sx.toFixed(1)} ${s.sy.toFixed(1)}`;
-                          })
-                          .join(' ');
+                        const dAttr = buildCurveSvgPath(prim, toScreen) ?? '';
                         const s1 = toScreen(prim.p1);
                         const sc1 = prim.c1 ? toScreen(prim.c1) : null;
                         const sc2 = prim.c2 ? toScreen(prim.c2) : null;
@@ -3219,13 +3613,7 @@ export default function CompositionStudio() {
                       }
 
                       if (prim.kind === 'circle' && prim.position) {
-                        const samples = sampleCompositionCirclePoints(prim, 36);
-                        const dAttr = samples
-                          .map((pt, idx) => {
-                            const s = toScreen(pt);
-                            return `${idx === 0 ? 'M' : 'L'} ${s.sx.toFixed(1)} ${s.sy.toFixed(1)}`;
-                          })
-                          .join(' ');
+                        const dAttr = buildCircleArcSvgPath(prim, toScreen) ?? '';
                         const sc = toScreen(prim.position);
                         return (
                           <g key={prim.id}>
@@ -3474,6 +3862,40 @@ export default function CompositionStudio() {
                             cursorWorld2D.u,
                             cursorWorld2D.v
                           );
+                          if (toolMode === 'circle' && draftPoints.length === 1) {
+                            const pr = projectVec3ToPlane(draftPoints[0], activePlane);
+                            const sc = worldToScreen2D(pr.u, pr.v);
+                            const rPx = Math.hypot(
+                              cursorScreen.sx - sc.sx,
+                              cursorScreen.sy - sc.sy
+                            );
+                            return (
+                              <circle
+                                cx={sc.sx}
+                                cy={sc.sy}
+                                r={Math.max(1, rPx)}
+                                fill="none"
+                                stroke="#f59e0b"
+                                strokeDasharray="5 4"
+                                strokeWidth={1.8}
+                              />
+                            );
+                          }
+                          if (toolMode === 'curve' && draftPoints.length === 2) {
+                            const p0r = projectVec3ToPlane(draftPoints[0], activePlane);
+                            const p1r = projectVec3ToPlane(draftPoints[1], activePlane);
+                            const s0 = worldToScreen2D(p0r.u, p0r.v);
+                            const s1 = worldToScreen2D(p1r.u, p1r.v);
+                            return (
+                              <path
+                                d={`M ${s0.sx.toFixed(2)} ${s0.sy.toFixed(2)} Q ${s1.sx.toFixed(2)} ${s1.sy.toFixed(2)} ${cursorScreen.sx.toFixed(2)} ${cursorScreen.sy.toFixed(2)}`}
+                                fill="none"
+                                stroke="#f59e0b"
+                                strokeDasharray="5 4"
+                                strokeWidth={1.8}
+                              />
+                            );
+                          }
                           const pts = [
                             ...draftPoints.map((pt) => {
                               const pr = projectVec3ToPlane(pt, activePlane);
@@ -3689,13 +4111,7 @@ export default function CompositionStudio() {
                       }
 
                       if (prim.kind === 'curve' && prim.p1 && prim.p2) {
-                        const pts = sampleCompositionCurvePoints(prim, 24).map(p3);
-                        const d = pts
-                          .map(
-                            (s, i) =>
-                              `${i === 0 ? 'M' : 'L'} ${s.sx.toFixed(1)} ${s.sy.toFixed(1)}`
-                          )
-                          .join(' ');
+                        const d = buildCurveSvgPath(prim, p3) ?? '';
                         return (
                           <g key={prim.id}>
                             {highlightHalo && (
@@ -3749,13 +4165,7 @@ export default function CompositionStudio() {
                       }
 
                       if (prim.kind === 'circle' && prim.position) {
-                        const pts = sampleCompositionCirclePoints(prim, 32).map(p3);
-                        const d = pts
-                          .map(
-                            (s, i) =>
-                              `${i === 0 ? 'M' : 'L'} ${s.sx.toFixed(1)} ${s.sy.toFixed(1)}`
-                          )
-                          .join(' ');
+                        const d = buildCircleArcSvgPath(prim, p3) ?? '';
                         return (
                           <g key={prim.id}>
                             {highlightHalo && (
@@ -4994,20 +5404,54 @@ export default function CompositionStudio() {
                 </div>
               </div>
             </div>
-            <div className="flex justify-end gap-2 px-4 py-3 border-t border-slate-200 dark:border-neutral-800">
-              <button
-                type="button"
-                onClick={() => setShowSaveAsModal(false)}
-                className="px-3 py-1.5 rounded border border-slate-200 dark:border-neutral-700 text-xs cursor-pointer"
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-slate-200 dark:border-neutral-800">
+              <div
+                role="radiogroup"
+                aria-label="Место сохранения композиции"
+                className="flex flex-wrap items-center gap-2 text-[11px]"
               >
-                Отмена
-              </button>
-              <button
-                type="submit"
-                className="px-3 py-1.5 rounded bg-amber-600 text-white text-xs font-semibold cursor-pointer"
-              >
-                Сохранить
-              </button>
+                {(
+                  [
+                    ['session', 'В библиотеку сессии'],
+                    ['folder', 'В папку на ПК (.json)'],
+                    ['both', 'И в библиотеку, и на ПК'],
+                  ] as const
+                ).map(([dest, lbl]) => (
+                  <label
+                    key={dest}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border cursor-pointer ${
+                      saveDestination === dest
+                        ? 'border-amber-600 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 font-medium'
+                        : 'border-slate-200 dark:border-neutral-700 text-slate-600 dark:text-neutral-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="saveDestination"
+                      value={dest}
+                      checked={saveDestination === dest}
+                      onChange={() => setSaveDestination(dest)}
+                      className="accent-amber-600"
+                    />
+                    <span>{lbl}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setShowSaveAsModal(false)}
+                  className="px-3 py-1.5 rounded border border-slate-200 dark:border-neutral-700 text-xs cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 rounded bg-amber-600 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Сохранить
+                </button>
+              </div>
             </div>
           </form>
         </div>
@@ -5305,18 +5749,36 @@ export default function CompositionStudio() {
                   const baseComp = exportTargetComp ?? activeComposition;
                   const finalComp =
                     exportScope === 'all' ? null : buildCompWithMetaDraft(baseComp);
-                  const blob = new Blob([exportJsonText], {
-                    type: 'application/json;charset=utf-8',
-                  });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download =
+                  const fileName =
                     exportScope === 'all'
                       ? 'ordolab-compositions.json'
                       : `${finalComp?.name || 'composition'}.json`;
-                  a.click();
-                  URL.revokeObjectURL(url);
+                  void handleSaveToPcFolder(
+                    finalComp ?? { ...baseComp, name: 'ordolab-compositions' },
+                    exportJsonText
+                  ).then((res) => {
+                    if (res.status !== 'cancelled' && exportScope === 'all') {
+                      showNotice(`Сохранено: ${fileName}`);
+                    }
+                  });
+                }}
+                className="px-3 py-1.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span>В папку на ПК</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const baseComp = exportTargetComp ?? activeComposition;
+                  const finalComp =
+                    exportScope === 'all' ? null : buildCompWithMetaDraft(baseComp);
+                  triggerJsonBlobDownload(
+                    exportJsonText,
+                    exportScope === 'all'
+                      ? 'ordolab-compositions.json'
+                      : `${finalComp?.name || 'composition'}.json`
+                  );
                 }}
                 className="px-3 py-1.5 rounded bg-amber-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >

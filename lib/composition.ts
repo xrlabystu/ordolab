@@ -262,7 +262,7 @@ export function sampleCompositionCurvePoints(
     y: (p0.y + p3.y) * 0.5,
     z: (p0.z + p3.z) * 0.5,
   };
-  const steps = Math.max(4, Math.min(96, Math.round(segments)));
+  const steps = Math.max(4, Math.min(1024, Math.round(segments)));
   const out: Vec3[] = [];
   if (prim.c2) {
     const c2 = prim.c2;
@@ -313,7 +313,7 @@ export function sampleCompositionCirclePoints(
   const spanDeg = endDeg - startDeg;
   const steps = Math.max(
     6,
-    Math.min(120, Math.round((Math.abs(spanDeg) / 360) * segments))
+    Math.min(1024, Math.round((Math.abs(spanDeg) / 360) * segments))
   );
   const cProj = projectVec3ToPlane(center, prim.plane);
   const pts: Vec3[] = [];
@@ -330,6 +330,356 @@ export function sampleCompositionCirclePoints(
     );
   }
   return pts;
+}
+
+/**
+ * Exact analytical curve definition carried from a Composition primitive into
+ * 3D guides and sweep tessellation so curves never degenerate into coarse chords.
+ */
+export type CompositionPathCurveSpec =
+  | {
+      type: 'quadratic';
+      p0: Vec3;
+      c1: Vec3;
+      p1: Vec3;
+    }
+  | {
+      type: 'cubic';
+      p0: Vec3;
+      c1: Vec3;
+      c2: Vec3;
+      p1: Vec3;
+    }
+  | {
+      type: 'circle_arc';
+      center: Vec3;
+      plane: CompositionPlane;
+      radiusMm: number;
+      startAngleDeg: number;
+      endAngleDeg: number;
+    };
+
+function pointToSegmentDist3D(p: Vec3, a: Vec3, b: Vec3): number {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const abz = b.z - a.z;
+  const abLenSq = abx * abx + aby * aby + abz * abz;
+  if (abLenSq < 1e-10) return dist3D(p, a);
+  const t = Math.max(
+    0,
+    Math.min(
+      1,
+      ((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / abLenSq
+    )
+  );
+  const cx = a.x + abx * t;
+  const cy = a.y + aby * t;
+  const cz = a.z + abz * t;
+  return Math.hypot(p.x - cx, p.y - cy, p.z - cz);
+}
+
+function midVec3(a: Vec3, b: Vec3): Vec3 {
+  return {
+    x: (a.x + b.x) * 0.5,
+    y: (a.y + b.y) * 0.5,
+    z: (a.z + b.z) * 0.5,
+  };
+}
+
+function shiftVec3(p: Vec3, origin: Vec3 | null): Vec3 {
+  if (!origin) return { x: p.x, y: p.y, z: p.z };
+  return clampVec3({
+    x: p.x - origin.x,
+    y: p.y - origin.y,
+    z: p.z - origin.z,
+  });
+}
+
+function buildCurveSpecFromPrimitive(
+  prim: CompositionPrimitive,
+  origin: Vec3 | null
+): CompositionPathCurveSpec | undefined {
+  if (prim.kind === 'curve' && prim.p1 && prim.p2) {
+    const p0 = shiftVec3(prim.p1, origin);
+    const p1 = shiftVec3(prim.p2, origin);
+    const c1 = shiftVec3(prim.c1 ?? midVec3(prim.p1, prim.p2), origin);
+    if (prim.c2) {
+      return {
+        type: 'cubic',
+        p0,
+        c1,
+        c2: shiftVec3(prim.c2, origin),
+        p1,
+      };
+    }
+    return {
+      type: 'quadratic',
+      p0,
+      c1,
+      p1,
+    };
+  }
+  if (prim.kind === 'circle' && prim.position) {
+    return {
+      type: 'circle_arc',
+      center: shiftVec3(prim.position, origin),
+      plane: prim.plane,
+      radiusMm: Math.max(0.5, prim.radiusMm ?? 50),
+      startAngleDeg: prim.startAngleDeg ?? 0,
+      endAngleDeg: prim.endAngleDeg ?? 360,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Evaluates an exact analytical curve spec into smoothly distributed 3D points
+ * using chord-error tolerance (adaptive de Casteljau for Bezier curves, exact
+ * sagitta angle bound for circular arcs).
+ */
+export function evaluateCompositionCurveSpecPoints(
+  spec: CompositionPathCurveSpec,
+  options: {
+    maxChordErrorMm?: number;
+    minSegments?: number;
+    maxSegments?: number;
+    excludeClosingDuplicate?: boolean;
+  } = {}
+): Vec3[] {
+  const maxErr = Math.max(0.01, options.maxChordErrorMm ?? 0.12);
+  const minSegs = Math.max(4, Math.round(options.minSegments ?? 32));
+  const maxSegs = Math.max(minSegs, Math.min(1024, Math.round(options.maxSegments ?? 512)));
+
+  if (spec.type === 'circle_arc') {
+    const radius = Math.max(0.5, spec.radiusMm);
+    const spanDeg = spec.endAngleDeg - spec.startAngleDeg;
+    const absSpanRad = (Math.abs(spanDeg) * Math.PI) / 180;
+    const ratio = Math.max(-1, Math.min(1, 1 - maxErr / radius));
+    const maxStepRad = Math.max(0.005, 2 * Math.acos(ratio));
+    const segByErr = Math.ceil(absSpanRad / maxStepRad);
+    const isFull = Math.abs(spanDeg) >= 359.5;
+    const scaledMin = Math.max(
+      isFull ? minSegs : 16,
+      Math.round((Math.abs(spanDeg) / 360) * minSegs)
+    );
+    const steps = Math.max(scaledMin, Math.min(maxSegs, segByErr));
+    const cProj = projectVec3ToPlane(spec.center, spec.plane);
+    const cfg = COMPOSITION_PLANE_CONFIG[spec.plane];
+    const out: Vec3[] = [];
+    const endIdx = isFull && options.excludeClosingDuplicate ? steps - 1 : steps;
+    for (let i = 0; i <= endIdx; i++) {
+      const deg = spec.startAngleDeg + (spanDeg * i) / steps;
+      const rad = (deg * Math.PI) / 180;
+      const pt: Vec3 = { x: 0, y: 0, z: 0 };
+      pt[cfg.hAxis] = cProj.u + Math.cos(rad) * radius;
+      pt[cfg.vAxis] = cProj.v + Math.sin(rad) * radius;
+      pt[cfg.thirdAxis] = cProj.third;
+      out.push(pt);
+    }
+    return out;
+  }
+
+  // Adaptive flatness check using de Casteljau for quadratic/cubic Bezier
+  const maxDepth = Math.min(10, Math.ceil(Math.log2(maxSegs)));
+  const out: Vec3[] = [spec.p0];
+
+  if (spec.type === 'quadratic') {
+    const subdivideQuad = (p0: Vec3, c: Vec3, p1: Vec3, depth: number) => {
+      const err = 0.5 * pointToSegmentDist3D(c, p0, p1);
+      if ((err <= maxErr && depth >= 3) || depth >= maxDepth || out.length >= maxSegs) {
+        out.push(p1);
+        return;
+      }
+      const p01 = midVec3(p0, c);
+      const p12 = midVec3(c, p1);
+      const p012 = midVec3(p01, p12);
+      subdivideQuad(p0, p01, p012, depth + 1);
+      subdivideQuad(p012, p12, p1, depth + 1);
+    };
+    subdivideQuad(spec.p0, spec.c1, spec.p1, 0);
+  } else {
+    const subdivideCubic = (p0: Vec3, c1: Vec3, c2: Vec3, p1: Vec3, depth: number) => {
+      const err =
+        0.75 *
+        Math.max(
+          pointToSegmentDist3D(c1, p0, p1),
+          pointToSegmentDist3D(c2, p0, p1)
+        );
+      if ((err <= maxErr && depth >= 3) || depth >= maxDepth || out.length >= maxSegs) {
+        out.push(p1);
+        return;
+      }
+      const p01 = midVec3(p0, c1);
+      const p12 = midVec3(c1, c2);
+      const p23 = midVec3(c2, p1);
+      const p012 = midVec3(p01, p12);
+      const p123 = midVec3(p12, p23);
+      const p0123 = midVec3(p012, p123);
+      subdivideCubic(p0, p01, p012, p0123, depth + 1);
+      subdivideCubic(p0123, p123, p23, p1, depth + 1);
+    };
+    subdivideCubic(spec.p0, spec.c1, spec.c2, spec.p1, 0);
+  }
+
+  // Ensure smooth minimum density even for gentle curves
+  if (out.length - 1 < minSegs) {
+    const uniform: Vec3[] = [];
+    for (let i = 0; i <= minSegs; i++) {
+      const t = i / minSegs;
+      const mt = 1 - t;
+      if (spec.type === 'quadratic') {
+        uniform.push({
+          x: mt * mt * spec.p0.x + 2 * mt * t * spec.c1.x + t * t * spec.p1.x,
+          y: mt * mt * spec.p0.y + 2 * mt * t * spec.c1.y + t * t * spec.p1.y,
+          z: mt * mt * spec.p0.z + 2 * mt * t * spec.c1.z + t * t * spec.p1.z,
+        });
+      } else {
+        uniform.push({
+          x:
+            mt * mt * mt * spec.p0.x +
+            3 * mt * mt * t * spec.c1.x +
+            3 * mt * t * t * spec.c2.x +
+            t * t * t * spec.p1.x,
+          y:
+            mt * mt * mt * spec.p0.y +
+            3 * mt * mt * t * spec.c1.y +
+            3 * mt * t * t * spec.c2.y +
+            t * t * t * spec.p1.y,
+          z:
+            mt * mt * mt * spec.p0.z +
+            3 * mt * mt * t * spec.c1.z +
+            3 * mt * t * t * spec.c2.z +
+            t * t * t * spec.p1.z,
+        });
+      }
+    }
+    return uniform;
+  }
+  return out;
+}
+
+export type ScreenPoint2D = { sx: number; sy: number };
+
+/**
+ * Builds an exact, segmentless SVG path (`Q` or `C` Bezier command) for a
+ * composition curve primitive under any affine 2D or 3D projection.
+ */
+export function buildCurveSvgPath(
+  prim: CompositionPrimitive,
+  projectFn: (pt: Vec3) => ScreenPoint2D
+): string | null {
+  if (prim.kind !== 'curve' || !prim.p1 || !prim.p2) return null;
+  const s1 = projectFn(prim.p1);
+  const s2 = projectFn(prim.p2);
+  const c1World = prim.c1 ?? {
+    x: (prim.p1.x + prim.p2.x) * 0.5,
+    y: (prim.p1.y + prim.p2.y) * 0.5,
+    z: (prim.p1.z + prim.p2.z) * 0.5,
+  };
+  const sc1 = projectFn(c1World);
+  const f = (n: number) => n.toFixed(2);
+  if (prim.c2) {
+    const sc2 = projectFn(prim.c2);
+    return `M ${f(s1.sx)} ${f(s1.sy)} C ${f(sc1.sx)} ${f(sc1.sy)} ${f(sc2.sx)} ${f(sc2.sy)} ${f(s2.sx)} ${f(s2.sy)}`;
+  }
+  return `M ${f(s1.sx)} ${f(s1.sy)} Q ${f(sc1.sx)} ${f(sc1.sy)} ${f(s2.sx)} ${f(s2.sy)}`;
+}
+
+/**
+ * Builds an exact, segmentless SVG elliptical/circular arc path (`A` command)
+ * for a composition circle/arc primitive under any affine 2D or 3D projection.
+ * Uses exact covariance eigendecomposition of the projected conjugate radii.
+ */
+export function buildCircleArcSvgPath(
+  prim: CompositionPrimitive,
+  projectFn: (pt: Vec3) => ScreenPoint2D
+): string | null {
+  if (prim.kind !== 'circle' || !prim.position) return null;
+  const center = prim.position;
+  const radius = Math.max(0.5, prim.radiusMm ?? 50);
+  const startDeg = prim.startAngleDeg ?? 0;
+  const endDeg = prim.endAngleDeg ?? 360;
+  const spanDeg = endDeg - startDeg;
+  if (Math.abs(spanDeg) < 1e-4) return null;
+
+  const cProj = projectVec3ToPlane(center, prim.plane);
+  const uWorld = unprojectPlaneToVec3(prim.plane, cProj.u + radius, cProj.v, cProj.third);
+  const vWorld = unprojectPlaneToVec3(prim.plane, cProj.u, cProj.v + radius, cProj.third);
+
+  const sc = projectFn(center);
+  const su = projectFn(uWorld);
+  const sv = projectFn(vWorld);
+
+  // Projected conjugate radius vectors in screen coordinates
+  const ax = su.sx - sc.sx;
+  const ay = su.sy - sc.sy;
+  const bx = sv.sx - sc.sx;
+  const by = sv.sy - sc.sy;
+
+  const f = (n: number) => n.toFixed(2);
+  const ptAtDeg = (deg: number): ScreenPoint2D => {
+    const rad = (deg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    return {
+      sx: sc.sx + cos * ax + sin * bx,
+      sy: sc.sy + cos * ay + sin * by,
+    };
+  };
+
+  // Edge-on projection degenerates cleanly to a single line segment
+  const det = ax * by - ay * bx;
+  if (Math.abs(det) < 1e-3) {
+    if (Math.abs(spanDeg) >= 359.99) {
+      // Exact extreme point along the projected degenerate line
+      const dotAB = ax * bx + ay * by;
+      const lenASq = ax * ax + ay * ay;
+      const lenBSq = bx * bx + by * by;
+      const tMax = 0.5 * Math.atan2(2 * dotAB, lenASq - lenBSq);
+      const pPos = ptAtDeg((tMax * 180) / Math.PI);
+      const pNeg = { sx: 2 * sc.sx - pPos.sx, sy: 2 * sc.sy - pPos.sy };
+      return `M ${f(pNeg.sx)} ${f(pNeg.sy)} L ${f(pPos.sx)} ${f(pPos.sy)}`;
+    }
+    const p0 = ptAtDeg(startDeg);
+    const p1 = ptAtDeg(endDeg);
+    return `M ${f(p0.sx)} ${f(p0.sy)} L ${f(p1.sx)} ${f(p1.sy)}`;
+  }
+
+  // Eigendecomposition of M * M^T where M = [[ax, bx], [ay, by]]
+  const mxx = ax * ax + bx * bx;
+  const myy = ay * ay + by * by;
+  const mxy = ax * ay + bx * by;
+  const tr = mxx + myy;
+  const diff = mxx - myy;
+  const disc = Math.hypot(diff, 2 * mxy);
+  const lambda1 = Math.max(0, (tr + disc) * 0.5);
+  const lambda2 = Math.max(0, (tr - disc) * 0.5);
+  const rx = Math.sqrt(lambda1);
+  const ry = Math.sqrt(lambda2);
+  // Keep rotation cleanly 0 for true circles (avoids noisy angles)
+  const isTrueCircle = Math.abs(rx - ry) < 1e-3;
+  const rotDeg = isTrueCircle ? 0 : (0.5 * Math.atan2(2 * mxy, diff) * 180) / Math.PI;
+
+  const sweepFlag = det * spanDeg >= 0 ? 1 : 0;
+
+  if (Math.abs(spanDeg) >= 359.99) {
+    // Closed full ellipse/circle: two exact 180-degree SVG elliptical arcs
+    const p0 = ptAtDeg(0);
+    const pHalf = ptAtDeg(180);
+    return (
+      `M ${f(p0.sx)} ${f(p0.sy)} ` +
+      `A ${f(rx)} ${f(ry)} ${f(rotDeg)} 1 ${sweepFlag} ${f(pHalf.sx)} ${f(pHalf.sy)} ` +
+      `A ${f(rx)} ${f(ry)} ${f(rotDeg)} 1 ${sweepFlag} ${f(p0.sx)} ${f(p0.sy)} Z`
+    );
+  }
+
+  const p0 = ptAtDeg(startDeg);
+  const p1 = ptAtDeg(endDeg);
+  const largeArcFlag = Math.abs(spanDeg) > 180 ? 1 : 0;
+  return (
+    `M ${f(p0.sx)} ${f(p0.sy)} ` +
+    `A ${f(rx)} ${f(ry)} ${f(rotDeg)} ${largeArcFlag} ${sweepFlag} ${f(p1.sx)} ${f(p1.sy)}`
+  );
 }
 
 export interface DimensionMeasurement {
@@ -1118,6 +1468,8 @@ export interface CompositionPathItem {
   color: string;
   tag: string;
   points: Vec3[];
+  /** Preserved exact analytical curve geometry for segmentless 3D guides & sweep */
+  curveSpec?: CompositionPathCurveSpec;
   closed: boolean;
   lengthMm: number;
 }
@@ -1133,6 +1485,8 @@ export interface CompositionPathsExtractResult {
 /**
  * Extracts visible path primitives (`segment`, `polyline`, `curve`, `circle`)
  * as independent 3D paths WITHOUT merging or chaining them into one polyline.
+ * Exact curve specs are preserved for `curve` and `circle` primitives so the
+ * 3D viewport and sweep engine render smooth geometry without coarse faceting.
  * When `normalizeToAnchor` is true and an anchor exists, every path is shifted
  * by the same vector so their mutual 3D positions stay intact.
  */
@@ -1140,7 +1494,7 @@ export function extractCompositionPaths(
   primitives: readonly CompositionPrimitive[],
   options: TrajectoryExtractOptions = {}
 ): CompositionPathsExtractResult {
-  const curveSamples = Math.max(8, Math.min(64, options.curveSamples ?? 20));
+  const curveSamples = Math.max(16, Math.min(512, options.curveSamples ?? 64));
   const idFilter =
     options.primitiveIds && options.primitiveIds.length > 0
       ? new Set(options.primitiveIds)
@@ -1168,38 +1522,48 @@ export function extractCompositionPaths(
   for (const prim of pathPrims) {
     let rawPts: Vec3[] = [];
     let closed = false;
+    const curveSpec = buildCurveSpecFromPrimitive(prim, origin);
+
     if (prim.kind === 'segment' && prim.p1 && prim.p2) {
       rawPts = dedupeConsecutiveVec3([prim.p1, prim.p2], 0.05);
     } else if (prim.kind === 'polyline' && prim.points && prim.points.length >= 2) {
       closed = Boolean(prim.closed && prim.points.length >= 3);
       rawPts = dedupeConsecutiveVec3(prim.points, 0.05);
-    } else if (prim.kind === 'curve') {
+    } else if (prim.kind === 'curve' && curveSpec) {
       rawPts = dedupeConsecutiveVec3(
-        sampleCompositionCurvePoints(prim, curveSamples),
-        0.05
+        evaluateCompositionCurveSpecPoints(curveSpec, {
+          maxChordErrorMm: 0.15,
+          minSegments: Math.max(32, curveSamples),
+          maxSegments: 256,
+        }),
+        0.02
       );
-    } else if (prim.kind === 'circle') {
-      const startDeg = prim.startAngleDeg ?? 0;
-      const endDeg = prim.endAngleDeg ?? 360;
-      closed = Math.abs(endDeg - startDeg) >= 359.5;
-      const sampled = sampleCompositionCirclePoints(prim, curveSamples);
-      if (closed && sampled.length >= 3 && dist3D(sampled[0], sampled[sampled.length - 1]) < 0.1) {
-        sampled.pop();
-      }
-      rawPts = dedupeConsecutiveVec3(sampled, 0.05);
+    } else if (prim.kind === 'circle' && curveSpec && curveSpec.type === 'circle_arc') {
+      closed = Math.abs(curveSpec.endAngleDeg - curveSpec.startAngleDeg) >= 359.5;
+      rawPts = dedupeConsecutiveVec3(
+        evaluateCompositionCurveSpecPoints(curveSpec, {
+          maxChordErrorMm: 0.15,
+          minSegments: Math.max(48, curveSamples),
+          maxSegments: 256,
+          excludeClosingDuplicate: closed,
+        }),
+        0.02
+      );
     }
 
     if (rawPts.length < 2) continue;
 
-    const shiftedPts = origin
-      ? rawPts.map((pt) =>
-          clampVec3({
-            x: pt.x - origin.x,
-            y: pt.y - origin.y,
-            z: pt.z - origin.z,
-          })
-        )
-      : rawPts;
+    // Curve specs were already shifted by `origin`, so only shift linear primitives here
+    const shiftedPts =
+      !curveSpec && origin
+        ? rawPts.map((pt) =>
+            clampVec3({
+              x: pt.x - origin.x,
+              y: pt.y - origin.y,
+              z: pt.z - origin.z,
+            })
+          )
+        : rawPts;
 
     let lengthMm = 0;
     for (let i = 1; i < shiftedPts.length; i++) {
@@ -1217,6 +1581,7 @@ export function extractCompositionPaths(
       color: prim.color || '#10b981',
       tag: prim.tag || '',
       points: shiftedPts,
+      curveSpec,
       closed,
       lengthMm: roundCompCoord(lengthMm),
     });

@@ -37,6 +37,7 @@ import {
   parseCompositionJson,
   serializeCompositionJson,
   serializeCompositionsBundleJson,
+  type CompositionPathCurveSpec,
   type SavedComposition,
 } from '@/lib/composition';
 
@@ -77,9 +78,15 @@ export interface SweepPathItemState {
   kind: 'segment' | 'polyline' | 'curve' | 'circle';
   color: string;
   points: Array<{ x: number; y: number; z: number }>;
+  /** Preserved exact analytical curve geometry so curves remain smooth in 3D */
+  curveSpec?: CompositionPathCurveSpec;
   closed: boolean;
   /** null = active drafting profile (from 2D drawing / top-level selector), otherwise a key in session dataset */
   profileKey: string | null;
+  /** Whether a profile contour is bound to this path (false = bare path only) */
+  profileAttached?: boolean;
+  /** Whether the bound profile is actively swept into a 3D surface along this path */
+  sweepEnabled?: boolean;
   offsetXMm: number;
   offsetYMm: number;
   angleDeg: number;

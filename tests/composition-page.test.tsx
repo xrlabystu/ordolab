@@ -319,4 +319,140 @@ describe('/composition CompositionStudio UI & 3D Sweep integration', () => {
     const remainingDelBtns = view.queryAllByRole('button', { name: /^Удалить путь / });
     assert.equal(remainingDelBtns.length, initialCount - 1);
   });
+
+  it('uses left Библиотека композиций tab with presets/user search, saves to session or PC folder, and renders segmentless curves', async () => {
+    let writtenFileName = '';
+    let writtenContent = '';
+    (window as unknown as Record<string, unknown>).showDirectoryPicker = async () => ({
+      name: 'MyOrders',
+      getFileHandle: async (fileName: string) => {
+        writtenFileName = fileName;
+        return {
+          createWritable: async () => ({
+            write: async (data: string) => {
+              writtenContent = data;
+            },
+            close: async () => {},
+          }),
+        };
+      },
+    });
+
+    const view = render(
+      React.createElement(CadSessionProvider, null, React.createElement(CompositionStudio))
+    );
+
+    // Open left Библиотека композиций tab
+    const leftLibTab = view.getByRole('button', { name: 'Библиотека композиций' });
+    fireEvent.click(leftLibTab);
+    assert.equal(leftLibTab.getAttribute('aria-pressed'), 'true');
+    assert.ok(view.getByText(/Предустановленные · 2/));
+    assert.ok(view.getByText(/Сохранённые и импорт · 0/));
+
+    // Open second preset (contains a Bezier curve "Плавный поворот 90°")
+    const openBtns = view.getAllByRole('button', { name: 'Открыть' });
+    fireEvent.click(openBtns[1]);
+
+    // Verify curve renders as smooth Bezier Q/C with zero L line segments in 2D view
+    const svg2D = view.getByRole('img', { name: /XZ \(сверху\)/i });
+    const curvePaths2D = Array.from(svg2D.querySelectorAll('path')).map(
+      (p) => p.getAttribute('d') ?? ''
+    );
+    assert.ok(curvePaths2D.some((d) => /^M .* [QC] /.test(d) && !d.includes(' L ')));
+
+    // Verify curve stays smooth Bezier Q/C in 3D view too
+    fireEvent.click(view.getByRole('button', { name: '3D-вид' }));
+    const svg3D = view.getByRole('img', { name: 'Пространственный 3D-вид композиции' });
+    const curvePaths3D = Array.from(svg3D.querySelectorAll('path')).map(
+      (p) => p.getAttribute('d') ?? ''
+    );
+    assert.ok(curvePaths3D.some((d) => /^M .* [QC] /.test(d) && !d.includes(' L ')));
+
+    // Save As into BOTH session library and PC folder
+    fireEvent.click(view.getByRole('button', { name: 'Сохранить как...' }));
+    const dialog = view.getByRole('dialog');
+    const saveNameInput = dialog.querySelector('input[type="text"]') as HTMLInputElement;
+    fireEvent.change(saveNameInput, { target: { value: 'Арка для папки' } });
+    fireEvent.click(view.getByRole('radio', { name: 'И в библиотеку, и на ПК' }));
+    fireEvent.click(dialog.querySelector('button[type="submit"]')!);
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(writtenFileName, 'Арка для папки.json');
+    assert.ok(writtenContent.includes('Арка для папки'));
+
+    // Saved composition now appears under user section in left library & search by name filters it
+    assert.ok(view.getByText(/Сохранённые и импорт · 1/));
+    const searchInput = view.getByLabelText('Поиск в библиотеке композиций') as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: 'для папки' } });
+    assert.ok(view.getByText(/Предустановленные · 0/));
+    assert.ok(view.getByText(/Сохранённые и импорт · 1/));
+  });
+
+  it('opens Композиция operator in /3d, appends independent composition paths without merging, and exposes grouped profile categories', async () => {
+    const view = render(
+      React.createElement(CadSessionProvider, null, React.createElement(ThreeDViewer))
+    );
+
+    const compOpBtn = view.getByRole('button', { name: 'Композиция' });
+    fireEvent.click(compOpBtn);
+    assert.equal(compOpBtn.getAttribute('aria-pressed'), 'true');
+
+    // Dedicated panel renders while Sweep parameter panel is hidden (no duplicate path inspectors)
+    assert.ok(view.getByLabelText('Композиция в рабочем поле'));
+    assert.equal(view.queryByLabelText('Выбрать композицию для траектории протяжки'), null);
+    assert.equal(view.getAllByText(/^Пути: /).length, 1);
+
+    // Search filters presets
+    const searchInput = view.getByLabelText('Поиск композиции для 3D') as HTMLInputElement;
+    assert.ok(view.getAllByRole('button', { name: 'Добавить в поле' }).length >= 2);
+    fireEvent.change(searchInput, { target: { value: 'перелом' } });
+    assert.equal(view.getAllByRole('button', { name: 'Добавить в поле' }).length, 1);
+
+    // Append second preset (curved path)
+    fireEvent.click(view.getByRole('button', { name: 'Добавить в поле' }));
+    const countAfterFirst = view.getAllByRole('button', { name: /^Удалить путь / }).length;
+    assert.ok(countAfterFirst >= 1);
+
+    // Clear search and append first preset -> paths accumulate independently (never merged)
+    fireEvent.change(searchInput, { target: { value: '' } });
+    const addBtns = view.getAllByRole('button', { name: 'Добавить в поле' });
+    fireEvent.click(addBtns[0]);
+    const countAfterSecond = view.getAllByRole('button', { name: /^Удалить путь / }).length;
+    assert.ok(countAfterSecond > countAfterFirst);
+
+    // Binding a molding/primitive attaches the profile contour WITHOUT auto-sweeping it into a surface
+    const profileSelect = view.getByLabelText('Профиль для выделенного пути') as HTMLSelectElement;
+    assert.equal(profileSelect.value, '__none__');
+    const optgroupLabels = Array.from(profileSelect.querySelectorAll('optgroup')).map((g) => g.label);
+    assert.ok(optgroupLabels.includes('Примитивы'));
+    assert.ok(optgroupLabels.includes('Обломы (L0)'));
+    assert.ok(optgroupLabels.includes('Базовые элементы и узлы (L1)'));
+    assert.ok(optgroupLabels.includes('Конструкции и ордера (L2+)'));
+
+    const moldingOption = Array.from(
+      profileSelect.querySelector('optgroup[label="Обломы (L0)"]')!.querySelectorAll('option')
+    )[0] as HTMLOptionElement;
+    assert.ok(moldingOption);
+    fireEvent.change(profileSelect, { target: { value: moldingOption.value } });
+    assert.equal(profileSelect.value, moldingOption.value);
+
+    // Explicit sweep toggle starts OFF (contour only) and turns ON only when clicked
+    const sweepToggle = view.getByRole('button', { name: 'Протянуть вдоль пути' });
+    assert.equal(sweepToggle.getAttribute('aria-pressed'), 'false');
+    fireEvent.click(sweepToggle);
+    assert.equal(view.getByRole('button', { name: 'Снять протяжку' }).getAttribute('aria-pressed'), 'true');
+
+    // Wait for async tessellation fallback and confirm a 3D surface mesh was actually built
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.ok(view.getByText(/Геометрия рассчитана: [1-9]/));
+
+    // Selecting a classical order that fails closed validation still builds a surface via open fallback
+    const orderOpt = Array.from(
+      profileSelect.querySelector('optgroup[label="Конструкции и ордера (L2+)"]')!.querySelectorAll('option')
+    )[0] as HTMLOptionElement;
+    assert.ok(orderOpt);
+    fireEvent.change(profileSelect, { target: { value: orderOpt.value } });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.ok(view.getByText(/Геометрия рассчитана: [1-9]/));
+  });
 });

@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_COMPOSITION_TEMPLATES,
   bindPrimitivesToSymmetryPlanes,
+  buildCircleArcSvgPath,
+  buildCurveSvgPath,
   computeDimensionMeasurement,
+  evaluateCompositionCurveSpecPoints,
   extractCompositionPaths,
   extractCompositionTrajectoryPoints,
   mergeCompositions,
@@ -21,6 +24,8 @@ import {
   type CompositionPrimitive,
   type SavedComposition,
 } from '../lib/composition';
+import { buildSweepPathPoints } from '../lib/three-d/tessellate';
+import { getLodConfig } from '../lib/three-d/lod';
 
 describe('composition 3D library', () => {
   it('projects and unprojects coordinates accurately across XY, XZ, ZY planes', () => {
@@ -525,5 +530,181 @@ describe('composition 3D library', () => {
     assert.equal(res.paths[2].id, 'path-cir-closed');
     assert.equal(res.paths[2].closed, true);
     assert.ok(res.paths[2].points.length >= 16);
+  });
+
+  it('builds exact segmentless SVG paths (Q, C, A) for curves and circles in 2D and 3D projections', () => {
+    const quadCurve: CompositionPrimitive = {
+      id: 'q1',
+      kind: 'curve',
+      name: 'Квадратичная',
+      color: '#f59e0b',
+      tag: '',
+      groupId: null,
+      plane: 'XZ',
+      visible: true,
+      locked: false,
+      p1: { x: 0, y: 0, z: 0 },
+      c1: { x: 50, y: 20, z: 100 },
+      p2: { x: 100, y: 0, z: 100 },
+    };
+    const cubicCurve: CompositionPrimitive = {
+      ...quadCurve,
+      id: 'c1',
+      c2: { x: 80, y: -10, z: 120 },
+    };
+    const proj2D = (pt: { x: number; y: number; z: number }) => ({ sx: pt.x, sy: pt.z });
+    const dQuad = buildCurveSvgPath(quadCurve, proj2D);
+    assert.ok(dQuad);
+    assert.match(dQuad, /^M .* Q /);
+    assert.ok(!dQuad.includes(' L '));
+
+    const dCubic = buildCurveSvgPath(cubicCurve, proj2D);
+    assert.ok(dCubic);
+    assert.match(dCubic, /^M .* C /);
+    assert.ok(!dCubic.includes(' L '));
+
+    const fullCircle: CompositionPrimitive = {
+      id: 'cir-full',
+      kind: 'circle',
+      name: 'Полная окружность',
+      color: '#8b5cf6',
+      tag: '',
+      groupId: null,
+      plane: 'XZ',
+      visible: true,
+      locked: false,
+      position: { x: 100, y: 0, z: 100 },
+      radiusMm: 60,
+      startAngleDeg: 0,
+      endAngleDeg: 360,
+    };
+    const dCircle = buildCircleArcSvgPath(fullCircle, proj2D);
+    assert.ok(dCircle);
+    assert.equal((dCircle.match(/\bA\b/g) ?? []).length, 2);
+    assert.ok(!dCircle.includes(' L '));
+    assert.ok(dCircle.endsWith(' Z'));
+
+    // Tilted 3D affine projection yields an exact ellipse arc with zero line segments
+    const projTilted = (pt: { x: number; y: number; z: number }) => ({
+      sx: pt.x * 0.8 - pt.z * 0.6,
+      sy: -pt.y * 0.9 + (pt.x * 0.6 + pt.z * 0.8) * 0.4,
+    });
+    const dEllipse = buildCircleArcSvgPath(fullCircle, projTilted);
+    assert.ok(dEllipse);
+    assert.equal((dEllipse.match(/\bA\b/g) ?? []).length, 2);
+    assert.ok(!dEllipse.includes(' L '));
+
+    const arc270: CompositionPrimitive = {
+      ...fullCircle,
+      id: 'cir-270',
+      startAngleDeg: 0,
+      endAngleDeg: 270,
+    };
+    const dArc = buildCircleArcSvgPath(arc270, proj2D);
+    assert.ok(dArc);
+    assert.equal((dArc.match(/\bA\b/g) ?? []).length, 1);
+    assert.ok(!dArc.includes(' L '));
+    // large-arc-flag must be 1 for 270 deg
+    assert.match(dArc, /A [\d.]+ [\d.]+ [-\d.]+ 1 [01] /);
+
+    // Edge-on projection degenerates cleanly to a single line
+    const projEdgeOn = (pt: { x: number; y: number; z: number }) => ({ sx: pt.x, sy: pt.y });
+    const dEdge = buildCircleArcSvgPath(fullCircle, projEdgeOn);
+    assert.ok(dEdge);
+    assert.match(dEdge, /^M .* L /);
+  });
+
+  it('preserves analytical curveSpec in extractCompositionPaths and evaluates smooth curves in buildSweepPathPoints', () => {
+    const primitives: CompositionPrimitive[] = [
+      {
+        id: 'anchor-0',
+        kind: 'anchor',
+        name: 'Якорь',
+        color: '#ef4444',
+        tag: '',
+        groupId: null,
+        plane: 'XZ',
+        visible: true,
+        locked: false,
+        position: { x: 10, y: 20, z: 30 },
+      },
+      {
+        id: 'curve-smooth',
+        kind: 'curve',
+        name: 'Плавная дуга Безье',
+        color: '#f59e0b',
+        tag: '',
+        groupId: null,
+        plane: 'XZ',
+        visible: true,
+        locked: false,
+        p1: { x: 10, y: 20, z: 30 },
+        c1: { x: 10, y: 20, z: 230 },
+        p2: { x: 210, y: 20, z: 230 },
+      },
+      {
+        id: 'circle-smooth',
+        kind: 'circle',
+        name: 'Окружность',
+        color: '#8b5cf6',
+        tag: '',
+        groupId: null,
+        plane: 'XZ',
+        visible: true,
+        locked: false,
+        position: { x: 110, y: 20, z: 130 },
+        radiusMm: 120,
+        startAngleDeg: 0,
+        endAngleDeg: 360,
+      },
+    ];
+
+    const res = extractCompositionPaths(primitives, { normalizeToAnchor: true });
+    assert.equal(res.paths.length, 2);
+
+    const curvePath = res.paths[0];
+    assert.ok(curvePath.curveSpec);
+    assert.equal(curvePath.curveSpec.type, 'quadratic');
+    assert.deepEqual(curvePath.curveSpec.p0, { x: 0, y: 0, z: 0 });
+    assert.deepEqual(curvePath.curveSpec.c1, { x: 0, y: 0, z: 200 });
+    assert.deepEqual(curvePath.curveSpec.p1, { x: 200, y: 0, z: 200 });
+    // High smooth resolution (not capped at 20 coarse chords)
+    assert.ok(curvePath.points.length >= 48);
+
+    const circlePath = res.paths[1];
+    assert.ok(circlePath.curveSpec);
+    assert.equal(circlePath.curveSpec.type, 'circle_arc');
+    assert.deepEqual(circlePath.curveSpec.center, { x: 100, y: 0, z: 100 });
+    assert.ok(circlePath.points.length >= 64);
+
+    // buildSweepPathPoints evaluates curveSpec smoothly with tight chord error
+    const lod = getLodConfig('mid');
+    const sweptPts = buildSweepPathPoints(
+      {
+        kind: 'custom',
+        points: curvePath.points.slice(0, 2), // intentionally coarse fallback
+        curveSpec: curvePath.curveSpec,
+      },
+      lod
+    );
+    assert.ok(sweptPts.length >= 32);
+
+    const adaptiveCircle = evaluateCompositionCurveSpecPoints(circlePath.curveSpec, {
+      maxChordErrorMm: 0.08,
+      minSegments: 48,
+      maxSegments: 512,
+    });
+    assert.ok(adaptiveCircle.length >= 80);
+    // Verify exact sagitta chord error against analytical circle radius (120 mm)
+    const cx = 100;
+    const cz = 100;
+    let maxObservedErr = 0;
+    for (let i = 1; i < adaptiveCircle.length; i++) {
+      const mx = (adaptiveCircle[i - 1].x + adaptiveCircle[i].x) * 0.5;
+      const mz = (adaptiveCircle[i - 1].z + adaptiveCircle[i].z) * 0.5;
+      const err = Math.abs(120 - Math.hypot(mx - cx, mz - cz));
+      if (err > maxObservedErr) maxObservedErr = err;
+    }
+    assert.ok(maxObservedErr <= 0.08 + 1e-6);
   });
 });

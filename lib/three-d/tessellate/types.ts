@@ -172,6 +172,9 @@ export interface HybridParams extends TessellationOptions {
   sweep: {
     path: SweepPathSpec;
     orient?: 'tangent' | 'fixed';
+    profileOffsetXMm?: number;
+    profileOffsetYMm?: number;
+    profileAngleDeg?: number;
   };
   square?: {
     axisOrigin?: Vec3;

@@ -1986,6 +1986,9 @@ export function hybridRevolveSweepProfile(
           ...commonSubOpts,
           path: horizontalSweepPath,
           orient: params.sweep.orient ?? 'tangent',
+          profileOffsetXMm: params.sweep.profileOffsetXMm,
+          profileOffsetYMm: params.sweep.profileOffsetYMm,
+          profileAngleDeg: params.sweep.profileAngleDeg,
         })
       );
     }

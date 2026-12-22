@@ -110,6 +110,8 @@ export interface SweepPathItemState {
   offsetXMm: number;
   offsetYMm: number;
   angleDeg: number;
+  anchorMode?: OpeningAnchorMode;
+  mirrorProfile?: boolean;
   visible: boolean;
 }
 
@@ -135,6 +137,11 @@ export interface ThreeDSessionState {
     compositionPaths: SweepPathItemState[];
     selectedPathId: string | null;
     primaryPathHidden: boolean;
+    profileAnchorMode?: OpeningAnchorMode;
+    profileOffsetXMm?: number;
+    profileOffsetYMm?: number;
+    profileRotationDeg?: number;
+    mirrorProfile?: boolean;
   };
   revolve: {
     angleDeg: number;
@@ -161,6 +168,11 @@ export interface ThreeDSessionState {
     sweepAngleDeg: number;
     sweepOrient: 'tangent' | 'fixed';
     sweepCustomPoints: Array<{ x: number; y: number; z: number }>;
+    profileAnchorMode?: OpeningAnchorMode;
+    profileOffsetXMm?: number;
+    profileOffsetYMm?: number;
+    profileRotationDeg?: number;
+    mirrorProfile?: boolean;
   };
   square: {
     closed: boolean;

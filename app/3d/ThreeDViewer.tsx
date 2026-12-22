@@ -31,6 +31,7 @@ import {
   Maximize2,
   Pause,
   Play,
+  Redo2,
   RotateCcw,
   Save,
   Shrink,
@@ -38,6 +39,7 @@ import {
   Sparkles,
   SunMedium,
   Trash2,
+  Undo2,
   X,
   Zap,
 } from 'lucide-react';
@@ -95,7 +97,6 @@ import {
   sampleSegmentPoints2D,
   type HybridElementMode,
   type MultiSweepPathItem,
-  type OpeningAnchorMode,
   type OpeningPathKind,
   type TessellationMeta,
   type TessellationResult,
@@ -120,6 +121,16 @@ import {
   type SavedComposition,
 } from '@/lib/composition';
 import ProjectHeaderButton from '@/components/ProjectHeaderButton';
+import {
+  applyProfileBindingMirror,
+  computeProfileAnchorShiftX,
+  diagnoseMeshGeometry,
+  diagnosePathGeometry,
+  type PathDiagnosticsReport,
+} from '@/lib/three-d/geometry-diagnostics';
+import { useThreeDHistory } from './hooks/useThreeDHistory';
+import ProfileBindingPanel from './ProfileBindingPanel';
+import GeometryDiagnosticsBadge from './GeometryDiagnosticsBadge';
 import SweepSketchPad from './SweepSketchPad';
 import {
   DEFAULT_COMP_TEMPLATE_IDS,
@@ -149,10 +160,20 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     dataset,
     history,
     threeDState,
-    setThreeDState,
+    setThreeDState: rawSetThreeDState,
     savedCompositions,
     activeComposition,
   } = useCadSession();
+
+  const {
+    setThreeDState,
+    undo: undoThreeD,
+    redo: redoThreeD,
+    canUndo: canUndoThreeD,
+    canRedo: canRedoThreeD,
+    lastUndoLabel: lastThreeDUndoLabel,
+    lastRedoLabel: lastThreeDRedoLabel,
+  } = useThreeDHistory(threeDState, rawSetThreeDState);
 
   const [isCompositionOperatorOpen, setIsCompositionOperatorOpen] =
     useState<boolean>(false);
@@ -617,19 +638,30 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         if (isCompositionOperatorOpen && !p.sweepEnabled) return false;
         return true;
       })
-      .map((p) => ({
-        id: p.id,
-        name: p.name,
-        profile: resolveSweepPathProfile(p.profileKey),
-        points: p.points,
-        curveSpec: p.curveSpec,
-        closed: p.closed,
-        orient: threeDState.sweep.orient,
-        alignPathToAnchor: Boolean(threeDState.sweep.alignPathToAnchor),
-        offsetXMm: p.offsetXMm ?? 0,
-        offsetYMm: p.offsetYMm ?? 0,
-        angleDeg: p.angleDeg ?? 0,
-      }));
+      .map((p) => {
+        const rawProfile = resolveSweepPathProfile(p.profileKey);
+        const mirroredProfile = applyProfileBindingMirror(
+          rawProfile,
+          Boolean(p.mirrorProfile)
+        );
+        const anchorShiftX = computeProfileAnchorShiftX(
+          mirroredProfile,
+          p.anchorMode ?? 'inner'
+        );
+        return {
+          id: p.id,
+          name: p.name,
+          profile: mirroredProfile,
+          points: p.points,
+          curveSpec: p.curveSpec,
+          closed: p.closed,
+          orient: threeDState.sweep.orient,
+          alignPathToAnchor: Boolean(threeDState.sweep.alignPathToAnchor),
+          offsetXMm: (p.offsetXMm ?? 0) + anchorShiftX,
+          offsetYMm: p.offsetYMm ?? 0,
+          angleDeg: p.angleDeg ?? 0,
+        };
+      });
   }, [
     compositionPaths,
     isCompositionOperatorOpen,
@@ -924,6 +956,66 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   const effectiveLod: LodLevel =
     threeDState.manualLod === 'auto' ? currentLod : threeDState.manualLod;
 
+  // Honest inline geometry diagnostics for mesh & sweep paths
+  const meshDiagnostics = useMemo(
+    () => diagnoseMeshGeometry(tessResult),
+    [tessResult]
+  );
+
+  const compositionPathDiagnosticsMap = useMemo(() => {
+    const map = new Map<string, PathDiagnosticsReport>();
+    for (const p of compositionPaths) {
+      map.set(
+        p.id,
+        diagnosePathGeometry({
+          points: p.points,
+          closed: p.closed,
+          name: p.name,
+        })
+      );
+    }
+    return map;
+  }, [compositionPaths]);
+
+  const primarySweepPathDiagnostics = useMemo(() => {
+    if (
+      threeDState.operator !== 'sweep' ||
+      threeDState.sweep.pathKind === 'composition' ||
+      threeDState.sweep.primaryPathHidden
+    ) {
+      return null;
+    }
+    const pts = buildSweepPathPoints(
+      {
+        kind: threeDState.sweep.pathKind,
+        length_mm: threeDState.sweep.lengthMm,
+        radius_mm: threeDState.sweep.radiusMm,
+        angleDeg: threeDState.sweep.angleDeg,
+        points: threeDState.sweep.customPoints,
+      },
+      getLodConfig(effectiveLod)
+    );
+    return diagnosePathGeometry({
+      points: pts,
+      closed: false,
+      name:
+        threeDState.sweep.pathKind === 'line'
+          ? 'Линейный путь'
+          : threeDState.sweep.pathKind === 'arc'
+            ? 'Дуговой путь'
+            : 'Пользовательский путь',
+    });
+  }, [
+    effectiveLod,
+    threeDState.operator,
+    threeDState.sweep.angleDeg,
+    threeDState.sweep.customPoints,
+    threeDState.sweep.lengthMm,
+    threeDState.sweep.pathKind,
+    threeDState.sweep.primaryPathHidden,
+    threeDState.sweep.radiusMm,
+  ]);
+
   // Worker lifecycle
   useEffect(() => {
     const client = new TessellationWorkerClient();
@@ -1002,9 +1094,17 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               setIsTessellating(false);
               return;
             }
+            const sweepProfileTransformed = applyProfileBindingMirror(
+              activeProfile,
+              Boolean(threeDState.sweep.mirrorProfile)
+            );
+            const sweepAnchorShiftX = computeProfileAnchorShiftX(
+              sweepProfileTransformed,
+              threeDState.sweep.profileAnchorMode ?? 'inner'
+            );
             payload = {
               operator: 'sweep',
-              profile: activeProfile,
+              profile: sweepProfileTransformed,
               params: {
                 ...commonOpts,
                 path: {
@@ -1016,6 +1116,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 },
                 orient: threeDState.sweep.orient,
                 alignPathToAnchor: Boolean(threeDState.sweep.alignPathToAnchor),
+                profileOffsetXMm:
+                  (threeDState.sweep.profileOffsetXMm ?? 0) + sweepAnchorShiftX,
+                profileOffsetYMm: threeDState.sweep.profileOffsetYMm ?? 0,
+                profileAngleDeg: threeDState.sweep.profileRotationDeg ?? 0,
               },
             };
           }
@@ -1050,10 +1154,18 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             },
           };
           break;
-        case 'hybrid':
+        case 'hybrid': {
+          const hybridProfileTransformed = applyProfileBindingMirror(
+            activeProfile,
+            Boolean(threeDState.hybrid.mirrorProfile)
+          );
+          const hybridAnchorShiftX = computeProfileAnchorShiftX(
+            hybridProfileTransformed,
+            threeDState.hybrid.profileAnchorMode ?? 'inner'
+          );
           payload = {
             operator: 'hybrid',
-            profile: activeProfile,
+            profile: hybridProfileTransformed,
             params: {
               ...commonOpts,
               defaultMode: threeDState.hybrid.defaultMode,
@@ -1079,6 +1191,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   horizontal: threeDState.hybrid.sweepPathKind !== 'custom',
                 },
                 orient: threeDState.hybrid.sweepOrient,
+                profileOffsetXMm:
+                  (threeDState.hybrid.profileOffsetXMm ?? 0) + hybridAnchorShiftX,
+                profileOffsetYMm: threeDState.hybrid.profileOffsetYMm ?? 0,
+                profileAngleDeg: threeDState.hybrid.profileRotationDeg ?? 0,
               },
               square: {
                 axisOrigin: { x: 0, y: 0, z: 0 },
@@ -1087,6 +1203,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             },
           };
           break;
+        }
         case 'square':
           payload = {
             operator: 'square',
@@ -3605,6 +3722,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     · {kindLabel} · {assignedLabel}
                   </span>
                 </button>
+                <GeometryDiagnosticsBadge
+                  compact
+                  label={`Диагностика пути ${p.name}`}
+                  issues={compositionPathDiagnosticsMap.get(p.id)?.issues ?? []}
+                />
                 <button
                   type="button"
                   aria-label={`Видимость пути ${p.name}`}
@@ -3728,94 +3850,61 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             </select>
           </label>
 
-          <div className="grid grid-cols-3 gap-1.5">
-            <label className="space-y-0.5">
-              <span className="text-[10px] text-slate-500 dark:text-neutral-400">
-                Смещ. X (мм)
-              </span>
-              <input
-                type="number"
-                aria-label="Смещение профиля X для пути"
-                step={5}
-                value={selectedSweepPath.offsetXMm ?? 0}
-                onChange={(e) =>
-                  handleUpdateSweepPath(selectedSweepPath.id, {
-                    offsetXMm: Number(e.target.value) || 0,
-                  })
-                }
-                className="w-full px-1.5 py-0.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 font-mono text-[11px]"
-              />
-            </label>
-            <label className="space-y-0.5">
-              <span className="text-[10px] text-slate-500 dark:text-neutral-400">
-                Смещ. Y (мм)
-              </span>
-              <input
-                type="number"
-                aria-label="Смещение профиля Y для пути"
-                step={5}
-                value={selectedSweepPath.offsetYMm ?? 0}
-                onChange={(e) =>
-                  handleUpdateSweepPath(selectedSweepPath.id, {
-                    offsetYMm: Number(e.target.value) || 0,
-                  })
-                }
-                className="w-full px-1.5 py-0.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 font-mono text-[11px]"
-              />
-            </label>
-            <label className="space-y-0.5">
-              <span className="text-[10px] text-slate-500 dark:text-neutral-400">
-                Угол (°)
-              </span>
-              <input
-                type="number"
-                aria-label="Угол поворота профиля для пути"
-                min={-180}
-                max={180}
-                step={5}
-                value={selectedSweepPath.angleDeg ?? 0}
-                onChange={(e) =>
-                  handleUpdateSweepPath(selectedSweepPath.id, {
-                    angleDeg: Number(e.target.value) || 0,
-                  })
-                }
-                className="w-full px-1.5 py-0.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 font-mono text-[11px]"
-              />
-            </label>
-          </div>
+          <GeometryDiagnosticsBadge
+            label={`Диагностика пути ${selectedSweepPath.name}`}
+            okText="Путь корректный"
+            issues={
+              compositionPathDiagnosticsMap.get(selectedSweepPath.id)?.issues ?? []
+            }
+          />
 
-          <label className="block space-y-0.5">
-            <input
-              type="range"
-              min={-180}
-              max={180}
-              step={5}
-              aria-label="Ползунок угла поворота профиля"
-              value={selectedSweepPath.angleDeg ?? 0}
-              onChange={(e) =>
-                handleUpdateSweepPath(selectedSweepPath.id, {
-                  angleDeg: Number(e.target.value),
-                })
-              }
-              className="w-full accent-amber-600"
-            />
-          </label>
+          <ProfileBindingPanel
+            compact
+            title="Привязка профиля к пути"
+            anchorMode={selectedSweepPath.anchorMode ?? 'inner'}
+            resetLabel="Сброс (0, 0, 0°)"
+            anchorGroupAriaLabel="Точка привязки профиля для пути"
+            offsetALabel="Смещ. X (мм)"
+            offsetAAriaLabel="Смещение профиля X для пути"
+            offsetAValue={selectedSweepPath.offsetXMm ?? 0}
+            offsetBLabel="Смещ. Y (мм)"
+            offsetBAriaLabel="Смещение профиля Y для пути"
+            offsetBValue={selectedSweepPath.offsetYMm ?? 0}
+            rotationLabel="Угол (°)"
+            rotationAriaLabel="Угол поворота профиля для пути"
+            rotationSliderAriaLabel="Ползунок угла поворота профиля"
+            rotationDeg={selectedSweepPath.angleDeg ?? 0}
+            mirrorProfile={Boolean(selectedSweepPath.mirrorProfile)}
+            mirrorAriaLabel="Зеркально отразить профиль пути"
+            onChangeAnchorMode={(mode) =>
+              handleUpdateSweepPath(selectedSweepPath.id, { anchorMode: mode })
+            }
+            onChangeOffsetA={(val) =>
+              handleUpdateSweepPath(selectedSweepPath.id, { offsetXMm: val })
+            }
+            onChangeOffsetB={(val) =>
+              handleUpdateSweepPath(selectedSweepPath.id, { offsetYMm: val })
+            }
+            onChangeRotationDeg={(deg) =>
+              handleUpdateSweepPath(selectedSweepPath.id, { angleDeg: deg })
+            }
+            onToggleMirror={() =>
+              handleUpdateSweepPath(selectedSweepPath.id, {
+                mirrorProfile: !selectedSweepPath.mirrorProfile,
+              })
+            }
+            onReset={() =>
+              handleUpdateSweepPath(selectedSweepPath.id, {
+                anchorMode: 'inner',
+                offsetXMm: 0,
+                offsetYMm: 0,
+                angleDeg: 0,
+                mirrorProfile: false,
+              })
+            }
+          />
 
           <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() =>
-                handleUpdateSweepPath(selectedSweepPath.id, {
-                  offsetXMm: 0,
-                  offsetYMm: 0,
-                  angleDeg: 0,
-                })
-              }
-              className="px-2 py-1 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[10px] inline-flex items-center gap-1 cursor-pointer"
-            >
-              <RotateCcw className="w-2.5 h-2.5" />
-              <span>Сброс (0, 0, 0°)</span>
-            </button>
             {isCompositionOperatorOpen &&
               selectedSweepPath.profileAttached !== false && (
                 <button
@@ -3973,6 +4062,36 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         </nav>
 
         <div className="flex items-center gap-2.5 shrink-0">
+          <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden shrink-0">
+            <button
+              type="button"
+              aria-label="Отменить последнее изменение 3D"
+              title={
+                lastThreeDUndoLabel
+                  ? `Отменить: ${lastThreeDUndoLabel} (Ctrl+Z)`
+                  : 'Отменить (Ctrl+Z)'
+              }
+              disabled={!canUndoThreeD}
+              onClick={undoThreeD}
+              className="px-2 py-1.5 text-slate-700 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Повторить изменение 3D"
+              title={
+                lastThreeDRedoLabel
+                  ? `Повторить: ${lastThreeDRedoLabel} (Ctrl+Y)`
+                  : 'Повторить (Ctrl+Y)'
+              }
+              disabled={!canRedoThreeD}
+              onClick={redoThreeD}
+              className="px-2 py-1.5 border-l border-slate-200 dark:border-neutral-800 text-slate-700 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
           <ProjectHeaderButton />
           <UiThemeToggle />
           <Link
@@ -4606,6 +4725,97 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     )}
                   </div>
                 )}
+
+                {threeDState.sweep.pathKind !== 'composition' &&
+                  !threeDState.sweep.primaryPathHidden && (
+                    <>
+                      <GeometryDiagnosticsBadge
+                        label="Диагностика пути протяжки"
+                        okText="Путь корректный"
+                        issues={primarySweepPathDiagnostics?.issues ?? []}
+                      />
+                      <ProfileBindingPanel
+                        compact
+                        title="Привязка профиля к пути"
+                        anchorMode={threeDState.sweep.profileAnchorMode ?? 'inner'}
+                        alignPathToAnchor={Boolean(threeDState.sweep.alignPathToAnchor)}
+                        showAlignToAnchorToggle={false}
+                        anchorGroupAriaLabel="Точка привязки профиля протяжки"
+                        offsetALabel="Смещ. X (мм)"
+                        offsetAAriaLabel="Смещение профиля X протяжки (мм)"
+                        offsetAValue={threeDState.sweep.profileOffsetXMm ?? 0}
+                        offsetBLabel="Смещ. Y (мм)"
+                        offsetBAriaLabel="Смещение профиля Y протяжки (мм)"
+                        offsetBValue={threeDState.sweep.profileOffsetYMm ?? 0}
+                        rotationLabel="Поворот сечения (°)"
+                        rotationAriaLabel="Поворот сечения протяжки (°)"
+                        rotationSliderAriaLabel="Ползунок поворота сечения протяжки"
+                        rotationDeg={threeDState.sweep.profileRotationDeg ?? 0}
+                        mirrorProfile={Boolean(threeDState.sweep.mirrorProfile)}
+                        mirrorAriaLabel="Зеркально отразить профиль протяжки"
+                        onChangeAnchorMode={(mode) =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: {
+                              ...prev.sweep,
+                              profileAnchorMode: mode,
+                              alignPathToAnchor: false,
+                            },
+                          }))
+                        }
+                        onToggleAlignPathToAnchor={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: {
+                              ...prev.sweep,
+                              alignPathToAnchor: !prev.sweep.alignPathToAnchor,
+                            },
+                          }))
+                        }
+                        onChangeOffsetA={(val) =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: { ...prev.sweep, profileOffsetXMm: val },
+                          }))
+                        }
+                        onChangeOffsetB={(val) =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: { ...prev.sweep, profileOffsetYMm: val },
+                          }))
+                        }
+                        onChangeRotationDeg={(deg) =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: { ...prev.sweep, profileRotationDeg: deg },
+                          }))
+                        }
+                        onToggleMirror={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: {
+                              ...prev.sweep,
+                              mirrorProfile: !prev.sweep.mirrorProfile,
+                            },
+                          }))
+                        }
+                        onReset={() =>
+                          setThreeDState((prev) => ({
+                            ...prev,
+                            sweep: {
+                              ...prev.sweep,
+                              profileAnchorMode: 'inner',
+                              alignPathToAnchor: false,
+                              profileOffsetXMm: 0,
+                              profileOffsetYMm: 0,
+                              profileRotationDeg: 0,
+                              mirrorProfile: false,
+                            },
+                          }))
+                        }
+                      />
+                    </>
+                  )}
 
                 {/* Independent paths imported from a composition */}
                 {threeDState.sweep.pathKind === 'composition' &&
@@ -5426,6 +5636,71 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       Импортировать композицию в траекторию
                     </button>
                   </div>
+
+                  <ProfileBindingPanel
+                    compact
+                    title="Привязка профиля к траектории"
+                    anchorMode={threeDState.hybrid.profileAnchorMode ?? 'inner'}
+                    anchorGroupAriaLabel="Точка привязки профиля гибрида"
+                    offsetALabel="Смещ. X (мм)"
+                    offsetAAriaLabel="Смещение профиля X гибрида (мм)"
+                    offsetAValue={threeDState.hybrid.profileOffsetXMm ?? 0}
+                    offsetBLabel="Смещ. Y (мм)"
+                    offsetBAriaLabel="Смещение профиля Y гибрида (мм)"
+                    offsetBValue={threeDState.hybrid.profileOffsetYMm ?? 0}
+                    rotationLabel="Поворот сечения (°)"
+                    rotationAriaLabel="Поворот сечения гибрида (°)"
+                    rotationSliderAriaLabel="Ползунок поворота сечения гибрида"
+                    rotationDeg={threeDState.hybrid.profileRotationDeg ?? 0}
+                    mirrorProfile={Boolean(threeDState.hybrid.mirrorProfile)}
+                    mirrorAriaLabel="Зеркально отразить профиль гибрида"
+                    onChangeAnchorMode={(mode) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        hybrid: { ...prev.hybrid, profileAnchorMode: mode },
+                      }))
+                    }
+                    onChangeOffsetA={(val) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        hybrid: { ...prev.hybrid, profileOffsetXMm: val },
+                      }))
+                    }
+                    onChangeOffsetB={(val) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        hybrid: { ...prev.hybrid, profileOffsetYMm: val },
+                      }))
+                    }
+                    onChangeRotationDeg={(deg) =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        hybrid: { ...prev.hybrid, profileRotationDeg: deg },
+                      }))
+                    }
+                    onToggleMirror={() =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        hybrid: {
+                          ...prev.hybrid,
+                          mirrorProfile: !prev.hybrid.mirrorProfile,
+                        },
+                      }))
+                    }
+                    onReset={() =>
+                      setThreeDState((prev) => ({
+                        ...prev,
+                        hybrid: {
+                          ...prev.hybrid,
+                          profileAnchorMode: 'inner',
+                          profileOffsetXMm: 0,
+                          profileOffsetYMm: 0,
+                          profileRotationDeg: 0,
+                          mirrorProfile: false,
+                        },
+                      }))
+                    }
+                  />
                 </div>
               </div>
             )}
@@ -6507,291 +6782,100 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   </div>
                 )}
 
-                {/* Profile Binding to Path */}
-                <div className="space-y-2.5 p-2.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold">Привязка профиля к пути</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setThreeDState((prev) => ({
-                          ...prev,
-                          opening: {
-                            ...prev.opening,
-                            profileDepthMm: null,
-                            profileWidthMm: null,
-                            lockProportions: true,
-                            rotationDeg: 0,
-                            mirrorProfile: false,
-                            anchorMode: 'inner',
-                            alignPathToAnchor: false,
-                            offsetOutwardMm: 0,
-                            offsetZMm: 0,
-                          },
-                        }))
-                      }
-                      className="text-[10px] text-slate-500 hover:text-slate-900 dark:hover:text-neutral-200 cursor-pointer"
-                    >
-                      Сбросить
-                    </button>
-                  </div>
-
-                  {/* Anchor mode */}
-                  <div className="space-y-1.5 text-xs">
-                    <span className="text-[11px] text-slate-600 dark:text-neutral-400">
-                      Точка привязки
-                    </span>
-                    <div
-                      role="group"
-                      aria-label="Точка привязки профиля"
-                      className="grid grid-cols-3 gap-1"
-                    >
-                      {(
-                        [
-                          ['inner', 'Внутр.'],
-                          ['center', 'Центр'],
-                          ['outer', 'Внеш.'],
-                        ] as Array<[OpeningAnchorMode, string]>
-                      ).map(([mode, lbl]) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          aria-pressed={
-                            !threeDState.opening.alignPathToAnchor &&
-                            threeDState.opening.anchorMode === mode
-                          }
-                          onClick={() =>
-                            setThreeDState((prev) => ({
-                              ...prev,
-                              opening: {
-                                ...prev.opening,
-                                anchorMode: mode,
-                                alignPathToAnchor: false,
-                              },
-                            }))
-                          }
-                          className={`py-1 px-1.5 rounded border text-[11px] cursor-pointer ${
-                            !threeDState.opening.alignPathToAnchor &&
-                            threeDState.opening.anchorMode === mode
-                              ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
-                              : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
-
-                    <button
-                      type="button"
-                      aria-pressed={Boolean(threeDState.opening.alignPathToAnchor)}
-                      onClick={() =>
-                        setThreeDState((prev) => {
-                          const nextActive = !prev.opening.alignPathToAnchor;
-                          return {
-                            ...prev,
-                            opening: {
-                              ...prev.opening,
-                              alignPathToAnchor: nextActive,
-                              ...(nextActive
-                                ? { offsetOutwardMm: 0, offsetZMm: 0 }
-                                : {}),
-                            },
-                          };
-                        })
-                      }
-                      className={`w-full py-1 px-2 rounded border text-[11px] cursor-pointer ${
-                        threeDState.opening.alignPathToAnchor
-                          ? 'bg-emerald-600 text-white border-emerald-600 font-semibold'
-                          : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
-                      }`}
-                    >
-                      Путь=точки привязки
-                    </button>
-                    {threeDState.opening.alignPathToAnchor && (
-                      <p className="text-[10px] text-emerald-700 dark:text-emerald-300 leading-snug">
-                        Линия пути совмещена с точкой привязки 2D-профиля.
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Outward & Z offsets */}
-                  <div className="space-y-1 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span>Смещение от пути (мм)</span>
-                      <input
-                        type="number"
-                        min={-300}
-                        max={300}
-                        step={5}
-                        aria-label="Смещение от пути (мм)"
-                        value={threeDState.opening.offsetOutwardMm}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (Number.isFinite(v)) {
-                            setThreeDState((prev) => ({
-                              ...prev,
-                              opening: {
-                                ...prev.opening,
-                                offsetOutwardMm: Math.max(-300, Math.min(300, v)),
-                              },
-                            }));
-                          }
-                        }}
-                        className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
-                      />
-                    </div>
-                    <input
-                      type="range"
-                      min={-300}
-                      max={300}
-                      step={5}
-                      aria-label="Ползунок смещения от пути"
-                      value={threeDState.opening.offsetOutwardMm}
-                      onChange={(e) =>
-                        setThreeDState((prev) => ({
-                          ...prev,
-                          opening: {
-                            ...prev.opening,
-                            offsetOutwardMm: Number(e.target.value),
-                          },
-                        }))
-                      }
-                      className="w-full accent-amber-600"
-                    />
-                  </div>
-
-                  <div className="space-y-1 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span>Вынос от стены Z (мм)</span>
-                      <input
-                        type="number"
-                        min={-200}
-                        max={200}
-                        step={5}
-                        aria-label="Вынос от стены Z (мм)"
-                        value={threeDState.opening.offsetZMm}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (Number.isFinite(v)) {
-                            setThreeDState((prev) => ({
-                              ...prev,
-                              opening: {
-                                ...prev.opening,
-                                offsetZMm: Math.max(-200, Math.min(200, v)),
-                              },
-                            }));
-                          }
-                        }}
-                        className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
-                      />
-                    </div>
-                    <input
-                      type="range"
-                      min={-200}
-                      max={200}
-                      step={5}
-                      aria-label="Ползунок выноса от стены Z"
-                      value={threeDState.opening.offsetZMm}
-                      onChange={(e) =>
-                        setThreeDState((prev) => ({
-                          ...prev,
-                          opening: {
-                            ...prev.opening,
-                            offsetZMm: Number(e.target.value),
-                          },
-                        }))
-                      }
-                      className="w-full accent-amber-600"
-                    />
-                  </div>
-
-                  {/* Rotation & mirror */}
-                  <div className="space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span>Поворот сечения (°)</span>
-                      <input
-                        type="number"
-                        min={-180}
-                        max={180}
-                        step={5}
-                        aria-label="Поворот сечения (°)"
-                        value={threeDState.opening.rotationDeg}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (Number.isFinite(v)) {
-                            setThreeDState((prev) => ({
-                              ...prev,
-                              opening: {
-                                ...prev.opening,
-                                rotationDeg: Math.max(-180, Math.min(180, v)),
-                              },
-                            }));
-                          }
-                        }}
-                        className="w-16 px-1.5 py-0.5 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 font-mono text-[11px] text-right"
-                      />
-                    </div>
-                    <input
-                      type="range"
-                      min={-180}
-                      max={180}
-                      step={5}
-                      aria-label="Ползунок поворота сечения"
-                      value={threeDState.opening.rotationDeg}
-                      onChange={(e) =>
-                        setThreeDState((prev) => ({
-                          ...prev,
-                          opening: {
-                            ...prev.opening,
-                            rotationDeg: Number(e.target.value),
-                          },
-                        }))
-                      }
-                      className="w-full accent-amber-600"
-                    />
-                    <div className="flex flex-wrap items-center gap-1">
-                      {[0, 90, 180, -90].map((deg) => (
-                        <button
-                          key={deg}
-                          type="button"
-                          onClick={() =>
-                            setThreeDState((prev) => ({
-                              ...prev,
-                              opening: { ...prev.opening, rotationDeg: deg },
-                            }))
-                          }
-                          className={`px-1.5 py-0.5 rounded border text-[10px] font-mono cursor-pointer ${
-                            threeDState.opening.rotationDeg === deg
-                              ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
-                              : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
-                          }`}
-                        >
-                          {deg}°
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        aria-pressed={threeDState.opening.mirrorProfile}
-                        onClick={() =>
-                          setThreeDState((prev) => ({
-                            ...prev,
-                            opening: {
-                              ...prev.opening,
-                              mirrorProfile: !prev.opening.mirrorProfile,
-                            },
-                          }))
-                        }
-                        className={`ml-auto px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
-                          threeDState.opening.mirrorProfile
-                            ? 'bg-amber-600 text-white border-amber-600 font-semibold'
-                            : 'bg-white dark:bg-neutral-900 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
-                        }`}
-                      >
-                        Зеркально
-                      </button>
-                    </div>
-                  </div>
+                {/* Profile Binding to Path (shared component) */}
+                <ProfileBindingPanel
+                  title="Привязка профиля к пути"
+                  anchorMode={threeDState.opening.anchorMode}
+                  alignPathToAnchor={Boolean(threeDState.opening.alignPathToAnchor)}
+                  showAlignToAnchorToggle
+                  anchorGroupAriaLabel="Точка привязки профиля"
+                  offsetALabel="Смещение от пути (мм)"
+                  offsetAAriaLabel="Смещение от пути (мм)"
+                  offsetASliderAriaLabel="Ползунок смещения от пути"
+                  offsetAValue={threeDState.opening.offsetOutwardMm}
+                  offsetAMin={-300}
+                  offsetAMax={300}
+                  offsetBLabel="Вынос от стены Z (мм)"
+                  offsetBAriaLabel="Вынос от стены Z (мм)"
+                  offsetBSliderAriaLabel="Ползунок выноса от стены Z"
+                  offsetBValue={threeDState.opening.offsetZMm}
+                  offsetBMin={-200}
+                  offsetBMax={200}
+                  rotationLabel="Поворот сечения (°)"
+                  rotationAriaLabel="Поворот сечения (°)"
+                  rotationSliderAriaLabel="Ползунок поворота сечения"
+                  rotationDeg={threeDState.opening.rotationDeg}
+                  mirrorProfile={threeDState.opening.mirrorProfile}
+                  onChangeAnchorMode={(mode) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      opening: {
+                        ...prev.opening,
+                        anchorMode: mode,
+                        alignPathToAnchor: false,
+                      },
+                    }))
+                  }
+                  onToggleAlignPathToAnchor={() =>
+                    setThreeDState((prev) => {
+                      const nextActive = !prev.opening.alignPathToAnchor;
+                      return {
+                        ...prev,
+                        opening: {
+                          ...prev.opening,
+                          alignPathToAnchor: nextActive,
+                          ...(nextActive
+                            ? { offsetOutwardMm: 0, offsetZMm: 0 }
+                            : {}),
+                        },
+                      };
+                    })
+                  }
+                  onChangeOffsetA={(val) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      opening: { ...prev.opening, offsetOutwardMm: val },
+                    }))
+                  }
+                  onChangeOffsetB={(val) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      opening: { ...prev.opening, offsetZMm: val },
+                    }))
+                  }
+                  onChangeRotationDeg={(deg) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      opening: { ...prev.opening, rotationDeg: deg },
+                    }))
+                  }
+                  onToggleMirror={() =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      opening: {
+                        ...prev.opening,
+                        mirrorProfile: !prev.opening.mirrorProfile,
+                      },
+                    }))
+                  }
+                  onReset={() =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      opening: {
+                        ...prev.opening,
+                        profileDepthMm: null,
+                        profileWidthMm: null,
+                        lockProportions: true,
+                        rotationDeg: 0,
+                        mirrorProfile: false,
+                        anchorMode: 'inner',
+                        alignPathToAnchor: false,
+                        offsetOutwardMm: 0,
+                        offsetZMm: 0,
+                      },
+                    }))
+                  }
+                >
 
                   {/* Section dimensions (scale) */}
                   {(() => {
@@ -6918,7 +7002,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       </div>
                     );
                   })()}
-                </div>
+                </ProfileBindingPanel>
 
                 {/* Sandrik (top horizontal cornice with 90-degree horizontal returns to wall plane) */}
                 <div className="space-y-2 p-2.5 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70">
@@ -7518,6 +7602,15 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 </div>
               </div>
             )}
+            {tessResult && (
+              <div className="pt-2">
+                <GeometryDiagnosticsBadge
+                  label="Диагностика 3D-сетки"
+                  okText="Норма · герметично"
+                  issues={meshDiagnostics.issues}
+                />
+              </div>
+            )}
           </div>
 
           {/* Interactive Source Profile Elements List (for all non-hybrid modes) */}
@@ -8038,6 +8131,13 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 <span className="px-2 py-0.5 rounded border border-amber-400 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-medium">
                   LOD понижен
                 </span>
+              )}
+              {tessResult && (
+                <GeometryDiagnosticsBadge
+                  compact
+                  label="Диагностика 3D-сетки"
+                  issues={meshDiagnostics.issues}
+                />
               )}
               {selectedElementId && (
                 <span className="px-2 py-0.5 rounded border border-amber-500 bg-white dark:bg-neutral-900 text-amber-700 dark:text-amber-300 text-[11px] font-medium">

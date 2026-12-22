@@ -40,6 +40,26 @@ import {
   type CompositionPathCurveSpec,
   type SavedComposition,
 } from '@/lib/composition';
+import {
+  PROJECT_FORMAT_ID,
+  PROJECT_SCHEMA_VERSION,
+  cloneProjectSnapshot,
+  exportProjectZip,
+  getProjectStorageAdapter,
+  importProjectZip,
+  makeProjectId,
+  parseProjectJson,
+  sanitizeProjectFileName,
+  serializeProjectJson,
+  triggerBinaryDownload,
+  type OrdoLabProjectMeta,
+  type OrdoLabProjectSnapshot,
+  type OrdoLabProjectSummary,
+  type OrdoLabProjectVersion,
+  type ProjectStorageAdapter,
+} from '@/lib/project-storage';
+
+export type ProjectSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
 export type UnitMode = 'parts' | 'mm';
 export type ViewportTheme = 'light' | 'dark';
@@ -439,14 +459,36 @@ interface CadSessionContextValue {
   setSavedCompositions: React.Dispatch<React.SetStateAction<SavedComposition[]>>;
   activeComposition: SavedComposition;
   setActiveComposition: React.Dispatch<React.SetStateAction<SavedComposition>>;
+  projectMeta: OrdoLabProjectMeta;
+  projectList: OrdoLabProjectSummary[];
+  projectVersions: OrdoLabProjectVersion[];
+  projectSaveStatus: ProjectSaveStatus;
+  projectLastSavedAt: string | null;
+  projectStorageBackend: 'indexeddb' | 'memory';
+  buildProjectSnapshot: () => OrdoLabProjectSnapshot;
+  updateProjectMeta: (patch: Partial<Omit<OrdoLabProjectMeta, 'id' | 'createdAt'>>) => void;
+  createNewProject: (name: string) => Promise<void>;
+  switchProject: (projectId: string) => Promise<void>;
+  duplicateProject: (projectId: string) => Promise<OrdoLabProjectMeta | null>;
+  deleteProject: (projectId: string) => Promise<void>;
+  saveProjectVersion: (label: string, kind?: 'auto' | 'manual') => Promise<void>;
+  restoreProjectVersion: (versionId: string) => Promise<void>;
+  deleteProjectVersion: (versionId: string) => Promise<void>;
+  exportProjectAsJson: () => void;
+  exportProjectAsZip: () => Promise<void>;
+  importProjectFromFile: (
+    file: File
+  ) => Promise<{ ok: boolean; name?: string; error?: string }>;
 }
 
 const CadSessionContext = createContext<CadSessionContextValue | null>(null);
 
 export default function CadSessionProvider({
   children,
+  storageAdapter,
 }: {
   children: React.ReactNode;
+  storageAdapter?: ProjectStorageAdapter;
 }) {
   const [dataset, setDataset] = useState<PartsDataset>(DEFAULT_PARTS_DATASET);
   const [history, setHistory] = useState<DrawingHistoryState>(() => ({
@@ -524,21 +566,124 @@ export default function CadSessionProvider({
     })
   );
   const compositionsHydratedRef = useRef(false);
+  const projectHydratedRef = useRef(false);
+  const lastAutoVersionAtRef = useRef<number>(0);
+  const userEditedBeforeHydrationRef = useRef(false);
+  const adapter = useMemo(
+    () => storageAdapter ?? getProjectStorageAdapter(),
+    [storageAdapter]
+  );
 
+  const [projectMeta, setProjectMeta] = useState<OrdoLabProjectMeta>(() => {
+    const now = new Date().toISOString();
+    return {
+      id: 'proj-default',
+      name: 'Тосканский ордер (основной)',
+      description: 'Рабочий проект OrdoLab: библиотека примитивов, профиль, композиции и настройки 3D.',
+      tags: ['ордер', 'тосканский'],
+      sources: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+  });
+  const [projectList, setProjectList] = useState<OrdoLabProjectSummary[]>([]);
+  const [projectVersions, setProjectVersions] = useState<OrdoLabProjectVersion[]>([]);
+  const [projectSaveStatus, setProjectSaveStatus] = useState<ProjectSaveStatus>('idle');
+  const [projectLastSavedAt, setProjectLastSavedAt] = useState<string | null>(null);
+
+  const buildProjectSnapshot = useMemo(() => {
+    return (): OrdoLabProjectSnapshot => ({
+      format: PROJECT_FORMAT_ID,
+      schemaVersion: PROJECT_SCHEMA_VERSION,
+      meta: { ...projectMeta },
+      library: {
+        dataset,
+        customConstructionMethods,
+        methodSourceOverrides,
+      },
+      profile: {
+        drawing: history.present,
+        unitMode,
+        scaleSizeTarget,
+      },
+      compositions: {
+        savedCompositions,
+        activeComposition,
+      },
+      threeDState,
+      primitiveState: {
+        splineNodes: primitiveSplineNodes,
+        underlay: primitiveUnderlay,
+      },
+    });
+  }, [
+    activeComposition,
+    customConstructionMethods,
+    dataset,
+    history.present,
+    methodSourceOverrides,
+    primitiveSplineNodes,
+    primitiveUnderlay,
+    projectMeta,
+    savedCompositions,
+    scaleSizeTarget,
+    threeDState,
+    unitMode,
+  ]);
+
+  const applyProjectSnapshot = React.useCallback((snap: OrdoLabProjectSnapshot) => {
+    const cloned = cloneProjectSnapshot(snap);
+    setProjectMeta(cloned.meta);
+    setDataset(cloned.library.dataset);
+    setCustomConstructionMethods(cloned.library.customConstructionMethods);
+    setMethodSourceOverrides(cloned.library.methodSourceOverrides);
+    setHistory({
+      past: [],
+      present: cloned.profile.drawing,
+      future: [],
+      lastEditMeta: null,
+    });
+    setUnitMode(cloned.profile.unitMode);
+    setScaleSizeTarget(cloned.profile.scaleSizeTarget);
+    setSavedCompositions(cloned.compositions.savedCompositions);
+    setActiveComposition(cloned.compositions.activeComposition);
+    setThreeDState(cloned.threeDState);
+    setPrimitiveSplineNodes(cloned.primitiveState.splineNodes);
+    setPrimitiveUnderlay(cloned.primitiveState.underlay);
+    setHasInitialFit(false);
+    setSelectedId(null);
+    setSelectionAnchorId(null);
+    setSelectedGroupIds([]);
+  }, []);
+
+  const refreshProjectLists = React.useCallback(
+    async (activeId: string) => {
+      const [list, vers] = await Promise.all([
+        adapter.listProjects(),
+        adapter.listVersions(activeId),
+      ]);
+      setProjectList(list);
+      setProjectVersions(vers);
+    },
+    [adapter]
+  );
+
+  // Hydrate compositions from legacy localStorage & hydrate active project from IndexedDB
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
       try {
         const rawSaved = window.localStorage.getItem('ordolab-saved-compositions-v1');
         if (rawSaved) {
           const parsed = parseCompositionJson(rawSaved);
-          if (parsed.compositions.length > 0) {
+          if (parsed.compositions.length > 0 && !userEditedBeforeHydrationRef.current) {
             setSavedCompositions(parsed.compositions);
           }
         }
         const rawActive = window.localStorage.getItem('ordolab-active-composition-v1');
         if (rawActive) {
           const parsedActive = parseCompositionJson(rawActive);
-          if (parsedActive.compositions[0]) {
+          if (parsedActive.compositions[0] && !userEditedBeforeHydrationRef.current) {
             setActiveComposition(parsedActive.compositions[0]);
           }
         }
@@ -547,9 +692,313 @@ export default function CadSessionProvider({
       } finally {
         compositionsHydratedRef.current = true;
       }
+
+      try {
+        const activeId = await adapter.getActiveProjectId();
+        if (cancelled) return;
+        if (activeId) {
+          const existing = await adapter.getProject(activeId);
+          if (cancelled) return;
+          if (existing && !userEditedBeforeHydrationRef.current) {
+            applyProjectSnapshot(existing);
+            setProjectLastSavedAt(existing.meta.updatedAt);
+            await refreshProjectLists(existing.meta.id);
+            projectHydratedRef.current = true;
+            setProjectSaveStatus('saved');
+            return;
+          }
+        }
+        const seedSnap = buildProjectSnapshot();
+        await adapter.saveProject(seedSnap);
+        await adapter.setActiveProjectId(seedSnap.meta.id);
+        if (!cancelled) {
+          setProjectLastSavedAt(seedSnap.meta.updatedAt);
+          await refreshProjectLists(seedSnap.meta.id);
+          setProjectSaveStatus('saved');
+        }
+      } catch {
+        if (!cancelled) setProjectSaveStatus('error');
+      } finally {
+        projectHydratedRef.current = true;
+      }
     }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // Run hydration once per adapter mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adapter]);
+
+  // Debounced autosave into IndexedDB whenever any project slice changes
+  useEffect(() => {
+    if (!projectHydratedRef.current) {
+      userEditedBeforeHydrationRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      setProjectSaveStatus('saving');
+      try {
+        const nowIso = new Date().toISOString();
+        const snap = buildProjectSnapshot();
+        snap.meta = { ...snap.meta, updatedAt: nowIso };
+        await adapter.saveProject(snap);
+        await adapter.setActiveProjectId(snap.meta.id);
+
+        // Save an automatic version snapshot at most once every 5 minutes
+        const nowMs = Date.now();
+        if (nowMs - lastAutoVersionAtRef.current >= 5 * 60 * 1000) {
+          lastAutoVersionAtRef.current = nowMs;
+          await adapter.saveVersion(snap, {
+            label: `Автосохранение`,
+            kind: 'auto',
+          });
+        }
+        setProjectLastSavedAt(nowIso);
+        setProjectSaveStatus('saved');
+        await refreshProjectLists(snap.meta.id);
+      } catch {
+        setProjectSaveStatus('error');
+      }
+    }, 1200);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [
+    adapter,
+    buildProjectSnapshot,
+    refreshProjectLists,
+  ]);
+
+  const updateProjectMeta = React.useCallback(
+    (patch: Partial<Omit<OrdoLabProjectMeta, 'id' | 'createdAt'>>) => {
+      setProjectMeta((prev) => ({
+        ...prev,
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      }));
+    },
+    []
+  );
+
+  const createNewProject = React.useCallback(
+    async (name: string) => {
+      // Persist current project before switching
+      const curSnap = buildProjectSnapshot();
+      await adapter.saveProject(curSnap);
+
+      const now = new Date().toISOString();
+      const newMeta: OrdoLabProjectMeta = {
+        id: makeProjectId('proj'),
+        name: name.trim() || 'Новый проект',
+        description: '',
+        tags: [],
+        sources: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const newSnap: OrdoLabProjectSnapshot = {
+        format: PROJECT_FORMAT_ID,
+        schemaVersion: PROJECT_SCHEMA_VERSION,
+        meta: newMeta,
+        library: {
+          dataset: DEFAULT_PARTS_DATASET,
+          customConstructionMethods: [],
+          methodSourceOverrides: {},
+        },
+        profile: {
+          drawing: {
+            elements: PRESET_TUSCAN_PEDESTAL.elements,
+            profileName: PRESET_TUSCAN_PEDESTAL.name,
+            partMm: 10,
+            moduleParts: 12,
+            startXParts: PRESET_TUSCAN_PEDESTAL.startXParts,
+            closeContour: PRESET_TUSCAN_PEDESTAL.close,
+            anchorPoint: {
+              elementId: PRESET_TUSCAN_PEDESTAL.elements[0].id,
+              edge: 'start',
+            },
+          },
+          unitMode: 'parts',
+          scaleSizeTarget: 'part',
+        },
+        compositions: {
+          savedCompositions: DEFAULT_COMPOSITION_TEMPLATES.map((tpl) => ({
+            ...tpl,
+            primitives: tpl.primitives.map((p) => ({ ...p })),
+            groups: tpl.groups.map((g) => ({ ...g })),
+          })),
+          activeComposition: {
+            ...DEFAULT_COMPOSITION_TEMPLATES[0],
+            id: makeProjectId('comp'),
+            primitives: DEFAULT_COMPOSITION_TEMPLATES[0].primitives.map((p) => ({ ...p })),
+            groups: DEFAULT_COMPOSITION_TEMPLATES[0].groups.map((g) => ({ ...g })),
+          },
+        },
+        threeDState: DEFAULT_THREE_D_STATE,
+        primitiveState: { splineNodes: [], underlay: null },
+      };
+      await adapter.saveProject(newSnap);
+      await adapter.saveVersion(newSnap, { label: 'Начальное состояние', kind: 'manual' });
+      await adapter.setActiveProjectId(newSnap.meta.id);
+      applyProjectSnapshot(newSnap);
+      setProjectLastSavedAt(now);
+      setProjectSaveStatus('saved');
+      await refreshProjectLists(newSnap.meta.id);
+    },
+    [adapter, applyProjectSnapshot, buildProjectSnapshot, refreshProjectLists]
+  );
+
+  const switchProject = React.useCallback(
+    async (projectId: string) => {
+      const target = await adapter.getProject(projectId);
+      if (!target) return;
+      await adapter.saveProject(buildProjectSnapshot());
+      await adapter.setActiveProjectId(projectId);
+      applyProjectSnapshot(target);
+      setProjectLastSavedAt(target.meta.updatedAt);
+      setProjectSaveStatus('saved');
+      await refreshProjectLists(projectId);
+    },
+    [adapter, applyProjectSnapshot, buildProjectSnapshot, refreshProjectLists]
+  );
+
+  const duplicateProject = React.useCallback(
+    async (projectId: string): Promise<OrdoLabProjectMeta | null> => {
+      const src =
+        projectId === projectMeta.id
+          ? buildProjectSnapshot()
+          : await adapter.getProject(projectId);
+      if (!src) return null;
+      const now = new Date().toISOString();
+      const dup = cloneProjectSnapshot(src);
+      dup.meta = {
+        ...dup.meta,
+        id: makeProjectId('proj'),
+        name: `${src.meta.name} (копия)`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await adapter.saveProject(dup);
+      await refreshProjectLists(projectMeta.id);
+      return dup.meta;
+    },
+    [adapter, buildProjectSnapshot, projectMeta.id, refreshProjectLists]
+  );
+
+  const deleteProject = React.useCallback(
+    async (projectId: string) => {
+      await adapter.deleteProject(projectId);
+      const remaining = await adapter.listProjects();
+      if (projectId === projectMeta.id) {
+        if (remaining.length > 0) {
+          const next = await adapter.getProject(remaining[0].id);
+          if (next) {
+            await adapter.setActiveProjectId(next.meta.id);
+            applyProjectSnapshot(next);
+            setProjectLastSavedAt(next.meta.updatedAt);
+            await refreshProjectLists(next.meta.id);
+            return;
+          }
+        }
+        await createNewProject('Основной проект');
+        return;
+      }
+      await refreshProjectLists(projectMeta.id);
+    },
+    [adapter, applyProjectSnapshot, createNewProject, projectMeta.id, refreshProjectLists]
+  );
+
+  const saveProjectVersion = React.useCallback(
+    async (label: string, kind: 'auto' | 'manual' = 'manual') => {
+      const snap = buildProjectSnapshot();
+      snap.meta = { ...snap.meta, updatedAt: new Date().toISOString(), lastVersionLabel: label };
+      await adapter.saveProject(snap);
+      await adapter.saveVersion(snap, { label, kind });
+      setProjectLastSavedAt(snap.meta.updatedAt);
+      setProjectSaveStatus('saved');
+      await refreshProjectLists(snap.meta.id);
+    },
+    [adapter, buildProjectSnapshot, refreshProjectLists]
+  );
+
+  const restoreProjectVersion = React.useCallback(
+    async (versionId: string) => {
+      const target = projectVersions.find((v) => v.versionId === versionId);
+      if (!target) return;
+      const restored = cloneProjectSnapshot(target.snapshot);
+      restored.meta = {
+        ...restored.meta,
+        updatedAt: new Date().toISOString(),
+      };
+      await adapter.saveProject(restored);
+      applyProjectSnapshot(restored);
+      setProjectLastSavedAt(restored.meta.updatedAt);
+      setProjectSaveStatus('saved');
+      await refreshProjectLists(restored.meta.id);
+    },
+    [adapter, applyProjectSnapshot, projectVersions, refreshProjectLists]
+  );
+
+  const deleteProjectVersion = React.useCallback(
+    async (versionId: string) => {
+      await adapter.deleteVersion(versionId);
+      await refreshProjectLists(projectMeta.id);
+    },
+    [adapter, projectMeta.id, refreshProjectLists]
+  );
+
+  const exportProjectAsJson = React.useCallback(() => {
+    const snap = buildProjectSnapshot();
+    const json = serializeProjectJson(snap);
+    const fileName = sanitizeProjectFileName(snap.meta.name, '.ordolab.json');
+    triggerBinaryDownload(json, fileName, 'application/json;charset=utf-8');
+  }, [buildProjectSnapshot]);
+
+  const exportProjectAsZip = React.useCallback(async () => {
+    const snap = buildProjectSnapshot();
+    const zipBytes = await exportProjectZip(snap);
+    const copy = new Uint8Array(zipBytes.byteLength);
+    copy.set(zipBytes);
+    const fileName = sanitizeProjectFileName(snap.meta.name, '.zip');
+    triggerBinaryDownload(copy.buffer, fileName, 'application/zip');
+  }, [buildProjectSnapshot]);
+
+  const importProjectFromFile = React.useCallback(
+    async (
+      file: File
+    ): Promise<{ ok: boolean; name?: string; error?: string }> => {
+      try {
+        const lower = file.name.toLowerCase();
+        const result = lower.endsWith('.zip')
+          ? await importProjectZip(await file.arrayBuffer())
+          : parseProjectJson(await file.text());
+        if (!result.project) {
+          return { ok: false, error: result.error || 'Некорректный файл проекта.' };
+        }
+        const imported = cloneProjectSnapshot(result.project);
+        const now = new Date().toISOString();
+        imported.meta = {
+          ...imported.meta,
+          id: makeProjectId('proj'),
+          updatedAt: now,
+        };
+        await adapter.saveProject(imported);
+        await adapter.saveVersion(imported, { label: 'Импорт из файла', kind: 'manual' });
+        await adapter.setActiveProjectId(imported.meta.id);
+        applyProjectSnapshot(imported);
+        setProjectLastSavedAt(now);
+        setProjectSaveStatus('saved');
+        await refreshProjectLists(imported.meta.id);
+        return { ok: true, name: imported.meta.name };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : 'Ошибка импорта файла проекта.',
+        };
+      }
+    },
+    [adapter, applyProjectSnapshot, refreshProjectLists]
+  );
 
   useEffect(() => {
     if (!compositionsHydratedRef.current) return;
@@ -641,6 +1090,24 @@ export default function CadSessionProvider({
       setSavedCompositions,
       activeComposition,
       setActiveComposition,
+      projectMeta,
+      projectList,
+      projectVersions,
+      projectSaveStatus,
+      projectLastSavedAt,
+      projectStorageBackend: adapter.backend,
+      buildProjectSnapshot,
+      updateProjectMeta,
+      createNewProject,
+      switchProject,
+      duplicateProject,
+      deleteProject,
+      saveProjectVersion,
+      restoreProjectVersion,
+      deleteProjectVersion,
+      exportProjectAsJson,
+      exportProjectAsZip,
+      importProjectFromFile,
     }),
     [
       dataset,
@@ -675,6 +1142,24 @@ export default function CadSessionProvider({
       threeDState,
       savedCompositions,
       activeComposition,
+      projectMeta,
+      projectList,
+      projectVersions,
+      projectSaveStatus,
+      projectLastSavedAt,
+      adapter.backend,
+      buildProjectSnapshot,
+      updateProjectMeta,
+      createNewProject,
+      switchProject,
+      duplicateProject,
+      deleteProject,
+      saveProjectVersion,
+      restoreProjectVersion,
+      deleteProjectVersion,
+      exportProjectAsJson,
+      exportProjectAsZip,
+      importProjectFromFile,
     ]
   );
 

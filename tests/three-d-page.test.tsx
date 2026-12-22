@@ -66,7 +66,7 @@ describe('/3d ThreeDViewer smoke test', () => {
     dom = null;
   });
 
-  it('renders 3D workspace panels, operators, lighting controls, and disabled STEP/IFC tooltips', () => {
+  it('renders 3D workspace panels, operators, lighting controls, and disabled STEP/IFC tooltips', async () => {
     const view = render(
       React.createElement(
         CadSessionProvider,
@@ -191,7 +191,11 @@ describe('/3d ThreeDViewer smoke test', () => {
     ) as HTMLInputElement;
     assert.equal(aoCheckbox.checked, false);
 
-    assert.ok(view.getByLabelText('Оценка параметров экспорта'));
+    assert.equal(view.queryByLabelText('Оценка параметров экспорта'), null);
+    fireEvent.click(
+      view.getByRole('button', { name: 'Рассчитать размер экспорта' })
+    );
+    assert.ok(await view.findByLabelText('Оценка параметров экспорта'));
     assert.ok(view.getByRole('button', { name: 'Экспорт .glb' }));
     assert.ok(view.getByRole('button', { name: 'Экспорт .stl' }));
     const stepBtn = view.getByRole('button', { name: 'STEP (скоро)' });

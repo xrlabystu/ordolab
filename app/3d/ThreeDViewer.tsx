@@ -107,11 +107,10 @@ import {
 } from '@/lib/three-d/worker-client';
 import {
   downloadBinaryFile,
-  estimateExportStats,
-  exportGLB,
-  exportSTL,
   type ExportContextMetadata,
-} from '@/lib/three-d/exporters';
+  type ExportSizeEstimate,
+} from '@/lib/three-d/export-utils';
+import type { WebGpuPathTracerSession } from '@/lib/three-d/webgpu-pathtracer';
 import {
   DEFAULT_COMPOSITION_TEMPLATES,
   PRIMITIVE_KIND_LABELS,
@@ -912,10 +911,15 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     dripDraftFlipSide,
   ]);
 
-  // Path tracing state
+  // Path tracing state (strictly gated behind explicit user activation)
+  const [pathTraceArmed, setPathTraceArmed] = useState(false);
+  const [pathTraceLoading, setPathTraceLoading] = useState(false);
   const [pathTracePaused, setPathTracePaused] = useState(false);
   const [pathTraceSamples, setPathTraceSamples] = useState(0);
   const [pathTraceStatus, setPathTraceStatus] = useState<string | null>(null);
+  const pathTraceSessionRef = useRef<WebGpuPathTracerSession | null>(null);
+  const pathTracePausedRef = useRef(false);
+  const exportersModuleRef = useRef<typeof import('@/lib/three-d/exporters') | null>(null);
 
   const effectiveLod: LodLevel =
     threeDState.manualLod === 'auto' ? currentLod : threeDState.manualLod;
@@ -2751,152 +2755,75 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     tessResult,
   ]);
 
-  // Experimental WebGPU Path Tracer Effect
+  // Sync pause state into active WebGPU Path Tracer without recreating GPU resources
   useEffect(() => {
-    if (threeDState.lightingMode !== 'pathtraced') {
-      return;
-    }
-    if (!webGpuSupported || threeDState.mobileMode) {
+    pathTracePausedRef.current = pathTracePaused;
+    pathTraceSessionRef.current?.setPaused(pathTracePaused);
+  }, [pathTracePaused]);
+
+  // Lazily loaded WebGPU Path Tracer (runs ONLY after explicit user activation)
+  useEffect(() => {
+    if (
+      threeDState.lightingMode !== 'pathtraced' ||
+      !pathTraceArmed ||
+      !webGpuSupported ||
+      threeDState.mobileMode
+    ) {
       return;
     }
 
     const ptCanvas = pathTraceCanvasRef.current;
-    const sourceGroup = modelGroupRef.current;
     const mainCamera = cameraRef.current;
     const controls = controlsRef.current;
     const container = viewportContainerRef.current;
-    if (!ptCanvas || !sourceGroup || !mainCamera || !container || !tessResult) {
+    if (!ptCanvas || !mainCamera || !container || !tessResult) {
       return;
     }
 
     let cancelled = false;
-    let ptRaf = 0;
-    let tracer: {
-      setScene: (s: THREE.Scene, c: THREE.Camera) => Promise<void>;
-      renderSample: () => void;
-      updateCamera: () => void;
-      reset: () => void;
-      pause: boolean;
-      maxSamples: number;
-      getSampleCountsAsync: () => Promise<{ avg: number }>;
-      dispose: () => void;
-    } | null = null;
-    let gpuRenderer: {
-      init: () => Promise<void>;
-      setSize: (w: number, h: number, updateStyle?: boolean) => void;
-      dispose: () => void;
-    } | null = null;
+    let session: WebGpuPathTracerSession | null = null;
 
     const run = async () => {
       try {
-        setPathTraceStatus('Инициализация WebGPU трассировщика…');
-        const threeWebGpu = (await import('three/webgpu')) as unknown as {
-          WebGPURenderer: new (opts: {
-            canvas: HTMLCanvasElement;
-            antialias?: boolean;
-          }) => typeof gpuRenderer;
-        };
-        const { WebGPUPathTracer } = await import('three-gpu-pathtracer/webgpu');
-
+        setPathTraceLoading(true);
+        setPathTraceStatus('Загрузка WebGPU трассировщика…');
+        const { startWebGpuPathTracer } = await import(
+          '@/lib/three-d/webgpu-pathtracer'
+        );
         if (cancelled) return;
-        const w = Math.max(120, container.clientWidth);
-        const h = Math.max(120, container.clientHeight);
-        ptCanvas.width = w;
-        ptCanvas.height = h;
 
-        const webgpuRenderer = new threeWebGpu.WebGPURenderer({
+        const isSw = rendererRef.current?.getContext()
+          ? detectIsSoftwareWebGL(rendererRef.current.getContext())
+          : false;
+
+        session = await startWebGpuPathTracer({
           canvas: ptCanvas,
-          antialias: true,
+          container,
+          camera: mainCamera,
+          tessResult,
+          isDarkUi,
+          lightPosition: dirLightRef.current?.position,
+          maxSamples: isSw ? 32 : 128,
+          initialPaused: pathTracePausedRef.current,
+          onStatus: (status) => {
+            if (!cancelled) setPathTraceStatus(status);
+          },
+          onSamples: (samples) => {
+            if (!cancelled) setPathTraceSamples(samples);
+          },
+          onCameraChangeSubscribe: (listener) => {
+            controls?.addEventListener('change', listener);
+            return () => controls?.removeEventListener('change', listener);
+          },
+          isCancelled: () => cancelled,
         });
-        if (!webgpuRenderer) throw new Error('WebGPURenderer unavailable');
-        await webgpuRenderer.init();
+
         if (cancelled) {
-          webgpuRenderer.dispose();
+          session?.dispose();
+          session = null;
           return;
         }
-        webgpuRenderer.setSize(w, h, false);
-        gpuRenderer = webgpuRenderer;
-
-        const ptScene = new THREE.Scene();
-        ptScene.background = new THREE.Color(isDarkUi ? '#0f1115' : '#f1f5f9');
-
-        const cloneGeo = new THREE.BufferGeometry();
-        cloneGeo.setAttribute(
-          'position',
-          new THREE.BufferAttribute(tessResult.positions, 3)
-        );
-        cloneGeo.setAttribute(
-          'normal',
-          new THREE.BufferAttribute(tessResult.normals, 3)
-        );
-        cloneGeo.setIndex(new THREE.BufferAttribute(tessResult.indices, 1));
-
-        const ptMat = new THREE.MeshStandardMaterial({
-          color: '#e7e0d2',
-          roughness: 0.65,
-          metalness: 0.05,
-        });
-        const ptMesh = new THREE.Mesh(cloneGeo, ptMat);
-        ptScene.add(ptMesh);
-
-        const ptLight = new THREE.DirectionalLight('#fff9ef', 2.4);
-        if (dirLightRef.current) {
-          ptLight.position.copy(dirLightRef.current.position);
-        } else {
-          ptLight.position.set(300, 450, 300);
-        }
-        ptScene.add(ptLight);
-        ptScene.add(new THREE.AmbientLight('#ffffff', 0.4));
-
-        const pt = new WebGPUPathTracer(
-          webgpuRenderer as unknown as ConstructorParameters<typeof WebGPUPathTracer>[0]
-        );
-        const isSw =
-          rendererRef.current?.getContext()
-            ? detectIsSoftwareWebGL(rendererRef.current.getContext())
-            : false;
-        pt.maxSamples = isSw ? 32 : 128;
-        pt.pause = pathTracePaused;
-        await pt.setScene(ptScene, mainCamera);
-        if (cancelled) {
-          pt.dispose();
-          webgpuRenderer.dispose();
-          return;
-        }
-        tracer = pt;
-        setPathTraceStatus('Активно');
-
-        const onCamMove = () => {
-          if (!tracer) return;
-          tracer.updateCamera();
-          tracer.reset();
-        };
-        controls?.addEventListener('change', onCamMove);
-
-        let sampleTick = 0;
-        const step = async () => {
-          if (cancelled || !tracer) return;
-          if (!document.hidden && !tracer.pause) {
-            tracer.renderSample();
-            sampleTick++;
-            if (sampleTick % 4 === 0) {
-              try {
-                const counts = await tracer.getSampleCountsAsync();
-                if (!cancelled) setPathTraceSamples(Math.round(counts.avg));
-              } catch {
-                // ignore sample polling error
-              }
-            }
-          }
-          ptRaf = window.requestAnimationFrame(() => {
-            void step();
-          });
-        };
-        void step();
-
-        return () => {
-          controls?.removeEventListener('change', onCamMove);
-        };
+        pathTraceSessionRef.current = session;
       } catch (err) {
         if (!cancelled) {
           setPathTraceStatus(
@@ -2905,29 +2832,27 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               : 'Не удалось запустить WebGPU трассировку'
           );
         }
+      } finally {
+        if (!cancelled) setPathTraceLoading(false);
       }
-      return undefined;
     };
 
-    let cleanupCamListener: (() => void) | undefined;
-    void run().then((fn) => {
-      cleanupCamListener = fn;
-    });
+    void run();
 
     return () => {
       cancelled = true;
-      if (ptRaf) window.cancelAnimationFrame(ptRaf);
-      cleanupCamListener?.();
-      tracer?.dispose();
-      gpuRenderer?.dispose();
+      session?.dispose();
+      if (pathTraceSessionRef.current === session) {
+        pathTraceSessionRef.current = null;
+      }
     };
   }, [
     threeDState.lightingMode,
     threeDState.mobileMode,
+    pathTraceArmed,
     webGpuSupported,
     tessResult,
     isDarkUi,
-    pathTracePaused,
   ]);
 
   // Pointer click (select element) vs double click (smooth zoom)
@@ -3235,7 +3160,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       } else if (lower === 's') {
         ev.preventDefault();
         setThreeDState((prev) => ({ ...prev, operator: 'square' }));
-      } else if (ev.code === 'Space' && threeDState.lightingMode === 'pathtraced') {
+      } else if (
+        ev.code === 'Space' &&
+        threeDState.lightingMode === 'pathtraced' &&
+        pathTraceArmed
+      ) {
         ev.preventDefault();
         setPathTracePaused((p) => !p);
       }
@@ -3247,6 +3176,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     toggleFullscreen,
     setThreeDState,
     threeDState.lightingMode,
+    pathTraceArmed,
   ]);
 
   // Deterministic Export Job & Metadata (strictly isolated from Viewer LOD / camera / FPS)
@@ -3447,10 +3377,51 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     ]
   );
 
-  const exportEstimate = useMemo(() => {
-    if (!exportBaseJob) return null;
+  // Lazy-loaded exporters (.glb / .stl) & on-demand export size estimation
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportActionLabel, setExportActionLabel] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportEstimateState, setExportEstimateState] = useState<{
+    key: string;
+    estimate: ExportSizeEstimate;
+  } | null>(null);
+  const [isEstimatingExport, setIsEstimatingExport] = useState(false);
+
+  const exportEstimateKey = useMemo(
+    () =>
+      JSON.stringify({
+        op: threeDState.operator,
+        name: activeProfile.name,
+        format: threeDState.exportSettings.format,
+        quality: threeDState.exportSettings.quality,
+        chordErrorMm: threeDState.exportSettings.chordErrorMm,
+        texelDensityPxPerMeter:
+          threeDState.exportSettings.texelDensityPxPerMeter,
+        includeAO: threeDState.exportSettings.includeAO,
+        includeLods: threeDState.exportSettings.includeLods,
+        hasJob: Boolean(exportBaseJob),
+      }),
+    [activeProfile.name, exportBaseJob, threeDState.exportSettings, threeDState.operator]
+  );
+
+  const exportEstimate = exportEstimateState?.estimate ?? null;
+  const exportEstimateStale =
+    exportEstimateState !== null && exportEstimateState.key !== exportEstimateKey;
+
+  const loadExportersModule = async () => {
+    if (exportersModuleRef.current) return exportersModuleRef.current;
+    const mod = await import('@/lib/three-d/exporters');
+    exportersModuleRef.current = mod;
+    return mod;
+  };
+
+  const handleEstimateExport = async () => {
+    if (!exportBaseJob) return;
+    setIsEstimatingExport(true);
+    setExportError(null);
     try {
-      return estimateExportStats(exportBaseJob, {
+      const { estimateExportStats } = await loadExportersModule();
+      const estimate = estimateExportStats(exportBaseJob, {
         format: threeDState.exportSettings.format,
         exportQuality: threeDState.exportSettings.quality,
         chordErrorMm: threeDState.exportSettings.chordErrorMm,
@@ -3459,20 +3430,24 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         includeAO: threeDState.exportSettings.includeAO,
         includeLods: threeDState.exportSettings.includeLods,
       });
-    } catch {
-      return null;
+      setExportEstimateState({ key: exportEstimateKey, estimate });
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : 'Ошибка оценки размера экспорта'
+      );
+    } finally {
+      setIsEstimatingExport(false);
     }
-  }, [exportBaseJob, threeDState.exportSettings]);
-
-  // Exports (.glb and .stl) via deterministic Export Quality pipeline
-  const [isExporting, setIsExporting] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
+  };
 
   const handleExportGlb = async () => {
     if (!exportBaseJob) return;
     setIsExporting(true);
+    setExportActionLabel('Загрузка экспортера GLB…');
     setExportError(null);
     try {
+      const { exportGLB } = await loadExportersModule();
+      setExportActionLabel('Экспорт .glb…');
       const res = await exportGLB(exportBaseJob, {
         exportQuality: threeDState.exportSettings.quality,
         chordErrorMm: threeDState.exportSettings.chordErrorMm,
@@ -3494,14 +3469,18 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       );
     } finally {
       setIsExporting(false);
+      setExportActionLabel(null);
     }
   };
 
   const handleExportStl = async () => {
     if (!exportBaseJob) return;
     setIsExporting(true);
+    setExportActionLabel('Загрузка экспортера STL…');
     setExportError(null);
     try {
+      const { exportSTL } = await loadExportersModule();
+      setExportActionLabel('Экспорт .stl…');
       const res = await exportSTL(exportBaseJob, {
         exportQuality: threeDState.exportSettings.quality,
         chordErrorMm: threeDState.exportSettings.chordErrorMm,
@@ -3519,6 +3498,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       );
     } finally {
       setIsExporting(false);
+      setExportActionLabel(null);
     }
   };
 
@@ -7981,7 +7961,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             className={`w-full h-full block outline-none ${
               isAnyPedimentEdgePickActive ? 'cursor-crosshair' : ''
             } ${
-              threeDState.lightingMode === 'pathtraced' && webGpuSupported && !threeDState.mobileMode
+              threeDState.lightingMode === 'pathtraced' &&
+              pathTraceArmed &&
+              webGpuSupported &&
+              !threeDState.mobileMode
                 ? 'hidden'
                 : 'block'
             }`}
@@ -7990,7 +7973,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
           <canvas
             ref={pathTraceCanvasRef}
             className={`w-full h-full block outline-none ${
-              threeDState.lightingMode === 'pathtraced' && webGpuSupported && !threeDState.mobileMode
+              threeDState.lightingMode === 'pathtraced' &&
+              pathTraceArmed &&
+              webGpuSupported &&
+              !threeDState.mobileMode
                 ? 'block'
                 : 'hidden'
             }`}
@@ -8065,12 +8051,30 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     : selectedSpecialName || selectedElementId}
                 </span>
               )}
-              {threeDState.lightingMode === 'pathtraced' && pathTraceStatus && (
-                <span className="px-2 py-0.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px] font-mono">
-                  PT: {pathTraceStatus} • {pathTraceSamples} семпл.
-                  {pathTracePaused ? ' (пауза)' : ''}
-                </span>
-              )}
+              {threeDState.lightingMode === 'pathtraced' &&
+                webGpuSupported &&
+                !threeDState.mobileMode &&
+                (pathTraceArmed ? (
+                  pathTraceStatus && (
+                    <span className="px-2 py-0.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px] font-mono">
+                      PT: {pathTraceStatus} • {pathTraceSamples} семпл.
+                      {pathTracePaused ? ' (пауза)' : ''}
+                    </span>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPathTraceSamples(0);
+                      setPathTracePaused(false);
+                      setPathTraceArmed(true);
+                    }}
+                    className="pointer-events-auto px-2 py-0.5 rounded border border-amber-500 bg-amber-50 dark:bg-amber-950/90 text-amber-800 dark:text-amber-300 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-amber-100 dark:hover:bg-amber-900"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Запустить WebGPU Path Tracer</span>
+                  </button>
+                ))}
             </div>
           </div>
 
@@ -8669,9 +8673,12 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 <button
                   key={mode}
                   type="button"
-                  onClick={() =>
-                    setThreeDState((prev) => ({ ...prev, lightingMode: mode }))
-                  }
+                  onClick={() => {
+                    setPathTraceArmed(false);
+                    setPathTraceSamples(0);
+                    setPathTraceStatus(null);
+                    setThreeDState((prev) => ({ ...prev, lightingMode: mode }));
+                  }}
                   className={`p-2 text-left rounded border cursor-pointer transition-colors ${
                     threeDState.lightingMode === mode
                       ? 'border-amber-600 bg-amber-50/70 dark:bg-amber-950/30'
@@ -8707,28 +8714,68 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                       <span>Трассировка лучей (WebGPU)</span>
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-neutral-400">
-                      Экспериментальный режим; пауза при вращении камеры и по Space
+                      {pathTraceArmed
+                        ? 'Модуль загружен; пауза по Space или кнопкой ниже'
+                        : 'Загружается по запросу, чтобы ускорить открытие /3d'}
                     </div>
                   </button>
-                  {threeDState.lightingMode === 'pathtraced' && (
-                    <button
-                      type="button"
-                      onClick={() => setPathTracePaused((p) => !p)}
-                      className="w-full py-1 px-2 text-xs rounded border border-slate-300 dark:border-neutral-700 flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      {pathTracePaused ? (
-                        <>
-                          <Play className="w-3.5 h-3.5" />
-                          <span>Продолжить трассировку</span>
-                        </>
-                      ) : (
-                        <>
-                          <Pause className="w-3.5 h-3.5" />
-                          <span>Пауза трассировки (Space)</span>
-                        </>
-                      )}
-                    </button>
-                  )}
+                  {threeDState.lightingMode === 'pathtraced' &&
+                    (!pathTraceArmed ? (
+                      <button
+                        type="button"
+                        disabled={threeDState.mobileMode || !tessResult}
+                        onClick={() => {
+                          setPathTraceSamples(0);
+                          setPathTracePaused(false);
+                          setPathTraceArmed(true);
+                        }}
+                        className="w-full py-1.5 px-2 text-xs font-semibold rounded bg-amber-600 hover:bg-amber-700 text-white flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Запустить трассировку (WebGPU)</span>
+                      </button>
+                    ) : (
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          disabled={pathTraceLoading}
+                          onClick={() => setPathTracePaused((p) => !p)}
+                          className="w-full py-1 px-2 text-xs rounded border border-slate-300 dark:border-neutral-700 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {pathTraceLoading ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Загрузка модуля…</span>
+                            </>
+                          ) : pathTracePaused ? (
+                            <>
+                              <Play className="w-3.5 h-3.5" />
+                              <span>Продолжить трассировку</span>
+                            </>
+                          ) : (
+                            <>
+                              <Pause className="w-3.5 h-3.5" />
+                              <span>Пауза трассировки (Space)</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            pathTraceSessionRef.current?.dispose();
+                            pathTraceSessionRef.current = null;
+                            setPathTraceArmed(false);
+                            setPathTraceLoading(false);
+                            setPathTraceSamples(0);
+                            setPathTraceStatus(null);
+                          }}
+                          className="w-full py-1 px-2 text-[11px] rounded border border-slate-200 dark:border-neutral-800 text-slate-600 dark:text-neutral-300 hover:bg-slate-100 dark:hover:bg-neutral-800 flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>Остановить и выгрузить</span>
+                        </button>
+                      </div>
+                    ))}
                 </div>
               )}
             </div>
@@ -8944,7 +8991,15 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                 <input
                   type="checkbox"
                   checked={threeDState.mobileMode}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      pathTraceSessionRef.current?.dispose();
+                      pathTraceSessionRef.current = null;
+                      setPathTraceArmed(false);
+                      setPathTraceLoading(false);
+                      setPathTraceSamples(0);
+                      setPathTraceStatus(null);
+                    }
                     setThreeDState((prev) => ({
                       ...prev,
                       mobileMode: e.target.checked,
@@ -8952,8 +9007,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                         e.target.checked && prev.lightingMode === 'pathtraced'
                           ? 'draft'
                           : prev.lightingMode,
-                    }))
-                  }
+                    }));
+                  }}
                   className="accent-amber-600"
                 />
                 <span>Мобильный режим (лимит 150k, PR=1)</span>
@@ -9214,39 +9269,76 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               </div>
             )}
 
-            {/* Live deterministic export estimate */}
-            {exportEstimate && (
-              <div
-                aria-label="Оценка параметров экспорта"
-                className="rounded border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70 p-2 text-[11px] space-y-1"
+            {/* On-demand deterministic export estimate (avoids eager exporter load & extra tessellation) */}
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                disabled={!exportBaseJob || isEstimatingExport || isExporting}
+                onClick={() => void handleEstimateExport()}
+                className="w-full px-2.5 py-1.5 text-[11px] font-medium rounded border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
-                <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-neutral-400">
-                    Треугольников:
+                {isEstimatingExport ? (
+                  <>
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>Расчёт размера экспорта…</span>
+                  </>
+                ) : (
+                  <span>
+                    {exportEstimate && !exportEstimateStale
+                      ? 'Обновить оценку размера'
+                      : 'Рассчитать размер экспорта'}
                   </span>
-                  <span className="font-mono font-semibold">
-                    {exportEstimate.triangleCount.toLocaleString('ru-RU')}
-                  </span>
+                )}
+              </button>
+              {exportEstimate && (
+                <div
+                  aria-label="Оценка параметров экспорта"
+                  className={`rounded border p-2 text-[11px] space-y-1 ${
+                    exportEstimateStale
+                      ? 'border-amber-400/50 bg-amber-50/40 dark:bg-amber-950/20 opacity-80'
+                      : 'border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70'
+                  }`}
+                >
+                  {exportEstimateStale && (
+                    <div className="text-[10px] text-amber-700 dark:text-amber-400">
+                      Параметры изменились — нажмите «Рассчитать размер экспорта»
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 dark:text-neutral-400">
+                      Треугольников:
+                    </span>
+                    <span className="font-mono font-semibold">
+                      {exportEstimate.triangleCount.toLocaleString('ru-RU')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 dark:text-neutral-400">
+                      Ожидаемый размер:
+                    </span>
+                    <span className="font-mono font-semibold">
+                      {exportEstimate.estimatedBytes >= 1024 * 1024
+                        ? `${(exportEstimate.estimatedBytes / (1024 * 1024)).toFixed(2)} МБ`
+                        : `${Math.max(1, Math.round(exportEstimate.estimatedBytes / 1024))} КБ`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 dark:text-neutral-400">
+                      Макс. хорда / плотность:
+                    </span>
+                    <span className="font-mono">
+                      {exportEstimate.maxChordErrorMm.toFixed(2)} мм ·{' '}
+                      {threeDState.exportSettings.texelDensityPxPerMeter} px/м
+                    </span>
+                  </div>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-neutral-400">
-                    Ожидаемый размер:
-                  </span>
-                  <span className="font-mono font-semibold">
-                    {exportEstimate.estimatedBytes >= 1024 * 1024
-                      ? `${(exportEstimate.estimatedBytes / (1024 * 1024)).toFixed(2)} МБ`
-                      : `${Math.max(1, Math.round(exportEstimate.estimatedBytes / 1024))} КБ`}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-neutral-400">
-                    Макс. хорда / плотность:
-                  </span>
-                  <span className="font-mono">
-                    {exportEstimate.maxChordErrorMm.toFixed(2)} мм ·{' '}
-                    {threeDState.exportSettings.texelDensityPxPerMeter} px/м
-                  </span>
-                </div>
+              )}
+            </div>
+
+            {exportActionLabel && (
+              <div className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1 inline-flex items-center gap-1.5 w-full">
+                <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                <span>{exportActionLabel}</span>
               </div>
             )}
 

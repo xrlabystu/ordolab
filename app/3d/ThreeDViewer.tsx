@@ -132,6 +132,7 @@ import {
 import { useThreeDHistory } from './hooks/useThreeDHistory';
 import ProfileBindingPanel from './ProfileBindingPanel';
 import GeometryDiagnosticsBadge from './GeometryDiagnosticsBadge';
+import Export2DModal, { type Export2DSnapshot } from './Export2DModal';
 import SweepSketchPad from './SweepSketchPad';
 import {
   DEFAULT_COMP_TEMPLATE_IDS,
@@ -178,6 +179,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
   const [isCompositionOperatorOpen, setIsCompositionOperatorOpen] =
     useState<boolean>(false);
+  const [export2DSnapshot, setExport2DSnapshot] =
+    useState<Export2DSnapshot | null>(null);
   const [compOperatorSearch, setCompOperatorSearch] = useState<string>('');
   const [selectedCompositionImportId, setSelectedCompositionImportId] =
     useState<string>('__active__');
@@ -1446,6 +1449,52 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     },
     [setThreeDState]
   );
+
+  const handleOpenExport2D = useCallback(() => {
+    const container = viewportContainerRef.current;
+    const viewportWidth = Math.max(320, container?.clientWidth ?? 1280);
+    const viewportHeight = Math.max(240, container?.clientHeight ?? 720);
+    const activeMode = projectionModeRef.current;
+    const liveCam = cameraRef.current;
+
+    let cameraSnapshot: THREE.Camera;
+    if (liveCam) {
+      cameraSnapshot = liveCam.clone();
+      cameraSnapshot.updateMatrixWorld(true);
+    } else if (activeMode === 'orthographic') {
+      const aspect = viewportWidth / viewportHeight;
+      const ortho = new THREE.OrthographicCamera(
+        -250 * aspect,
+        250 * aspect,
+        250,
+        -250,
+        -50000,
+        50000
+      );
+      ortho.position.set(280, 220, 380);
+      ortho.lookAt(60, 110, 0);
+      ortho.updateMatrixWorld(true);
+      cameraSnapshot = ortho;
+    } else {
+      const persp = new THREE.PerspectiveCamera(
+        42,
+        viewportWidth / viewportHeight,
+        0.5,
+        50000
+      );
+      persp.position.set(280, 220, 380);
+      persp.lookAt(60, 110, 0);
+      persp.updateMatrixWorld(true);
+      cameraSnapshot = persp;
+    }
+
+    setExport2DSnapshot({
+      camera: cameraSnapshot,
+      projectionMode: activeMode,
+      viewportWidth,
+      viewportHeight,
+    });
+  }, []);
 
   // Initialize Three.js WebGL2 viewport
   useEffect(() => {
@@ -9520,8 +9569,21 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             </div>
           </div>
 
+          {/* 2D Export (current camera snapshot) */}
+          <div className="px-4 pt-4 pb-2 border-t-0">
+            <button
+              type="button"
+              disabled={!tessResult}
+              onClick={handleOpenExport2D}
+              className="w-full px-3 py-2 text-xs font-semibold rounded border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 hover:bg-amber-50 dark:hover:bg-amber-950/30 hover:border-amber-500 text-slate-900 dark:text-neutral-100 inline-flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Camera className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              <span>Экспорт 2D</span>
+            </button>
+          </div>
+
           {/* 3D Exports */}
-          <div className="p-4 space-y-2.5">
+          <div className="p-4 pt-2 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold flex items-center gap-2">
                 <Download className="w-4 h-4 text-slate-500 dark:text-neutral-400" />
@@ -9864,6 +9926,29 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
           </div>
         </aside>
       </div>
+
+      {export2DSnapshot && (
+        <Export2DModal
+          snapshot={export2DSnapshot}
+          tessResult={tessResult}
+          backgroundHex={isDarkUi ? '#0f1115' : '#f1f5f9'}
+          getRasterContext={() => ({
+            scene: sceneRef.current,
+            helperObjects: [
+              gridGroupRef.current,
+              axesHelperRef.current,
+              groundPlaneRef.current,
+              profileOverlayGroupRef.current,
+              pedimentEdgesGroupRef.current,
+            ],
+            toneMapping: rendererRef.current?.toneMapping,
+            toneMappingExposure: rendererRef.current?.toneMappingExposure,
+            fallbackCanvas: canvasRef.current,
+          })}
+          fileBaseName={present.profileName || activeProfile.name || 'ordolab-view'}
+          onClose={() => setExport2DSnapshot(null)}
+        />
+      )}
     </div>
   );
 }

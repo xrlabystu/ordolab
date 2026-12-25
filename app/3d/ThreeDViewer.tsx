@@ -132,6 +132,7 @@ import {
 import { useThreeDHistory } from './hooks/useThreeDHistory';
 import ProfileBindingPanel from './ProfileBindingPanel';
 import GeometryDiagnosticsBadge from './GeometryDiagnosticsBadge';
+import { extractSilhouetteEdges } from '@/lib/three-d/export-2d';
 import Export2DModal, { type Export2DSnapshot } from './Export2DModal';
 import SweepSketchPad from './SweepSketchPad';
 import {
@@ -1321,6 +1322,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     Math.min(1, Number.isFinite(threeDState.surfaceOpacity) ? threeDState.surfaceOpacity : 1)
   );
   const surfaceOpacityRef = useRef<number>(surfaceOpacity);
+  const showOutlineRef = useRef<boolean>(threeDState.showOutline);
+  const [cameraSettledTick, setCameraSettledTick] = useState<number>(0);
   const controlsRef = useRef<OrbitControls | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const composerRef = useRef<EffectComposer | null>(null);
@@ -1328,6 +1331,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   const mainMeshRef = useRef<THREE.Mesh | null>(null);
   const highlightMeshRef = useRef<THREE.Mesh | null>(null);
   const outlineGroupRef = useRef<THREE.Group | null>(null);
+  const silhouetteGroupRef = useRef<THREE.Group | null>(null);
   const pedimentEdgesGroupRef = useRef<THREE.Group | null>(null);
   const profileOverlayGroupRef = useRef<THREE.Group | null>(null);
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -1349,6 +1353,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   useEffect(() => {
     surfaceOpacityRef.current = surfaceOpacity;
   }, [surfaceOpacity]);
+
+  useEffect(() => {
+    showOutlineRef.current = threeDState.showOutline;
+  }, [threeDState.showOutline]);
 
   const animateCameraTo = useCallback(
     (
@@ -1638,6 +1646,12 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     scene.add(outlineGroup);
     outlineGroupRef.current = outlineGroup;
 
+    // View-dependent Silhouette Contour Group (outer contours of curved bodies; outside modelGroup)
+    const silhouetteGroup = new THREE.Group();
+    silhouetteGroup.name = 'SilhouetteContourGroup';
+    scene.add(silhouetteGroup);
+    silhouetteGroupRef.current = silhouetteGroup;
+
     // Pediment edge selection highlight & preview overlay group
     const pedimentEdgesGroup = new THREE.Group();
     pedimentEdgesGroup.name = 'PedimentEdgesHighlightGroup';
@@ -1712,8 +1726,9 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     canvas.addEventListener('webglcontextlost', onContextLost);
     canvas.addEventListener('webglcontextrestored', onContextRestored);
 
-    // Controls change -> update LOD distance & pxPerMm
+    // Controls change -> update LOD distance, pxPerMm & view-dependent silhouette
     let lodDebounce: number | null = null;
+    let silDebounce: number | null = null;
     const onControlsChange = () => {
       if (lodDebounce) window.clearTimeout(lodDebounce);
       lodDebounce = window.setTimeout(() => {
@@ -1743,6 +1758,13 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         );
         setCurrentLod((prev) => selectLodWithHysteresis(prev, dist, radius));
       }, 90);
+
+      if (showOutlineRef.current) {
+        if (silDebounce) window.clearTimeout(silDebounce);
+        silDebounce = window.setTimeout(() => {
+          setCameraSettledTick((t) => t + 1);
+        }, 140);
+      }
     };
     controls.addEventListener('change', onControlsChange);
 
@@ -1815,6 +1837,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       if (rafId) window.cancelAnimationFrame(rafId);
       if (resizeRafId) window.cancelAnimationFrame(resizeRafId);
       if (lodDebounce) window.clearTimeout(lodDebounce);
+      if (silDebounce) window.clearTimeout(silDebounce);
       document.removeEventListener('visibilitychange', onVisibility);
       controls.removeEventListener('change', onControlsChange);
       canvas.removeEventListener('webglcontextlost', onContextLost);
@@ -1843,6 +1866,19 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
           }
         }
         outlineGroupRef.current = null;
+      }
+      if (silhouetteGroupRef.current) {
+        while (silhouetteGroupRef.current.children.length > 0) {
+          const obj = silhouetteGroupRef.current.children[0] as THREE.LineSegments;
+          silhouetteGroupRef.current.remove(obj);
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => m.dispose());
+          } else {
+            obj.material?.dispose();
+          }
+        }
+        silhouetteGroupRef.current = null;
       }
       if (pedimentEdgesGroupRef.current) {
         while (pedimentEdgesGroupRef.current.children.length > 0) {
@@ -2444,6 +2480,57 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     threeDState.showOutline,
     isAnyPedimentEdgePickActive,
     isDripEdgePickActive,
+    isDarkUi,
+    surfaceOpacity,
+  ]);
+
+  // View-dependent silhouette contours on smooth curved bodies (e.g., column entasis, torus, cavetto)
+  useEffect(() => {
+    const silGroup = silhouetteGroupRef.current;
+    if (!silGroup) return;
+
+    while (silGroup.children.length > 0) {
+      const obj = silGroup.children[0] as THREE.LineSegments;
+      silGroup.remove(obj);
+      obj.geometry?.dispose();
+      if (Array.isArray(obj.material)) {
+        obj.material.forEach((m) => m.dispose());
+      } else {
+        obj.material?.dispose();
+      }
+    }
+
+    const activeCam = cameraRef.current;
+    const showContours =
+      threeDState.showOutline && !isDripEdgePickActive && !!tessResult && !!activeCam;
+    silGroup.visible = showContours;
+    if (!showContours || !tessResult || !activeCam) {
+      return;
+    }
+
+    const silPositions = extractSilhouetteEdges(tessResult, activeCam);
+    if (silPositions.length < 6) return;
+
+    const silGeo = new THREE.BufferGeometry();
+    silGeo.setAttribute('position', new THREE.BufferAttribute(silPositions, 3));
+    const isTranslucentPlanes = surfaceOpacity < 0.999;
+    const silMat = new THREE.LineBasicMaterial({
+      color: isTranslucentPlanes && isDarkUi ? '#e2e8f0' : '#111827',
+      depthTest: true,
+      depthWrite: false,
+      transparent: false,
+      opacity: 1,
+    });
+    const silLines = new THREE.LineSegments(silGeo, silMat);
+    silLines.name = 'SilhouetteContourLines';
+    silLines.renderOrder = 5;
+    silGroup.add(silLines);
+  }, [
+    tessResult,
+    threeDState.showOutline,
+    isDripEdgePickActive,
+    projectionMode,
+    cameraSettledTick,
     isDarkUi,
     surfaceOpacity,
   ]);
@@ -9449,6 +9536,32 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                     </button>
                   );
                 })}
+              </div>
+
+              <div className="pt-1">
+                <button
+                  type="button"
+                  aria-label="Показать или скрыть профиль"
+                  aria-pressed={threeDState.showSourceProfile}
+                  onClick={() =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      showSourceProfile: !prev.showSourceProfile,
+                    }))
+                  }
+                  className={`w-full px-2.5 py-1.5 rounded border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                    threeDState.showSourceProfile
+                      ? 'bg-sky-600 text-white border-sky-600'
+                      : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 text-slate-600 dark:text-neutral-300 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  {threeDState.showSourceProfile ? (
+                    <Eye className="w-3.5 h-3.5" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  )}
+                  <span>Профиль</span>
+                </button>
               </div>
 
               <label className="flex items-center gap-2 cursor-pointer pt-0.5">

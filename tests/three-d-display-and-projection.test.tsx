@@ -115,6 +115,16 @@ describe('/3d projection mode, Right view, and Display Settings opacity', () => 
       'true'
     );
 
+    const profileDisplayBtn = view.getByRole('button', {
+      name: 'Показать или скрыть профиль',
+    });
+    assert.equal(profileDisplayBtn.textContent?.trim(), 'Профиль');
+    assert.equal(profileDisplayBtn.getAttribute('aria-pressed'), 'true');
+    fireEvent.click(profileDisplayBtn);
+    assert.equal(profileDisplayBtn.getAttribute('aria-pressed'), 'false');
+    fireEvent.click(profileDisplayBtn);
+    assert.equal(profileDisplayBtn.getAttribute('aria-pressed'), 'true');
+
     const outlineCheckbox = view.getByLabelText(
       'Показывать обводку рёбер'
     ) as HTMLInputElement;

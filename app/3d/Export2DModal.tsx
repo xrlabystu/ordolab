@@ -15,14 +15,14 @@ import {
 import type * as THREE from 'three';
 import {
   RASTER_RESOLUTION_PRESETS,
+  buildLayeredVectorExport2D,
   clampRasterDimension,
   estimateRasterFileSize,
+  extractSilhouetteEdges,
   formatEstimatedMb,
   getExportableEdges,
-  projectEdgeSegmentsTo2D,
   renderSceneToRasterBlob,
-  serializeSegmentsToDxf,
-  serializeSegmentsToSvg,
+  splitEdgesByVisibilityHlr,
   triggerTextDownload,
   type Export2DFormat,
   type RasterPresetId,
@@ -81,6 +81,9 @@ export default function Export2DModal({
   const defaultAspect = defaultW / Math.max(1, defaultH);
 
   const [format, setFormat] = useState<Export2DFormat>('dxf');
+  const [includeSilhouette, setIncludeSilhouette] = useState<boolean>(true);
+  const [enableHlr, setEnableHlr] = useState<boolean>(false);
+  const [includeHiddenLayer, setIncludeHiddenLayer] = useState<boolean>(false);
   const [rasterPreset, setRasterPreset] = useState<RasterPresetId>('fhd');
   const [customW, setCustomW] = useState<number>(1920);
   const [customH, setCustomH] = useState<number>(
@@ -94,17 +97,63 @@ export default function Export2DModal({
 
   const isVector = format === 'dxf' || format === 'svg';
 
-  const projected = useMemo(() => {
-    if (!tessResult) return null;
-    const edges = getExportableEdges(tessResult);
-    return projectEdgeSegmentsTo2D({
-      edges,
+  const vectorOutput = useMemo(() => {
+    if (!tessResult || !isVector) return null;
+    const rawHardEdges = getExportableEdges(tessResult);
+    const rawSilhouetteEdges = includeSilhouette
+      ? extractSilhouetteEdges(tessResult, snapshot.camera)
+      : new Float32Array(0);
+
+    let hardEdges = rawHardEdges;
+    let silhouetteEdges = rawSilhouetteEdges;
+    let hiddenHardEdges: Float32Array | undefined;
+    let hiddenSilhouetteEdges: Float32Array | undefined;
+
+    if (enableHlr) {
+      const hardSplit = splitEdgesByVisibilityHlr({
+        edges: rawHardEdges,
+        tessResult,
+        camera: snapshot.camera,
+      });
+      hardEdges = hardSplit.visible;
+      if (includeHiddenLayer) {
+        hiddenHardEdges = hardSplit.hidden;
+      }
+
+      if (rawSilhouetteEdges.length >= 6) {
+        const silSplit = splitEdgesByVisibilityHlr({
+          edges: rawSilhouetteEdges,
+          tessResult,
+          camera: snapshot.camera,
+        });
+        silhouetteEdges = silSplit.visible;
+        if (includeHiddenLayer) {
+          hiddenSilhouetteEdges = silSplit.hidden;
+        }
+      }
+    }
+
+    return buildLayeredVectorExport2D({
+      layers: {
+        hardEdges,
+        silhouetteEdges,
+        hiddenHardEdges,
+        hiddenSilhouetteEdges,
+      },
       camera: snapshot.camera,
       viewportWidth: snapshot.viewportWidth,
       viewportHeight: snapshot.viewportHeight,
-      deduplicate: true,
+      format: format === 'svg' ? 'svg' : 'dxf',
     });
-  }, [snapshot, tessResult]);
+  }, [
+    enableHlr,
+    format,
+    includeHiddenLayer,
+    includeSilhouette,
+    isVector,
+    snapshot,
+    tessResult,
+  ]);
 
   const activeRasterSize = useMemo(() => {
     if (rasterPreset === 'viewport') {
@@ -176,20 +225,16 @@ export default function Export2DModal({
 
     try {
       if (format === 'dxf' || format === 'svg') {
-        if (!projected || projected.segments.length === 0) {
+        if (!vectorOutput || vectorOutput.segmentCount === 0) {
           throw new Error('В текущем кадре нет линий объекта для 2D-экспорта.');
         }
-        const out =
-          format === 'dxf'
-            ? serializeSegmentsToDxf(projected)
-            : serializeSegmentsToSvg(projected);
         triggerTextDownload(
-          out.content,
-          `${safeName}-${modeTag}.${out.extension}`,
-          out.mimeType
+          vectorOutput.content,
+          `${safeName}-${modeTag}.${vectorOutput.extension}`,
+          vectorOutput.mimeType
         );
         setNotice(
-          `Экспортировано ${out.segmentCount.toLocaleString('ru-RU')} отрезков в ${out.extension.toUpperCase()}.`
+          `Экспортировано ${vectorOutput.segmentCount.toLocaleString('ru-RU')} отрезков в ${vectorOutput.extension.toUpperCase()}.`
         );
       } else {
         const ctx = getRasterContext();
@@ -331,42 +376,133 @@ export default function Export2DModal({
             </div>
           </div>
 
-          {/* Vector summary */}
+          {/* Vector summary & layer options */}
           {isVector && (
-            <div className="p-3 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70 space-y-1.5 text-[11px]">
-              <div className="flex justify-between gap-2">
-                <span className="text-slate-500 dark:text-neutral-400">
-                  Отрезков в кадре:
-                </span>
-                <span className="font-mono font-medium">
-                  {(projected?.segments.length ?? 0).toLocaleString('ru-RU')}
-                </span>
+            <div className="p-3 rounded border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-neutral-950/70 space-y-2.5 text-[11px]">
+              <div className="space-y-1.5">
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeSilhouette}
+                    onChange={(e) => {
+                      setIncludeSilhouette(e.target.checked);
+                      setNotice(null);
+                    }}
+                    className="accent-amber-600 mt-0.5"
+                  />
+                  <span>
+                    <span className="font-medium">
+                      Силуэт кривых тел (слой SILHOUETTE)
+                    </span>
+                    <span className="block text-[10px] text-slate-500 dark:text-neutral-400">
+                      Внешние контуры энтазиса и тел вращения без внутренних граней
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enableHlr}
+                    onChange={(e) => {
+                      setEnableHlr(e.target.checked);
+                      setNotice(null);
+                    }}
+                    className="accent-amber-600 mt-0.5"
+                  />
+                  <span>
+                    <span className="font-medium">
+                      Скрывать невидимые линии (HLR)
+                    </span>
+                    <span className="block text-[10px] text-slate-500 dark:text-neutral-400">
+                      Отсекает перекрытые рёбра по буферу глубины
+                    </span>
+                  </span>
+                </label>
+
+                {enableHlr && (
+                  <label className="flex items-center gap-2 pl-5 cursor-pointer text-[10px] text-slate-600 dark:text-neutral-300">
+                    <input
+                      type="checkbox"
+                      checked={includeHiddenLayer}
+                      onChange={(e) => {
+                        setIncludeHiddenLayer(e.target.checked);
+                        setNotice(null);
+                      }}
+                      className="accent-amber-600"
+                    />
+                    <span>Выводить скрытые линии на слой HIDDEN (пунктир)</span>
+                  </label>
+                )}
               </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-slate-500 dark:text-neutral-400">
-                  Габариты чертежа:
-                </span>
-                <span className="font-mono font-medium">
-                  {projected
-                    ? isOrtho
-                      ? `${projected.width.toFixed(1)} × ${projected.height.toFixed(1)} мм`
-                      : `${Math.round(projected.width)} × ${Math.round(projected.height)} px (б/м)`
-                    : '—'}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-slate-500 dark:text-neutral-400">
-                  Единицы {format.toUpperCase()}:
-                </span>
-                <span className="font-mono font-medium">
-                  {isOrtho
-                    ? format === 'dxf'
-                      ? 'мм ($INSUNITS=4)'
-                      : 'мм (1:1)'
-                    : format === 'dxf'
-                      ? 'без масштаба ($INSUNITS=0)'
-                      : 'экранные px'}
-                </span>
+
+              <div className="pt-2 border-t border-slate-200 dark:border-neutral-800 space-y-1">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500 dark:text-neutral-400">
+                    Слой OUTLINE_HARD (рёбра):
+                  </span>
+                  <span className="font-mono font-medium">
+                    {(vectorOutput?.hardSegmentCount ?? 0).toLocaleString('ru-RU')}
+                  </span>
+                </div>
+                {includeSilhouette && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500 dark:text-neutral-400">
+                      Слой SILHOUETTE (контуры):
+                    </span>
+                    <span className="font-mono font-medium">
+                      {(vectorOutput?.silhouetteSegmentCount ?? 0).toLocaleString(
+                        'ru-RU'
+                      )}
+                    </span>
+                  </div>
+                )}
+                {enableHlr && includeHiddenLayer && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500 dark:text-neutral-400">
+                      Слой HIDDEN (скрытые):
+                    </span>
+                    <span className="font-mono font-medium">
+                      {(vectorOutput?.hiddenSegmentCount ?? 0).toLocaleString(
+                        'ru-RU'
+                      )}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between gap-2 pt-0.5">
+                  <span className="text-slate-600 dark:text-neutral-300 font-medium">
+                    Всего отрезков в кадре:
+                  </span>
+                  <span className="font-mono font-semibold">
+                    {(vectorOutput?.segmentCount ?? 0).toLocaleString('ru-RU')}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500 dark:text-neutral-400">
+                    Габариты чертежа:
+                  </span>
+                  <span className="font-mono font-medium">
+                    {vectorOutput
+                      ? isOrtho
+                        ? `${vectorOutput.width.toFixed(1)} × ${vectorOutput.height.toFixed(1)} мм`
+                        : `${Math.round(vectorOutput.width)} × ${Math.round(vectorOutput.height)} px (б/м)`
+                      : '—'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500 dark:text-neutral-400">
+                    Единицы {format.toUpperCase()}:
+                  </span>
+                  <span className="font-mono font-medium">
+                    {isOrtho
+                      ? format === 'dxf'
+                        ? 'мм ($INSUNITS=4)'
+                        : 'мм (1:1)'
+                      : format === 'dxf'
+                        ? 'без масштаба ($INSUNITS=0)'
+                        : 'экранные px'}
+                  </span>
+                </div>
               </div>
             </div>
           )}
@@ -527,7 +663,7 @@ export default function Export2DModal({
           </button>
           <button
             type="button"
-            disabled={isExporting || (isVector && !projected?.segments.length)}
+            disabled={isExporting || (isVector && !vectorOutput?.segmentCount)}
             onClick={() => void handleRunExport()}
             className="px-3.5 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >

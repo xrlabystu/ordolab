@@ -73,6 +73,7 @@ export type ThreeDOperator =
   | 'square'
   | 'pediment'
   | 'opening';
+export type ThreeDProjectionMode = 'orthographic' | 'perspective';
 export type LightingMode = 'draft' | 'analysis' | 'realistic' | 'pathtraced';
 export type LightPreset = 'daylight' | 'studio' | 'antique' | 'shadow_study';
 export type PedimentElementPlacement = 'both' | 'top' | 'bottom';
@@ -80,6 +81,8 @@ export type PedimentElementPlacement = 'both' | 'top' | 'bottom';
 export interface ThreeDCameraPose {
   position: [number, number, number];
   target: [number, number, number];
+  projectionMode?: ThreeDProjectionMode;
+  orthoHalfHeight?: number;
   label?: string;
 }
 
@@ -121,6 +124,8 @@ export interface ThreeDSessionState {
   displayUnit: 'parts' | 'modules' | 'mm';
   showSourceProfile: boolean;
   showOutline: boolean;
+  projectionMode: ThreeDProjectionMode;
+  surfaceOpacity: number;
   extrude: {
     depthMm: number;
     direction: 'positive' | 'negative' | 'both';
@@ -240,6 +245,8 @@ export const DEFAULT_THREE_D_STATE: ThreeDSessionState = {
   displayUnit: 'parts',
   showSourceProfile: true,
   showOutline: false,
+  projectionMode: 'perspective',
+  surfaceOpacity: 1,
   extrude: {
     depthMm: 220,
     direction: 'both',

@@ -61,6 +61,7 @@ import {
   type SweepPathItemState,
   type ThreeDCameraPose,
   type ThreeDOperator,
+  type ThreeDProjectionMode,
 } from '@/components/CadSessionProvider';
 import type { ConstructorElement } from '@/lib/cad-engine';
 import { sanitizeSourceInfo, type ElementSourceInfo } from '@/lib/parts-library';
@@ -1304,7 +1305,19 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pathTraceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const perspectiveCameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const orthoCameraRef = useRef<THREE.OrthographicCamera | null>(null);
+  const cameraRef = useRef<
+    THREE.PerspectiveCamera | THREE.OrthographicCamera | null
+  >(null);
+  const projectionMode: ThreeDProjectionMode =
+    threeDState.projectionMode ?? 'perspective';
+  const projectionModeRef = useRef<ThreeDProjectionMode>(projectionMode);
+  const surfaceOpacity = Math.max(
+    0,
+    Math.min(1, Number.isFinite(threeDState.surfaceOpacity) ? threeDState.surfaceOpacity : 1)
+  );
+  const surfaceOpacityRef = useRef<number>(surfaceOpacity);
   const controlsRef = useRef<OrbitControls | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const composerRef = useRef<EffectComposer | null>(null);
@@ -1326,8 +1339,21 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   const autoLodMonitorRef = useRef(new AutoLodMonitor(45, 2000));
   const hasAutoFramedRef = useRef(false);
 
+  useEffect(() => {
+    projectionModeRef.current = projectionMode;
+  }, [projectionMode]);
+
+  useEffect(() => {
+    surfaceOpacityRef.current = surfaceOpacity;
+  }, [surfaceOpacity]);
+
   const animateCameraTo = useCallback(
-    (nextPos: THREE.Vector3, nextTarget: THREE.Vector3, duration = 0.45) => {
+    (
+      nextPos: THREE.Vector3,
+      nextTarget: THREE.Vector3,
+      duration = 0.45,
+      nextOrthoHalfHeight?: number
+    ) => {
       const camera = cameraRef.current;
       const controls = controlsRef.current;
       if (!camera || !controls) return;
@@ -1335,12 +1361,35 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
       const startPos = camera.position.clone();
       const startTarget = controls.target.clone();
+      const isOrtho = camera instanceof THREE.OrthographicCamera;
+      const startHalfH = isOrtho
+        ? ((camera.top - camera.bottom) * 0.5) / Math.max(0.01, camera.zoom)
+        : 0;
+      const targetHalfH =
+        isOrtho && typeof nextOrthoHalfHeight === 'number'
+          ? Math.max(5, nextOrthoHalfHeight)
+          : startHalfH;
+      const container = viewportContainerRef.current;
+      const aspect =
+        container && container.clientHeight > 0
+          ? container.clientWidth / container.clientHeight
+          : 1.5;
+
       const ctrl = animate(0, 1, {
         duration,
         ease: [0.22, 1, 0.36, 1],
         onUpdate: (t) => {
           camera.position.lerpVectors(startPos, nextPos, t);
           controls.target.lerpVectors(startTarget, nextTarget, t);
+          if (isOrtho && typeof nextOrthoHalfHeight === 'number') {
+            const halfH = startHalfH + (targetHalfH - startHalfH) * t;
+            camera.left = -halfH * aspect;
+            camera.right = halfH * aspect;
+            camera.top = halfH;
+            camera.bottom = -halfH;
+            camera.zoom = 1;
+            camera.updateProjectionMatrix();
+          }
           controls.update();
         },
       });
@@ -1350,7 +1399,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
   );
 
   const applyViewPreset = useCallback(
-    (preset: 'iso' | 'front' | 'top' | 'reset') => {
+    (
+      preset: 'iso' | 'front' | 'top' | 'right' | 'reset',
+      overrideMode?: ThreeDProjectionMode
+    ) => {
       const meta = tessMetaRef.current;
       const min = meta?.boundingBox.min ?? { x: -50, y: 0, z: -50 };
       const max = meta?.boundingBox.max ?? { x: 150, y: 250, z: 150 };
@@ -1368,13 +1420,31 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       const dist = radius * 2.4;
 
       let dir = new THREE.Vector3(0.75, 0.52, 0.85).normalize();
-      if (preset === 'front') dir = new THREE.Vector3(0, 0.05, 1).normalize();
-      if (preset === 'top') dir = new THREE.Vector3(0, 1, 0.04).normalize();
+      if (preset === 'front') dir = new THREE.Vector3(0, 0, 1);
+      if (preset === 'top') dir = new THREE.Vector3(0, 1, 0.001).normalize();
+      if (preset === 'right') dir = new THREE.Vector3(1, 0, 0);
+
+      const mode = overrideMode ?? projectionModeRef.current;
+      const orthoHalfH =
+        mode === 'orthographic'
+          ? dist * Math.tan(THREE.MathUtils.degToRad(42 * 0.5))
+          : undefined;
 
       const targetPos = center.clone().addScaledVector(dir, dist);
-      animateCameraTo(targetPos, center, 0.42);
+      animateCameraTo(targetPos, center, 0.42, orthoHalfH);
     },
     [animateCameraTo]
+  );
+
+  const handleSetProjectionMode = useCallback(
+    (nextMode: ThreeDProjectionMode) => {
+      setThreeDState((prev) =>
+        prev.projectionMode === nextMode
+          ? prev
+          : { ...prev, projectionMode: nextMode }
+      );
+    },
+    [setThreeDState]
   );
 
   // Initialize Three.js WebGL2 viewport
@@ -1436,17 +1506,39 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
     const width = Math.max(320, container.clientWidth);
     const height = Math.max(240, container.clientHeight);
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 50000);
-    camera.position.set(280, 220, 380);
-    cameraRef.current = camera;
+    const initTarget = new THREE.Vector3(60, 110, 0);
+    const initPos = new THREE.Vector3(280, 220, 380);
+    const aspect = width / height;
 
-    const controls = new OrbitControls(camera, canvas);
+    const perspCamera = new THREE.PerspectiveCamera(42, aspect, 0.5, 50000);
+    perspCamera.position.copy(initPos);
+    perspectiveCameraRef.current = perspCamera;
+
+    const initDist = initPos.distanceTo(initTarget);
+    const initHalfH = initDist * Math.tan(THREE.MathUtils.degToRad(42 * 0.5));
+    const orthoCamera = new THREE.OrthographicCamera(
+      -initHalfH * aspect,
+      initHalfH * aspect,
+      initHalfH,
+      -initHalfH,
+      -50000,
+      50000
+    );
+    orthoCamera.position.copy(initPos);
+    orthoCamera.lookAt(initTarget);
+    orthoCameraRef.current = orthoCamera;
+
+    const activeCamera =
+      projectionModeRef.current === 'orthographic' ? orthoCamera : perspCamera;
+    cameraRef.current = activeCamera;
+
+    const controls = new OrbitControls(activeCamera, canvas);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.zoomToCursor = true;
     controls.minDistance = 2; // 2 mm minimum zoom
     controls.maxDistance = 12000;
-    controls.target.set(60, 110, 0);
+    controls.target.copy(initTarget);
     controls.update();
     controlsRef.current = controls;
 
@@ -1531,11 +1623,21 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     // ResizeObserver
     let resizeRafId = 0;
     const applySize = () => {
-      if (!container || !rendererRef.current || !cameraRef.current) return;
+      if (!container || !rendererRef.current) return;
       const w = Math.max(100, container.clientWidth);
       const h = Math.max(100, container.clientHeight);
-      cameraRef.current.aspect = w / h;
-      cameraRef.current.updateProjectionMatrix();
+      const nextAspect = w / h;
+      if (perspectiveCameraRef.current) {
+        perspectiveCameraRef.current.aspect = nextAspect;
+        perspectiveCameraRef.current.updateProjectionMatrix();
+      }
+      if (orthoCameraRef.current) {
+        const halfH =
+          (orthoCameraRef.current.top - orthoCameraRef.current.bottom) * 0.5;
+        orthoCameraRef.current.left = -halfH * nextAspect;
+        orthoCameraRef.current.right = halfH * nextAspect;
+        orthoCameraRef.current.updateProjectionMatrix();
+      }
       rendererRef.current.setSize(w, h, false);
       composerRef.current?.setSize(w, h);
     };
@@ -1582,7 +1684,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
               ) * 0.5
             )
           : 180;
-        const nextPxPerMm = estimatePxPerMm(dist, cam.fov, cont.clientHeight);
+        const nextPxPerMm =
+          cam instanceof THREE.PerspectiveCamera
+            ? estimatePxPerMm(dist, cam.fov, cont.clientHeight)
+            : cont.clientHeight /
+              Math.max(1, (cam.top - cam.bottom) / Math.max(0.01, cam.zoom));
         setPxPerMm((prev) =>
           Math.abs(prev - nextPxPerMm) > 0.4 ? Number(nextPxPerMm.toFixed(2)) : prev
         );
@@ -1604,10 +1710,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       rafId = window.requestAnimationFrame(tick);
 
       controls.update();
+      const renderCam = cameraRef.current ?? activeCamera;
       if (composerRef.current) {
         composerRef.current.render();
       } else {
-        renderer.render(scene, camera);
+        renderer.render(scene, renderCam);
       }
 
       frameCount++;
@@ -1667,6 +1774,9 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       cameraAnimStopRef.current?.();
       composerRef.current?.dispose();
       composerRef.current = null;
+      perspectiveCameraRef.current = null;
+      orthoCameraRef.current = null;
+      cameraRef.current = null;
       pmremEnvRef.current?.dispose();
       pmremEnvRef.current = null;
       groundGeo.dispose();
@@ -1784,6 +1894,64 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     activeProfile.scaleMmPerModule,
   ]);
 
+  // Switch active camera seamlessly between Perspective and Orthographic ("Изометрия")
+  useEffect(() => {
+    const persp = perspectiveCameraRef.current;
+    const ortho = orthoCameraRef.current;
+    const controls = controlsRef.current;
+    const container = viewportContainerRef.current;
+    if (!persp || !ortho || !controls) return;
+
+    const currentCam = cameraRef.current;
+    const targetCam = projectionMode === 'orthographic' ? ortho : persp;
+    if (currentCam === targetCam) return;
+
+    cameraAnimStopRef.current?.();
+    const target = controls.target.clone();
+    const w = Math.max(100, container?.clientWidth ?? 800);
+    const h = Math.max(100, container?.clientHeight ?? 600);
+    const aspect = w / h;
+
+    if (currentCam) {
+      const viewDir = currentCam.position.clone().sub(target);
+      const dist = Math.max(controls.minDistance, viewDir.length());
+      if (viewDir.lengthSq() > 1e-6) viewDir.normalize();
+      else viewDir.set(0.75, 0.52, 0.85).normalize();
+
+      if (targetCam instanceof THREE.OrthographicCamera) {
+        const halfH = dist * Math.tan(THREE.MathUtils.degToRad(persp.fov * 0.5));
+        targetCam.left = -halfH * aspect;
+        targetCam.right = halfH * aspect;
+        targetCam.top = halfH;
+        targetCam.bottom = -halfH;
+        targetCam.zoom = 1;
+        targetCam.position.copy(currentCam.position);
+        targetCam.up.copy(currentCam.up);
+        targetCam.lookAt(target);
+        targetCam.updateProjectionMatrix();
+      } else {
+        const visibleHalfH =
+          ((ortho.top - ortho.bottom) * 0.5) / Math.max(0.01, ortho.zoom);
+        const nextDist = Math.max(
+          controls.minDistance,
+          Math.min(
+            controls.maxDistance,
+            visibleHalfH / Math.tan(THREE.MathUtils.degToRad(targetCam.fov * 0.5))
+          )
+        );
+        targetCam.aspect = aspect;
+        targetCam.position.copy(target).addScaledVector(viewDir, nextDist);
+        targetCam.up.copy(currentCam.up);
+        targetCam.lookAt(target);
+        targetCam.updateProjectionMatrix();
+      }
+    }
+
+    cameraRef.current = targetCam;
+    controls.object = targetCam;
+    controls.update();
+  }, [projectionMode]);
+
   // Sync Lighting Modes, Presets, Postprocessing (GTAO/SAO) & Materials
   useEffect(() => {
     const scene = sceneRef.current;
@@ -1857,10 +2025,16 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       let nextMat: THREE.Material;
       const baseColor =
         threeDState.lightingMode === 'analysis' ? '#e2e8f0' : '#e7e0d2';
+      const op = surfaceOpacityRef.current;
+      const isTrans = op < 0.999;
 
       if (threeDState.economyMode || threeDState.lightingMode === 'draft') {
         nextMat = new THREE.MeshLambertMaterial({
           color: baseColor,
+          transparent: isTrans,
+          opacity: op,
+          depthWrite: !isTrans,
+          side: isTrans ? THREE.DoubleSide : THREE.FrontSide,
         });
       } else {
         nextMat = new THREE.MeshStandardMaterial({
@@ -1868,8 +2042,14 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
           roughness: threeDState.lightingMode === 'realistic' ? 0.62 : 0.78,
           metalness: threeDState.lightingMode === 'realistic' ? 0.04 : 0.0,
           envMapIntensity: threeDState.lightingMode === 'realistic' ? 0.85 : 0.25,
+          transparent: isTrans,
+          opacity: op,
+          depthWrite: !isTrans,
+          side: isTrans ? THREE.DoubleSide : THREE.FrontSide,
         });
       }
+      mainMesh.castShadow = op > 0.25;
+      mainMesh.renderOrder = isTrans ? 1 : 0;
       mainMesh.material = nextMat;
       oldMat?.dispose();
     }
@@ -1921,6 +2101,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     threeDState.lightParams,
     threeDState.economyMode,
     threeDState.mobileMode,
+    projectionMode,
   ]);
 
   // Upload TessellationResult BufferGeometry into scene
@@ -1961,6 +2142,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
     const baseColor =
       threeDState.lightingMode === 'analysis' ? '#e2e8f0' : '#e7e0d2';
+    const op = surfaceOpacityRef.current;
+    const isTrans = op < 0.999;
     const mat =
       threeDState.economyMode || threeDState.lightingMode === 'draft'
         ? new THREE.MeshLambertMaterial({
@@ -1968,6 +2151,10 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             polygonOffset: threeDState.showOutline,
             polygonOffsetFactor: threeDState.showOutline ? 1.5 : 0,
             polygonOffsetUnits: threeDState.showOutline ? 1.5 : 0,
+            transparent: isTrans,
+            opacity: op,
+            depthWrite: !isTrans,
+            side: isTrans ? THREE.DoubleSide : THREE.FrontSide,
           })
         : new THREE.MeshStandardMaterial({
             color: baseColor,
@@ -1977,12 +2164,17 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
             polygonOffset: threeDState.showOutline,
             polygonOffsetFactor: threeDState.showOutline ? 1.5 : 0,
             polygonOffsetUnits: threeDState.showOutline ? 1.5 : 0,
+            transparent: isTrans,
+            opacity: op,
+            depthWrite: !isTrans,
+            side: isTrans ? THREE.DoubleSide : THREE.FrontSide,
           });
 
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = 'ProfileSolidMesh';
-    mesh.castShadow = true;
+    mesh.castShadow = op > 0.25;
     mesh.receiveShadow = true;
+    mesh.renderOrder = isTrans ? 1 : 0;
     group.add(mesh);
     mainMeshRef.current = mesh;
 
@@ -2047,6 +2239,8 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     hlGeo.setAttribute('normal', new THREE.BufferAttribute(tessResult.normals, 3));
     hlGeo.setIndex(new THREE.BufferAttribute(subIndices, 1));
 
+    const hlOp = surfaceOpacityRef.current;
+    const hlTrans = hlOp < 0.999;
     const hlMat = new THREE.MeshStandardMaterial({
       color: '#f59e0b',
       emissive: '#b45309',
@@ -2055,12 +2249,45 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       polygonOffset: true,
       polygonOffsetFactor: threeDState.showOutline ? 0.75 : -1,
       polygonOffsetUnits: threeDState.showOutline ? 0.75 : -1,
+      transparent: hlTrans,
+      opacity: hlTrans ? Math.min(0.85, Math.max(0.15, hlOp)) : 1,
+      depthWrite: !hlTrans,
+      side: hlTrans ? THREE.DoubleSide : THREE.FrontSide,
     });
     const hlMesh = new THREE.Mesh(hlGeo, hlMat);
     hlMesh.name = 'SelectedElementHighlight';
+    hlMesh.renderOrder = hlTrans ? 2 : 0;
     group.add(hlMesh);
     highlightMeshRef.current = hlMesh;
   }, [selectedElementId, tessResult, threeDState.showOutline]);
+
+  // Apply surface opacity changes directly to mesh planes (never to outline lines)
+  useEffect(() => {
+    const isTrans = surfaceOpacity < 0.999;
+    const mainMesh = mainMeshRef.current;
+    if (mainMesh && mainMesh.material) {
+      const mat = mainMesh.material as
+        | THREE.MeshStandardMaterial
+        | THREE.MeshLambertMaterial;
+      mat.transparent = isTrans;
+      mat.opacity = surfaceOpacity;
+      mat.depthWrite = !isTrans;
+      mat.side = isTrans ? THREE.DoubleSide : THREE.FrontSide;
+      mat.needsUpdate = true;
+      mainMesh.castShadow = surfaceOpacity > 0.25;
+      mainMesh.renderOrder = isTrans ? 1 : 0;
+    }
+    const hlMesh = highlightMeshRef.current;
+    if (hlMesh && hlMesh.material) {
+      const hlMat = hlMesh.material as THREE.MeshStandardMaterial;
+      hlMat.transparent = isTrans;
+      hlMat.opacity = isTrans ? Math.min(0.85, Math.max(0.15, surfaceOpacity)) : 1;
+      hlMat.depthWrite = !isTrans;
+      hlMat.side = isTrans ? THREE.DoubleSide : THREE.FrontSide;
+      hlMat.needsUpdate = true;
+      hlMesh.renderOrder = isTrans ? 2 : 0;
+    }
+  }, [surfaceOpacity, tessResult, selectedElementId]);
 
   // Architectural element edge outline overlay (skips curve-approximation edges)
   useEffect(() => {
@@ -2145,16 +2372,19 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
       'position',
       new THREE.BufferAttribute(tessResult.edgePositions, 3)
     );
+    const isTranslucentPlanes = surfaceOpacity < 0.999;
     const edgeMat = new THREE.LineBasicMaterial({
       color: isAnyPedimentEdgePickActive
         ? isDarkUi
           ? '#94a3b8'
           : '#334155'
-        : '#111827',
+        : isTranslucentPlanes && isDarkUi
+          ? '#e2e8f0'
+          : '#111827',
       depthTest: true,
       depthWrite: false,
-      transparent: true,
-      opacity: isAnyPedimentEdgePickActive ? 0.95 : isDarkUi ? 0.9 : 0.92,
+      transparent: false,
+      opacity: 1,
     });
     const lines = new THREE.LineSegments(edgeGeo, edgeMat);
     lines.name = 'StructuralOutlineLines';
@@ -2166,6 +2396,7 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
     isAnyPedimentEdgePickActive,
     isDripEdgePickActive,
     isDarkUi,
+    surfaceOpacity,
   ]);
 
   // Pediment selected edges + hovered edge + tympanum polygon preview
@@ -3217,6 +3448,11 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         const pose: ThreeDCameraPose = {
           position: [camera.position.x, camera.position.y, camera.position.z],
           target: [controls.target.x, controls.target.y, controls.target.z],
+          projectionMode: projectionModeRef.current,
+          orthoHalfHeight:
+            camera instanceof THREE.OrthographicCamera
+              ? ((camera.top - camera.bottom) * 0.5) / Math.max(0.01, camera.zoom)
+              : undefined,
           label: `Ракурс ${slotIdx + 1}`,
         };
         setThreeDState((prev) => {
@@ -3227,10 +3463,17 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
         return;
       }
 
+      if (existing.projectionMode && existing.projectionMode !== projectionModeRef.current) {
+        setThreeDState((prev) => ({
+          ...prev,
+          projectionMode: existing.projectionMode!,
+        }));
+      }
       animateCameraTo(
         new THREE.Vector3(...existing.position),
         new THREE.Vector3(...existing.target),
-        0.4
+        0.4,
+        existing.orthoHalfHeight
       );
       setThreeDState((prev) => ({ ...prev, activeCameraSlot: slotIdx }));
     },
@@ -8565,12 +8808,48 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
 
           {/* Top-Right View Presets & Camera Slots 1-4 */}
           <div className="absolute top-3 right-3 flex flex-wrap items-center justify-end gap-1.5">
+            <div
+              role="group"
+              aria-label="Режим проекции"
+              className="flex items-center gap-0.5 p-1 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-xs"
+            >
+              <button
+                type="button"
+                aria-pressed={projectionMode === 'orthographic'}
+                title="Ортографическая проекция (Изометрия)"
+                onClick={() => handleSetProjectionMode('orthographic')}
+                className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                  projectionMode === 'orthographic'
+                    ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 font-semibold'
+                    : 'hover:bg-slate-100 dark:hover:bg-neutral-800'
+                }`}
+              >
+                Изометрия
+              </button>
+              <span className="text-slate-300 dark:text-neutral-700 select-none">
+                /
+              </span>
+              <button
+                type="button"
+                aria-pressed={projectionMode === 'perspective'}
+                title="Перспективная проекция"
+                onClick={() => handleSetProjectionMode('perspective')}
+                className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                  projectionMode === 'perspective'
+                    ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 font-semibold'
+                    : 'hover:bg-slate-100 dark:hover:bg-neutral-800'
+                }`}
+              >
+                Перспектива
+              </button>
+            </div>
+
             <div className="flex items-center gap-0.5 p-1 rounded border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-xs">
               {(
                 [
-                  ['iso', 'Изометрия'],
                   ['front', 'Фронт'],
                   ['top', 'Сверху'],
+                  ['right', 'Справа'],
                 ] as const
               ).map(([preset, label]) => (
                 <button
@@ -9061,6 +9340,87 @@ export default function ThreeDViewer({ initialAssemblyId }: ThreeDViewerProps) {
                   className="w-full accent-amber-600"
                 />
               </label>
+            </div>
+          </div>
+
+          {/* Display Settings */}
+          <div className="p-4 border-b border-slate-200 dark:border-neutral-800 space-y-2.5">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-slate-500 dark:text-neutral-400" />
+              <span>Настройки отображения</span>
+            </h2>
+
+            <div className="space-y-2 text-xs">
+              <label className="block space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span>Непрозрачность плоскостей</span>
+                  <span className="font-mono text-slate-600 dark:text-neutral-300">
+                    {Math.round(surfaceOpacity * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Непрозрачность плоскостей"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(surfaceOpacity * 100)}
+                  onChange={(e) => {
+                    const next = Math.max(0, Math.min(1, Number(e.target.value) / 100));
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      surfaceOpacity: next,
+                    }));
+                  }}
+                  className="w-full accent-amber-600"
+                />
+              </label>
+
+              <div className="flex items-center justify-between gap-1">
+                {[100, 75, 50, 25, 0].map((pct) => {
+                  const active = Math.round(surfaceOpacity * 100) === pct;
+                  return (
+                    <button
+                      key={pct}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        setThreeDState((prev) => ({
+                          ...prev,
+                          surfaceOpacity: pct / 100,
+                        }))
+                      }
+                      className={`flex-1 py-0.5 rounded border text-[10px] font-mono cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-neutral-950 border-transparent font-semibold'
+                          : 'bg-slate-50 dark:bg-neutral-950 border-slate-200 dark:border-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-800'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  );
+                })}
+              </div>
+
+              <label className="flex items-center gap-2 cursor-pointer pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={threeDState.showOutline}
+                  onChange={(e) =>
+                    setThreeDState((prev) => ({
+                      ...prev,
+                      showOutline: e.target.checked,
+                    }))
+                  }
+                  className="accent-amber-600"
+                />
+                <span>Показывать обводку рёбер</span>
+              </label>
+
+              <p className="text-[11px] text-slate-500 dark:text-neutral-400 leading-snug">
+                Линии обводки остаются непрозрачными при изменении прозрачности
+                плоскостей.
+              </p>
             </div>
           </div>
 
